@@ -1,0 +1,4 @@
+module RettyCore {
+    header "retty_mobile_ffi.h"
+    export *
+}

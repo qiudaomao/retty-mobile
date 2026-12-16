@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+
+# Local toolchains & build caches
+/.build/
+/.tools/
+
+# Rust FFI build output
+/rust/retty-mobile-ffi/target/
+
+# Generated native FFI binaries (rebuild via scripts/build-*.sh)
+/iOS/Frameworks/RettyCore.xcframework/
+/android/app/src/main/jniLibs/
+
+# Android / Gradle
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/.idea/
+*.iml
+
+# Xcode / iOS
+/iOS/Retty.xcodeproj/xcuserdata/
+/iOS/Retty.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserstate
+DerivedData/

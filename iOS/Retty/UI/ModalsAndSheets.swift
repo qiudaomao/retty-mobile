@@ -1,0 +1,753 @@
+import SwiftUI
+
+struct HostConfigSheet: View {
+    let editing: HostState?
+    @ObservedObject var vm: RettyViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var label: String = ""
+    @State private var url: String = "ssh://"
+    @State private var backend: String = "rex"
+    @State private var jumpHost: String = ""
+    @State private var sshPassword: String = ""
+    @State private var sshPrivateKey: String = ""
+    @State private var sshKeyPassphrase: String = ""
+
+    private var isHttp: Bool {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return u.hasPrefix("http://") || u.hasPrefix("https://")
+    }
+
+    var body: some View {
+        let lang = vm.appLanguage
+        NavigationStack {
+            Form {
+                Section(L10n.tr("host_form.backend", lang: lang)) {
+                    Picker(L10n.tr("host_form.backend", lang: lang), selection: $backend) {
+                        Text("Rex").tag("rex")
+                        Text("herdr-core").tag("herdr-core")
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section(L10n.tr("host_form.host", lang: lang)) {
+                    TextField(L10n.tr("host_form.name_optional", lang: lang), text: $label)
+                        .autocorrectionDisabled()
+                    TextField(L10n.tr("host_form.url_placeholder", lang: lang), text: $url)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                }
+
+                if !isHttp {
+                    Section(L10n.tr("host_form.ssh_auth", lang: lang)) {
+                        TextField(L10n.tr("host_form.proxy_jump", lang: lang), text: $jumpHost)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        SecureField(
+                            editing?.hasPassword == true
+                                ? L10n.tr("host_form.ssh_password_saved", lang: lang)
+                                : L10n.tr("host_form.ssh_password_optional", lang: lang),
+                            text: $sshPassword
+                        )
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L10n.tr("host_form.ssh_key_pem", lang: lang))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextEditor(text: $sshPrivateKey)
+                                .font(.system(size: 11, design: .monospaced))
+                                .frame(minHeight: 88)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+
+                        if !sshPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            SecureField(L10n.tr("host_form.key_passphrase", lang: lang), text: $sshKeyPassphrase)
+                        }
+                    }
+                }
+
+                if let editing {
+                    Section {
+                        Button(L10n.tr("hosts.remove_host", lang: lang), role: .destructive) {
+                            vm.removeHost(editing.id)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .navigationTitle(editing == nil ? L10n.tr("hosts.add_host", lang: lang) : L10n.tr("hosts.edit_host", lang: lang))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.tr("common.cancel", lang: lang)) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.tr("common.save", lang: lang)) {
+                        vm.saveHost(
+                            editingId: editing?.id,
+                            label: label,
+                            url: url,
+                            backend: backend,
+                            jumpHost: jumpHost,
+                            sshPassword: sshPassword.isEmpty ? nil : sshPassword,
+                            sshPrivateKeyPem: sshPrivateKey,
+                            sshKeyPassphrase: sshKeyPassphrase
+                        )
+                        dismiss()
+                    }
+                    .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).count <= 4)
+                }
+            }
+            .onAppear {
+                if let editing {
+                    label = editing.label
+                    url = editing.url
+                    backend = editing.backend
+                    jumpHost = editing.jumpHost ?? ""
+                    sshPrivateKey = KeychainStore.shared.getKeyPem(hostId: editing.id, url: editing.url) ?? ""
+                    sshKeyPassphrase = KeychainStore.shared.getPassphrase(hostId: editing.id, url: editing.url) ?? ""
+                }
+            }
+        }
+    }
+}
+
+struct WaitingAgentsSheet: View {
+    @ObservedObject var vm: RettyViewModel
+    let isCompact: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = vm.theme
+        let lang = vm.appLanguage
+        NavigationStack {
+            Group {
+                if vm.workspace.waitingItems.isEmpty {
+                    VStack(spacing: 8) {
+                        RettyIcons.eye(color: Color(rgb: theme.textFaint), size: 28)
+                        Text(L10n.tr("waiting.empty", lang: lang))
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(vm.workspace.waitingItems) { item in
+                                let col = statusBadgeColor(state: item.state, unseen: false, theme: theme) ?? Color(rgb: theme.accent)
+                                Button {
+                                    vm.jumpToWaitingItem(item, isCompact: isCompact)
+                                    dismiss()
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        ProgramGlyphCard(glyph: item.glyph, theme: theme, size: 24, statusColor: col)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.statusTitle ?? item.title)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(Color(rgb: theme.text))
+                                                .lineLimit(1)
+                                            Text("\(item.hostLabel) · \(item.sessionLabel)")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Color(rgb: theme.textDim))
+                                                .lineLimit(1)
+                                            if let msg = item.statusMsg, !msg.isEmpty {
+                                                Text(msg)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        Spacer()
+                                        Text(L10n.statusLabel(item.state, lang: lang))
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(col)
+                                    }
+                                    .padding(10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(Color(rgb: theme.sidebarHover))
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+            }
+            .background(Color(rgb: theme.sidebarBg).ignoresSafeArea())
+            .navigationTitle(L10n.fmt("waiting.title_count", lang: lang, vm.workspace.waitingItems.count))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.tr("common.done", lang: lang)) { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct SessionPanesSheet: View {
+    @ObservedObject var vm: RettyViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = vm.theme
+        let lang = vm.appLanguage
+        NavigationStack {
+            if let host = vm.activeHost, let session = vm.activeSession {
+                let panes = session.orderedPanes
+                let grouped = Dictionary(grouping: panes, by: { $0.windowId })
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(session.label)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(Color(rgb: theme.text))
+                                Text(L10n.fmt("session_panes.summary", lang: lang, host.label, session.windows.count, panes.count))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                            }
+                            Spacer()
+                            Button {
+                                vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: vm.focusedBlockId)
+                                dismiss()
+                            } label: {
+                                RettyIcons.plus(color: Color(rgb: theme.accent), size: 15)
+                                    .frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
+
+                            if let fid = vm.focusedBlockId {
+                                Button {
+                                    vm.splitPane(hostId: host.id, sessionId: session.sessionId, blockId: fid, direction: "horizontal")
+                                    dismiss()
+                                } label: {
+                                    RettyIcons.splitRight(color: Color(rgb: theme.textDim), size: 15)
+                                        .frame(width: 32, height: 32)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    vm.splitPane(hostId: host.id, sessionId: session.sessionId, blockId: fid, direction: "vertical")
+                                    dismiss()
+                                } label: {
+                                    RettyIcons.splitDown(color: Color(rgb: theme.textDim), size: 15)
+                                        .frame(width: 32, height: 32)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        ForEach(Array(session.windows.enumerated()), id: \.element.windowId) { wIdx, win in
+                            let winPanes = grouped[win.windowId] ?? []
+                            Text(L10n.fmt("session_panes.tab_header", lang: lang, wIdx + 1, win.label ?? winPanes.first?.windowTitle ?? win.windowId))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .padding(.top, 6)
+
+                            ForEach(winPanes) { p in
+                                let isFocused = p.blockId == vm.focusedBlockId
+                                let meta = host.blocks[p.blockId]
+                                let badge = statusBadgeColor(state: p.statusState, unseen: p.unseen, theme: theme)
+                                HStack(spacing: 8) {
+                                    ProgramGlyphCard(glyph: meta?.glyph ?? "terminal", theme: theme, size: 20, statusColor: badge)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(p.paneTitle)
+                                            .font(.system(size: 13, weight: isFocused ? .semibold : .regular))
+                                            .foregroundStyle(Color(rgb: theme.text))
+                                            .lineLimit(1)
+                                        if let pwd = p.pwd, !pwd.isEmpty {
+                                            Text(pwd)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text("\(p.globalIndex + 1)/\(p.totalPanes)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                    Button {
+                                        vm.closePane(hostId: p.hostId, sessionId: p.sessionId, blockId: p.blockId)
+                                    } label: {
+                                        RettyIcons.close(color: Color(rgb: theme.textFaint), size: 12)
+                                            .frame(width: 24, height: 24)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color(rgb: isFocused ? theme.sidebarActive : theme.sidebarHover))
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    vm.focusPane(
+                                        hostId: p.hostId,
+                                        sessionId: p.sessionId,
+                                        windowId: p.windowId,
+                                        blockId: p.blockId,
+                                        enterCompactPane: true
+                                    )
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+                .background(Color(rgb: theme.sidebarBg).ignoresSafeArea())
+                .navigationTitle(L10n.tr("session_panes.title", lang: lang))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L10n.tr("common.done", lang: lang)) { dismiss() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct SettingsSheet: View {
+    @ObservedObject var vm: RettyViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var fontSlider: Double = 13
+
+    var body: some View {
+        let theme = vm.theme
+        let ws = vm.workspace
+        let lang = vm.appLanguage
+        let onlineCount = ws.hosts.filter { $0.status == "online" }.count
+
+        NavigationStack {
+            Form {
+                // Hosts & Connections
+                Section {
+                    HStack {
+                        Label {
+                            Text(L10n.tr("settings.connected_hosts", lang: lang))
+                        } icon: {
+                            SettingsIconBadge(systemName: "network", color: .green)
+                        }
+                        Spacer()
+                        Text(L10n.fmt("settings.online_count", lang: lang, onlineCount, ws.hosts.count))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        vm.reconnectAllOnForeground()
+                        dismiss()
+                    } label: {
+                        Label {
+                            Text(L10n.tr("settings.reconnect_all", lang: lang))
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            SettingsIconBadge(systemName: "arrow.clockwise", color: .teal)
+                        }
+                    }
+
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            vm.openAddHostDialog()
+                        }
+                    } label: {
+                        Label {
+                            Text(L10n.tr("settings.add_new_host", lang: lang))
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            SettingsIconBadge(systemName: "plus", color: Color(rgb: theme.accent))
+                        }
+                    }
+
+                    Toggle(isOn: $vm.iCloudSyncEnabled) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.icloud_sync", lang: lang))
+                                Text(L10n.tr("settings.icloud_sync_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "icloud.fill", color: .cyan)
+                        }
+                    }
+
+                    if vm.iCloudSyncEnabled {
+                        Button {
+                            vm.syncWithICloud()
+                        } label: {
+                            HStack {
+                                Label {
+                                    Text(L10n.tr("settings.icloud_sync_now", lang: lang))
+                                        .foregroundStyle(.primary)
+                                } icon: {
+                                    SettingsIconBadge(systemName: "arrow.triangle.2.circlepath.icloud", color: .blue)
+                                }
+                                Spacer()
+                                if let dt = vm.lastICloudSync {
+                                    Text(dt, style: .time)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text(L10n.tr("settings.connections", lang: lang))
+                }
+
+                // Appearance, Language & Theme Palette
+                Section {
+                    Picker(L10n.tr("settings.appearance", lang: lang), selection: Binding(
+                        get: { ws.appearance },
+                        set: { vm.setAppearance($0, lightTheme: ws.lightTheme, darkTheme: ws.darkTheme) }
+                    )) {
+                        Text(L10n.tr("settings.appearance_system", lang: lang)).tag("auto")
+                        Text(L10n.tr("settings.appearance_light", lang: lang)).tag("light")
+                        Text(L10n.tr("settings.appearance_dark", lang: lang)).tag("dark")
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+
+                    Picker(selection: $vm.appLanguage) {
+                        ForEach(AppLanguage.allCases) { option in
+                            Text(option.displayName(in: lang)).tag(option)
+                        }
+                    } label: {
+                        Label {
+                            Text(L10n.tr("settings.language", lang: lang))
+                        } icon: {
+                            SettingsIconBadge(systemName: "globe", color: .purple)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(L10n.tr("settings.theme", lang: lang))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            ForEach(ws.themes) { t in
+                                let selected = (t.dark && ws.darkTheme == t.id) || (!t.dark && ws.lightTheme == t.id)
+                                ThemePreviewCard(palette: t, selected: selected, accentRgb: theme.accent) {
+                                    if t.dark {
+                                        vm.setAppearance("dark", lightTheme: ws.lightTheme, darkTheme: t.id)
+                                    } else {
+                                        vm.setAppearance("light", lightTheme: t.id, darkTheme: ws.darkTheme)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+
+                    Toggle(isOn: $vm.paneIconCutout) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.pane_cutout", lang: lang))
+                                Text(L10n.tr("settings.pane_cutout_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "app.badge.fill", color: .cyan)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.working_glow", lang: lang))
+                                Text(L10n.tr("settings.working_glow_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "sparkles", color: .pink)
+                        }
+
+                        Picker(L10n.tr("settings.working_glow", lang: lang), selection: $vm.workingIconEffect) {
+                            ForEach(WorkingIconEffect.allCases) { eff in
+                                Text(eff.label(lang: lang)).tag(eff)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text(L10n.tr("settings.appearance", lang: lang))
+                }
+
+                // Terminal behavior & typography
+                Section {
+                    Toggle(isOn: $vm.smoothScrolling) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.smooth_scrolling", lang: lang))
+                                Text(L10n.tr("settings.smooth_scrolling_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "hand.draw.fill", color: .blue)
+                        }
+                    }
+
+                    Toggle(isOn: $vm.fitWidthOnPhone) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.fit_width", lang: lang))
+                                Text(L10n.tr("settings.fit_width_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "arrow.left.and.right.square.fill", color: .indigo)
+                        }
+                    }
+
+                    NavigationLink {
+                        KeyboardShortcutsSettingsView(vm: vm)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("shortcuts.title", lang: lang))
+                                Text(L10n.tr("shortcuts.settings_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "command", color: .gray)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label {
+                                Text(L10n.tr("settings.font_size", lang: lang))
+                            } icon: {
+                                SettingsIconBadge(systemName: "textformat.size", color: .orange)
+                            }
+                            Spacer()
+                            Text("\(Int(fontSlider)) pt")
+                                .font(.subheadline.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        // Live JetBrains Mono terminal preview
+                        HStack(spacing: 6) {
+                            Text("~/retty")
+                                .foregroundStyle(Color(rgb: theme.accent))
+                            Text("$")
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                            Text("cargo run --release")
+                                .foregroundStyle(Color(rgb: theme.text))
+                            Spacer(minLength: 0)
+                        }
+                        .font(.custom("JetBrainsMono-Regular", size: CGFloat(fontSlider)))
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(rgb: theme.paneBg))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(Color(rgb: theme.border), lineWidth: 0.5)
+                                )
+                        )
+
+                        HStack(spacing: 12) {
+                            Text("A")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Slider(value: $fontSlider, in: 9...24, step: 1) { editing in
+                                if !editing {
+                                    vm.setFontSize(Float(fontSlider))
+                                }
+                            }
+                            .tint(Color(rgb: theme.accent))
+                            Text("A")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text(L10n.tr("settings.terminal", lang: lang))
+                } footer: {
+                    Text(L10n.tr("settings.font_size_footer", lang: lang))
+                }
+
+                // Engine info
+                Section {
+                    HStack {
+                        Text(L10n.tr("settings.version", lang: lang))
+                        Spacer()
+                        Text("0.1.6")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text(L10n.tr("settings.terminal_engine", lang: lang))
+                        Spacer()
+                        Text("libghostty-vt + russh")
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text(L10n.tr("settings.about", lang: lang))
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(L10n.tr("settings.title", lang: lang))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.tr("common.done", lang: lang)) { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                fontSlider = Double(ws.fontSize)
+            }
+        }
+    }
+}
+
+private struct SettingsIconBadge: View {
+    let systemName: String
+    let color: Color
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(color.gradient)
+                .frame(width: 28, height: 28)
+            Image(systemName: systemName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+    }
+}
+
+private struct ThemePreviewCard: View {
+    let palette: ThemePalette
+    let selected: Bool
+    let accentRgb: UInt32
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 6) {
+                // Mini terminal chrome preview
+                HStack(spacing: 4) {
+                    Circle().fill(Color(rgb: palette.error)).frame(width: 5.5, height: 5.5)
+                    Circle().fill(Color(rgb: palette.blocked)).frame(width: 5.5, height: 5.5)
+                    Circle().fill(Color(rgb: palette.online)).frame(width: 5.5, height: 5.5)
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(rgb: accentRgb))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 7)
+
+                // Mini code lines swatch
+                VStack(alignment: .leading, spacing: 3.5) {
+                    HStack(spacing: 4) {
+                        Capsule().fill(Color(rgb: palette.accent)).frame(width: 18, height: 3.5)
+                        Capsule().fill(Color(rgb: palette.text, alpha: 0.7)).frame(width: 34, height: 3.5)
+                    }
+                    HStack(spacing: 4) {
+                        Capsule().fill(Color(rgb: palette.online, alpha: 0.8)).frame(width: 24, height: 3.5)
+                        Capsule().fill(Color(rgb: palette.textDim, alpha: 0.5)).frame(width: 22, height: 3.5)
+                    }
+                }
+                .padding(.horizontal, 8)
+
+                // Theme name footer
+                HStack(spacing: 4) {
+                    Text(palette.name)
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(Color(rgb: palette.text))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color(rgb: palette.sidebarBg))
+            }
+            .background(Color(rgb: palette.paneBg))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(
+                        selected ? Color(rgb: accentRgb) : Color(rgb: palette.border),
+                        lineWidth: selected ? 2 : 0.75
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct RenameSheet: View {
+    let target: RenameTarget
+    @ObservedObject var vm: RettyViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var text: String = ""
+
+    private var title: String {
+        switch target {
+        case .session: return L10n.tr("session.rename", lang: vm.appLanguage)
+        case .window: return L10n.tr("rename.tab", lang: vm.appLanguage)
+        case .block: return L10n.tr("rename.pane", lang: vm.appLanguage)
+        }
+    }
+
+    private var initialValue: String {
+        switch target {
+        case .session(_, _, let c): return c
+        case .window(_, _, _, let c): return c
+        case .block(_, _, _, let c): return c
+        }
+    }
+
+    var body: some View {
+        let lang = vm.appLanguage
+        NavigationStack {
+            Form {
+                TextField(L10n.tr("common.name", lang: lang), text: $text)
+                    .autocorrectionDisabled()
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.tr("common.cancel", lang: lang)) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.tr("common.save", lang: lang)) {
+                        vm.submitRename(target, newLabel: text)
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear { text = initialValue }
+        }
+    }
+}

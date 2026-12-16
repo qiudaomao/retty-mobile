@@ -1,0 +1,874 @@
+//! Singleton mobile engine wrapping `retty_core::state::host::Backend`.
+
+use crate::frame_pack::{pack_frame, pack_kitty_rgba};
+use crate::snapshot::build_workspace_dto;
+use anyhow::{anyhow, Result};
+use retty_core::config::{AppConfig, HostBackend, HostConfig};
+use retty_core::ssh::HostSshKey;
+use retty_core::state::host::{encode_bracketed_paste, Backend, HostCommand};
+use retty_core::theme::Theme;
+use retty_core::vt::ghostty_key_from_name;
+use serde::Deserialize;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub struct MobileEngine {
+    pub backend: Arc<Backend>,
+    pub config: Mutex<AppConfig>,
+    pub config_path: PathBuf,
+}
+
+static ENGINE: OnceLock<Arc<MobileEngine>> = OnceLock::new();
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MobileCommand {
+    AddHost {
+        label: String,
+        url: String,
+        backend: String,
+        jump_host: Option<String>,
+        ssh_password: Option<String>,
+        ssh_private_key: Option<String>,
+        ssh_key_passphrase: Option<String>,
+    },
+    UpdateHost {
+        host_id: String,
+        label: String,
+        url: String,
+        backend: String,
+        jump_host: Option<String>,
+        ssh_password: Option<String>,
+        ssh_private_key: Option<String>,
+        ssh_key_passphrase: Option<String>,
+    },
+    RemoveHost {
+        host_id: String,
+    },
+    Reconnect {
+        host_id: String,
+    },
+    ReconnectAll,
+    NewSession {
+        host_id: String,
+        label: Option<String>,
+    },
+    NewWindow {
+        host_id: String,
+        session_id: String,
+        anchor_block_id: Option<String>,
+    },
+    NewFloatingPane {
+        host_id: String,
+        session_id: String,
+        window_id: Option<String>,
+        anchor_block_id: Option<String>,
+    },
+    FloatBlock {
+        host_id: String,
+        session_id: String,
+        window_id: Option<String>,
+        block_id: String,
+    },
+    UnfloatBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        anchor_tiled_block_id: Option<String>,
+    },
+    SplitBlock {
+        host_id: String,
+        session_id: String,
+        anchor_block_id: String,
+        direction: String,
+    },
+    CloseBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+    },
+    CloseWindow {
+        host_id: String,
+        session_id: String,
+        window_id: String,
+    },
+    CloseSession {
+        host_id: String,
+        session_id: String,
+    },
+    ZoomBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+    },
+    FocusWindow {
+        host_id: String,
+        session_id: String,
+        window_id: String,
+    },
+    FocusBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+    },
+    RenameSession {
+        host_id: String,
+        session_id: String,
+        label: String,
+    },
+    RenameWindow {
+        host_id: String,
+        session_id: String,
+        window_id: String,
+        label: String,
+    },
+    RenameBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        label: String,
+    },
+    ResizePane {
+        host_id: String,
+        session_id: String,
+        direction: String,
+        before_block_id: String,
+        after_block_id: String,
+        ratio: f64,
+    },
+    ClearBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+    },
+    MarkSeen {
+        host_id: String,
+        block_id: String,
+    },
+    SetAppearance {
+        appearance: String,
+        light_theme: String,
+        dark_theme: String,
+        system_dark: bool,
+    },
+    SetFontSize {
+        font_size: f32,
+    },
+    SetLanguage {
+        language: String,
+    },
+}
+
+fn parse_backend(s: &str) -> HostBackend {
+    if s.eq_ignore_ascii_case("herdr-core") || s.eq_ignore_ascii_case("herdr") {
+        HostBackend::HerdrCore
+    } else {
+        HostBackend::Rex
+    }
+}
+
+impl MobileEngine {
+    pub fn init(data_dir: &str, system_dark: bool) -> Arc<Self> {
+        ENGINE
+            .get_or_init(|| {
+                retty_core::vt::init_kitty_graphics();
+                let dir = PathBuf::from(data_dir);
+                let _ = fs::create_dir_all(&dir);
+                let config_path = dir.join("mobile_config.json");
+
+                let mut cfg = fs::read_to_string(&config_path)
+                    .ok()
+                    .and_then(|txt| serde_json::from_str::<AppConfig>(&txt).ok())
+                    .unwrap_or_else(|| {
+                        let mut c = AppConfig::default();
+                        // Mobile has no local Rex daemon by default; start with an empty host list
+                        // so the user adds their Mac/Linux Rex or herdr-core hosts cleanly.
+                        c.hosts.clear();
+                        c
+                    });
+
+                // Strip any accidental `local://` hosts on mobile builds
+                cfg.hosts.retain(|h| !h.url.starts_with("local://"));
+
+                let theme = Theme::resolve(
+                    &cfg.appearance,
+                    &cfg.light_theme,
+                    &cfg.dark_theme,
+                    system_dark,
+                );
+                let backend = Backend::start(cfg.clone(), theme.terminal_spec());
+
+                Arc::new(Self {
+                    backend,
+                    config: Mutex::new(cfg),
+                    config_path,
+                })
+            })
+            .clone()
+    }
+
+    pub fn get() -> Option<Arc<Self>> {
+        ENGINE.get().cloned()
+    }
+
+    fn save_config(&self, cfg: &AppConfig) {
+        if let Ok(json) = serde_json::to_string_pretty(cfg) {
+            let _ = fs::write(&self.config_path, json);
+        }
+    }
+
+    pub fn workspace_json(&self) -> String {
+        let snaps = self.backend.snapshots();
+        let cfg = self
+            .config
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let dto = build_workspace_dto(&cfg, &snaps);
+        serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Register an SSH private key in memory (sourced from Android Keystore / iOS Keychain).
+    pub fn set_host_private_key(
+        &self,
+        host_id: &str,
+        private_key_pem: Option<String>,
+        passphrase: Option<String>,
+    ) {
+        let transport_url = self
+            .config
+            .lock()
+            .ok()
+            .and_then(|c| {
+                c.hosts
+                    .iter()
+                    .find(|h| h.id == host_id)
+                    .map(|h| h.transport_url())
+            });
+        if let Some(url) = transport_url {
+            let has_key = private_key_pem
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            let key = private_key_pem
+                .filter(|p| !p.trim().is_empty())
+                .map(|pem| HostSshKey {
+                    private_key_pem: pem,
+                    passphrase: passphrase.filter(|p| !p.is_empty()),
+                });
+            retty_core::ssh::set_host_private_key(&url, key);
+            if has_key {
+                self.backend.send(HostCommand::Reconnect {
+                    host_id: host_id.to_string(),
+                });
+            }
+            self.backend.notify_ui();
+        }
+    }
+
+    pub fn dispatch_json(&self, json: &str) -> Result<String> {
+        let cmd: MobileCommand = serde_json::from_str(json)?;
+        match cmd {
+            MobileCommand::AddHost {
+                label,
+                url,
+                backend,
+                jump_host,
+                ssh_password,
+                ssh_private_key,
+                ssh_key_passphrase,
+            } => {
+                let mut host = HostConfig::new_full(label, url, parse_backend(&backend), jump_host);
+                host.ssh_password = ssh_password.filter(|p| !p.is_empty());
+                let host_id = host.id.clone();
+                if let Some(pem) = ssh_private_key.filter(|p| !p.trim().is_empty()) {
+                    retty_core::ssh::set_host_private_key(
+                        &host.transport_url(),
+                        Some(HostSshKey {
+                            private_key_pem: pem,
+                            passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
+                        }),
+                    );
+                }
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.hosts.push(host.clone());
+                    self.save_config(&cfg);
+                }
+                retty_core::ssh::set_host_auth(&host);
+                self.backend.send(HostCommand::AddHost { config: host });
+                return Ok(host_id);
+            }
+            MobileCommand::UpdateHost {
+                host_id,
+                label,
+                url,
+                backend,
+                jump_host,
+                ssh_password,
+                ssh_private_key,
+                ssh_key_passphrase,
+            } => {
+                let mut updated =
+                    HostConfig::new_full(label, url, parse_backend(&backend), jump_host);
+                updated.id = host_id.clone();
+                let prev_pw = self.config.lock().ok().and_then(|c| {
+                    c.hosts
+                        .iter()
+                        .find(|h| h.id == host_id)
+                        .and_then(|h| h.ssh_password.clone())
+                });
+                updated.ssh_password = ssh_password.filter(|p| !p.is_empty()).or(prev_pw);
+                if let Some(pem) = ssh_private_key {
+                    let key = if pem.trim().is_empty() {
+                        None
+                    } else {
+                        Some(HostSshKey {
+                            private_key_pem: pem,
+                            passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
+                        })
+                    };
+                    retty_core::ssh::set_host_private_key(&updated.transport_url(), key);
+                }
+                if let Ok(mut cfg) = self.config.lock() {
+                    if let Some(slot) = cfg.hosts.iter_mut().find(|h| h.id == host_id) {
+                        *slot = updated.clone();
+                    }
+                    self.save_config(&cfg);
+                }
+                retty_core::ssh::set_host_auth(&updated);
+                self.backend.send(HostCommand::UpdateHost { config: updated });
+            }
+            MobileCommand::RemoveHost { host_id } => {
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.hosts.retain(|h| h.id != host_id);
+                    self.save_config(&cfg);
+                }
+                self.backend.send(HostCommand::RemoveHost { host_id });
+            }
+            MobileCommand::Reconnect { host_id } => {
+                self.backend.send(HostCommand::Reconnect { host_id });
+            }
+            MobileCommand::ReconnectAll => {
+                let b = self.backend.clone();
+                let ids: Vec<String> = self
+                    .backend
+                    .snapshots()
+                    .into_iter()
+                    .map(|s| s.config.id)
+                    .collect();
+                self.backend.rt.spawn(async move {
+                    retty_core::ssh_russh::clear_all_pooled_sessions().await;
+                    for host_id in ids {
+                        b.send(HostCommand::Reconnect { host_id });
+                    }
+                });
+            }
+            MobileCommand::NewSession { host_id, label } => {
+                self.backend.send(HostCommand::NewSession {
+                    host_id,
+                    label,
+                    shell: None,
+                });
+            }
+            MobileCommand::NewWindow {
+                host_id,
+                session_id,
+                anchor_block_id,
+            } => {
+                self.backend.send(HostCommand::NewWindow {
+                    host_id,
+                    session_id,
+                    anchor_block_id,
+                    shell: None,
+                });
+            }
+            MobileCommand::NewFloatingPane {
+                host_id,
+                session_id,
+                window_id,
+                anchor_block_id,
+            } => {
+                self.backend.send(HostCommand::NewFloatingPane {
+                    host_id,
+                    session_id,
+                    window_id,
+                    anchor_block_id,
+                    shell: None,
+                });
+            }
+            MobileCommand::FloatBlock {
+                host_id,
+                session_id,
+                window_id,
+                block_id,
+            } => {
+                self.backend.send(HostCommand::FloatBlock {
+                    host_id,
+                    session_id,
+                    window_id,
+                    block_id,
+                });
+            }
+            MobileCommand::UnfloatBlock {
+                host_id,
+                session_id,
+                block_id,
+                anchor_tiled_block_id,
+            } => {
+                self.backend.send(HostCommand::UnfloatBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                    anchor_tiled_block_id,
+                });
+            }
+            MobileCommand::SplitBlock {
+                host_id,
+                session_id,
+                anchor_block_id,
+                direction,
+            } => {
+                self.backend.send(HostCommand::SplitBlock {
+                    host_id,
+                    session_id,
+                    anchor_block_id,
+                    direction,
+                    shell: None,
+                });
+            }
+            MobileCommand::CloseBlock {
+                host_id,
+                session_id,
+                block_id,
+            } => {
+                self.backend.send(HostCommand::CloseBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                });
+            }
+            MobileCommand::CloseWindow {
+                host_id,
+                session_id,
+                window_id,
+            } => {
+                self.backend.send(HostCommand::CloseWindow {
+                    host_id,
+                    session_id,
+                    window_id,
+                });
+            }
+            MobileCommand::CloseSession {
+                host_id,
+                session_id,
+            } => {
+                self.backend.send(HostCommand::CloseSession {
+                    host_id,
+                    session_id,
+                });
+            }
+            MobileCommand::ZoomBlock {
+                host_id,
+                session_id,
+                block_id,
+            } => {
+                self.backend.send(HostCommand::ZoomBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                });
+            }
+            MobileCommand::FocusWindow {
+                host_id,
+                session_id,
+                window_id,
+            } => {
+                self.backend.send(HostCommand::FocusWindow {
+                    host_id,
+                    session_id,
+                    window_id,
+                });
+            }
+            MobileCommand::FocusBlock {
+                host_id,
+                session_id,
+                block_id,
+            } => {
+                self.backend.send(HostCommand::FocusBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                });
+            }
+            MobileCommand::RenameSession {
+                host_id,
+                session_id,
+                label,
+            } => {
+                self.backend.send(HostCommand::RenameSession {
+                    host_id,
+                    session_id,
+                    label,
+                });
+            }
+            MobileCommand::RenameWindow {
+                host_id,
+                session_id,
+                window_id,
+                label,
+            } => {
+                self.backend.send(HostCommand::RenameWindow {
+                    host_id,
+                    session_id,
+                    window_id,
+                    label,
+                });
+            }
+            MobileCommand::RenameBlock {
+                host_id,
+                session_id,
+                block_id,
+                label,
+            } => {
+                self.backend.send(HostCommand::RenameBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                    label,
+                });
+            }
+            MobileCommand::ResizePane {
+                host_id,
+                session_id,
+                direction,
+                before_block_id,
+                after_block_id,
+                ratio,
+            } => {
+                self.backend.send(HostCommand::ResizePane {
+                    host_id,
+                    session_id,
+                    direction,
+                    before_block_id,
+                    after_block_id,
+                    ratio,
+                });
+            }
+            MobileCommand::ClearBlock {
+                host_id,
+                session_id,
+                block_id,
+            } => {
+                if let Some(st) = self.backend.terminal_state(&host_id, &block_id) {
+                    st.clear_local(true);
+                }
+                self.backend.send(HostCommand::ClearBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                });
+            }
+            MobileCommand::MarkSeen { host_id, block_id } => {
+                self.backend.mark_seen(&host_id, &block_id);
+            }
+            MobileCommand::SetAppearance {
+                appearance,
+                light_theme,
+                dark_theme,
+                system_dark,
+            } => {
+                let resolved = Theme::resolve(&appearance, &light_theme, &dark_theme, system_dark);
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.appearance = appearance;
+                    cfg.light_theme = light_theme;
+                    cfg.dark_theme = dark_theme;
+                    self.save_config(&cfg);
+                }
+                self.backend.set_terminal_theme(resolved.terminal_spec());
+                self.backend.notify_ui();
+            }
+            MobileCommand::SetFontSize { font_size } => {
+                let clamped = font_size.clamp(9.0, 28.0);
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.font_size = clamped;
+                    self.save_config(&cfg);
+                }
+                self.backend.notify_ui();
+            }
+            MobileCommand::SetLanguage { language } => {
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.language = language;
+                    self.save_config(&cfg);
+                }
+                self.backend.notify_ui();
+            }
+        }
+        Ok(String::new())
+    }
+
+    pub fn ensure_terminal(&self, host_id: &str, session_id: &str, block_id: &str) {
+        log::info!("ensure_terminal host={host_id} session={session_id} block={block_id}");
+        let _ = self.backend.ensure_terminal(host_id, session_id, block_id);
+    }
+
+    pub fn drop_terminal(&self, host_id: &str, block_id: &str) {
+        self.backend.drop_terminal(host_id, block_id);
+    }
+
+    pub fn read_frame_if_dirty(
+        &self,
+        host_id: &str,
+        block_id: &str,
+        last_gen: u64,
+    ) -> Option<Vec<u8>> {
+        let state = self.backend.terminal_state(host_id, block_id)?;
+        let cur_gen = state.frame_gen();
+        if last_gen != 0 && cur_gen == last_gen {
+            return None;
+        }
+        let frame = state.snapshot_frame();
+        let status = state.status();
+        Some(pack_frame(&frame, cur_gen, &status))
+    }
+
+    pub fn get_kitty_image(
+        &self,
+        host_id: &str,
+        block_id: &str,
+        image_id: u32,
+        generation: u64,
+    ) -> Option<Vec<u8>> {
+        let state = self.backend.terminal_state(host_id, block_id)?;
+        let frame = state.snapshot_frame();
+        if let Some(img) = frame.kitty_images.get(&(image_id, generation)) {
+            return Some(pack_kitty_rgba(img.width, img.height, &img.bgra));
+        }
+        state
+            .copy_kitty_bgra(image_id)
+            .map(|(w, h, bgra)| pack_kitty_rgba(w, h, &bgra))
+    }
+
+    pub fn send_text(&self, host_id: &str, session_id: &str, block_id: &str, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            state.scroll_bottom();
+        }
+        self.backend.send(HostCommand::WriteBlock {
+            host_id: host_id.to_string(),
+            session_id: session_id.to_string(),
+            block_id: block_id.to_string(),
+            text,
+        });
+    }
+
+    /// Encode a named key + modifier bitmask (`1=Shift, 2=Ctrl, 4=Alt, 8=Super`) via `libghostty-vt`
+    /// and write the resulting VT/Kitty escape sequence to the remote terminal.
+    pub fn send_key(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        block_id: &str,
+        key_name: &str,
+        mods: u16,
+        utf8: &str,
+    ) -> Result<()> {
+        let state = self
+            .backend
+            .terminal_state(host_id, block_id)
+            .ok_or_else(|| anyhow!("terminal not attached"))?;
+        state.scroll_bottom();
+
+        let ghostty_key = ghostty_key_from_name(key_name);
+        let unshifted = utf8.chars().next().map(|c| c as u32).unwrap_or(0);
+        let bytes = state
+            .encode_key(ghostty_key, mods, 0, utf8, unshifted)
+            .or_else(|| {
+                if !utf8.is_empty() {
+                    Some(utf8.as_bytes().to_vec())
+                } else {
+                    None
+                }
+            });
+        if let Some(b) = bytes {
+            if let Ok(text) = String::from_utf8(b) {
+                self.backend.send(HostCommand::WriteBlock {
+                    host_id: host_id.to_string(),
+                    session_id: session_id.to_string(),
+                    block_id: block_id.to_string(),
+                    text,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn send_paste(&self, host_id: &str, session_id: &str, block_id: &str, text: &str) {
+        let bracketed = self
+            .backend
+            .terminal_state(host_id, block_id)
+            .map(|s| {
+                s.scroll_bottom();
+                s.bracketed_paste()
+            })
+            .unwrap_or(false);
+        let encoded = encode_bracketed_paste(text, bracketed);
+        if let Ok(payload) = String::from_utf8(encoded) {
+            self.backend.send(HostCommand::WriteBlock {
+                host_id: host_id.to_string(),
+                session_id: session_id.to_string(),
+                block_id: block_id.to_string(),
+                text: payload,
+            });
+        }
+    }
+
+    pub fn resize_terminal(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        block_id: &str,
+        cols: u16,
+        rows: u16,
+        cell_w: u32,
+        cell_h: u32,
+        take_over: bool,
+    ) {
+        let cols = cols.max(20);
+        let rows = rows.max(5);
+        if take_over {
+            self.backend.send(HostCommand::TakeOverBlock {
+                host_id: host_id.to_string(),
+                session_id: session_id.to_string(),
+                block_id: block_id.to_string(),
+                cols,
+                rows,
+                cell_w,
+                cell_h,
+            });
+        } else {
+            self.backend.send(HostCommand::ResizeBlock {
+                host_id: host_id.to_string(),
+                session_id: session_id.to_string(),
+                block_id: block_id.to_string(),
+                cols,
+                rows,
+                cell_w,
+                cell_h,
+            });
+        }
+    }
+
+    pub fn scroll_terminal(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        block_id: &str,
+        col: u16,
+        row: u16,
+        delta_lines: i32,
+    ) {
+        if delta_lines == 0 {
+            return;
+        }
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            if state.mouse_tracking() {
+                // Match desktop Retty (`terminal_view.rs::handle_scroll`): encode genuine mouse
+                // wheel events (button 4 = wheel up, button 5 = wheel down) directly via
+                // libghostty-vt at the touched cell coordinate so TUIs (tChat, Claude Code,
+                // OpenCode, Codex, tmux, vim, htop) receive native SGR/X10/pixel wheel sequences
+                // instead of Rex server-synthesized arrow keys.
+                let frame = state.snapshot_frame();
+                let cw = frame.cell_width_px.max(8);
+                let ch = frame.cell_height_px.max(12);
+                let sw = frame.cols.max(1) as u32 * cw;
+                let sh = frame.rows.max(1) as u32 * ch;
+                let clamped_col = col.min(frame.cols.saturating_sub(1));
+                let clamped_row = row.min(frame.rows.saturating_sub(1));
+                let x_px = (clamped_col as f32 + 0.5) * cw as f32;
+                let y_px = (clamped_row as f32 + 0.5) * ch as f32;
+                let btn = if delta_lines < 0 { 4 } else { 5 };
+                let count = delta_lines.unsigned_abs().min(8);
+                for _ in 0..count {
+                    if let Some(bytes) =
+                        state.encode_mouse(0, btn, 0, false, x_px, y_px, sw, sh, cw, ch)
+                    {
+                        if !bytes.is_empty() {
+                            self.backend.send(HostCommand::WriteBlock {
+                                host_id: host_id.to_string(),
+                                session_id: session_id.to_string(),
+                                block_id: block_id.to_string(),
+                                text: String::from_utf8_lossy(&bytes).into_owned(),
+                            });
+                        }
+                    }
+                }
+            } else if state.is_alt_screen() {
+                let step = if delta_lines < 0 { -1 } else { 1 };
+                let count = delta_lines.unsigned_abs().min(8);
+                for _ in 0..count {
+                    self.backend.send(HostCommand::WheelBlock {
+                        host_id: host_id.to_string(),
+                        session_id: session_id.to_string(),
+                        block_id: block_id.to_string(),
+                        x: col,
+                        y: row,
+                        delta_y: step,
+                    });
+                }
+            } else {
+                state.scroll_delta(delta_lines);
+            }
+        }
+    }
+
+    pub fn scroll_bottom(&self, host_id: &str, block_id: &str) {
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            state.scroll_bottom();
+        }
+    }
+
+    pub fn selection_begin(&self, host_id: &str, block_id: &str, col: u16, row: u16, granularity: u8) {
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            state.selection_begin(col, row, granularity);
+        }
+    }
+
+    pub fn selection_update(&self, host_id: &str, block_id: &str, col: u16, row: u16) {
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            state.selection_update(col, row);
+        }
+    }
+
+    pub fn selection_clear(&self, host_id: &str, block_id: &str) {
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            state.selection_clear();
+        }
+    }
+
+    pub fn selection_text(&self, host_id: &str, block_id: &str) -> Option<String> {
+        self.backend
+            .terminal_state(host_id, block_id)
+            .and_then(|s| s.selection_text())
+    }
+
+    pub fn search_set(&self, host_id: &str, block_id: &str, query: &str) {
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            state.search_set(query);
+        }
+    }
+
+    pub fn search_step(&self, host_id: &str, block_id: &str, next: bool) {
+        if let Some(state) = self.backend.terminal_state(host_id, block_id) {
+            state.search_step(next);
+        }
+    }
+
+    pub fn hyperlink_at(&self, host_id: &str, block_id: &str, col: u16, row: u16) -> Option<String> {
+        self.backend
+            .terminal_state(host_id, block_id)
+            .and_then(|s| s.hyperlink_at(col, row))
+            .map(|(_, _, url)| url)
+    }
+}

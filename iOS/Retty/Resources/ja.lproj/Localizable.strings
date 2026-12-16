@@ -1,0 +1,146 @@
+/* Retty iOS Localization — Japanese (日本語) */
+
+"cmd.toggle_sidebar" = "サイドバーを切り替え";
+"cmd.new_tab" = "新規タブ";
+"cmd.split_right" = "右に分割";
+"cmd.split_down" = "下に分割";
+"cmd.close_pane" = "ペインを閉じる";
+
+"hosts.empty_title" = "接続されたホストがありません";
+"hosts.empty_subtitle" = "SSH、HTTPS、または Tailscale 経由で Rex や herdr-core ホストを追加してください。";
+"hosts.add_host" = "ホストを追加";
+"hosts.edit_host" = "ホストを編集";
+"hosts.remove_host" = "ホストを削除";
+
+"common.search" = "検索";
+"common.filter" = "絞り込み...";
+"common.cancel" = "キャンセル";
+"common.save" = "保存";
+"common.done" = "完了";
+"common.name" = "名前";
+"common.rename" = "名前を変更";
+"common.delete" = "削除";
+"common.terminal" = "ターミナル";
+"common.tab" = "タブ";
+"common.tab_index" = "タブ %d";
+"common.tabs_panes_count" = "%d タブ · %d ペイン";
+
+"session.rename" = "セッション名を変更";
+"session.close" = "セッションを閉じる";
+
+"pane.find_placeholder" = "ターミナル内を検索...";
+"pane.empty_in_session" = "このセッションに開いているペインはありません";
+"pane.connecting_host" = "%@ に接続中...";
+"pane.copy_selection" = "選択範囲をコピー";
+
+"tablet.empty_no_hosts" = "サイドバーから Rex または herdr-core ホストを追加してください";
+"tablet.empty_select_session" = "セッションを選択または新規作成してください";
+
+"host_form.backend" = "バックエンド";
+"host_form.host" = "ホスト";
+"host_form.name_optional" = "名前（任意）";
+"host_form.url_placeholder" = "ssh://user@host または https://host:7297";
+"host_form.ssh_auth" = "SSH 認証";
+"host_form.proxy_jump" = "ProxyJump（任意、例: user@bastion:22）";
+"host_form.ssh_password_saved" = "SSH パスワード（保存済み・空欄で維持）";
+"host_form.ssh_password_optional" = "SSH パスワード（任意）";
+"host_form.ssh_key_pem" = "SSH 秘密鍵 PEM（キーチェーン暗号化）";
+"host_form.key_passphrase" = "鍵のパスフレーズ（任意）";
+
+"waiting.empty" = "現在アクティブまたは待機中のエージェントペインはありません。";
+"waiting.title_count" = "待機・アクティブ (%d)";
+
+"status.blocked" = "待機中";
+"status.error" = "エラー";
+"status.working" = "実行中";
+"status.done" = "完了";
+
+"session_panes.title" = "セッションのペイン";
+"session_panes.summary" = "%@ · %d タブ · %d ペイン";
+"session_panes.tab_header" = "タブ %d: %@";
+
+"settings.title" = "設定";
+"settings.connections" = "接続";
+"settings.connected_hosts" = "接続済みホスト";
+"settings.online_count" = "%d / %d オンライン";
+"settings.reconnect_all" = "すべてのホストに再接続";
+"settings.add_new_host" = "新しいホストを追加";
+"settings.appearance" = "外観";
+"settings.appearance_system" = "システム";
+"settings.appearance_light" = "ライト";
+"settings.appearance_dark" = "ダーク";
+"settings.theme" = "テーマ";
+"settings.language" = "言語";
+"settings.language_system" = "システム";
+"settings.pane_cutout" = "ペイン角アイコンの切り欠き";
+"settings.pane_cutout_sub" = "ペインの枠線が左上のアイコンに沿って滑らかに回り込みます";
+"settings.working_glow" = "実行中アイコンの光彩";
+"settings.working_glow_sub" = "アクティブなペインアイコン周囲のアニメーション表示";
+"settings.glow_comet" = "コメット";
+"settings.glow_breathe" = "ブリージング";
+"settings.glow_off" = "オフ";
+"settings.terminal" = "ターミナル";
+"settings.smooth_scrolling" = "スムーズスクロール";
+"settings.smooth_scrolling_sub" = "サブピクセル滑らかスクロール＆慣性";
+"settings.fit_width" = "モバイル幅に合わせる";
+"settings.fit_width_sub" = "画面幅に合わせてリモートの列数を調整";
+"settings.font_size" = "フォントサイズ";
+"settings.font_size_footer" = "ターミナルペイン上でピンチ操作すると、フォントサイズをその場で調整できます。";
+"settings.about" = "このアプリについて";
+"settings.version" = "バージョン";
+"settings.terminal_engine" = "ターミナルエンジン";
+
+"rename.tab" = "タブ名を変更";
+"rename.pane" = "ペイン名を変更";
+
+"stream.connecting" = "ターミナルストリームに接続中...";
+"stream.reconnecting" = "ターミナルストリームに再接続中...";
+"stream.offline" = "ターミナルストリームはオフライン";
+
+"action.menu_title" = "アクションメニュー";
+"action.search_placeholder" = "アクションやショートカットを検索 (例: new tab, cmd t)...";
+"action.empty" = "一致するアクションがありません";
+"action.cat.tabs_panes" = "タブとペイン";
+"action.cat.sessions_hosts" = "セッションとホスト";
+"action.cat.view_app" = "表示とアプリ";
+"action.open_action_menu" = "アクションメニューを開く";
+"action.show_waiting" = "待機中のエージェントを表示";
+"action.toggle_sidebar" = "サイドバーを切り替え";
+"action.new_tab" = "新規タブ";
+"action.new_floating_pane" = "新規フローティングペイン";
+"action.toggle_float_pane" = "ペインをフローティング / 固定";
+"action.split_right" = "右に分割";
+"action.split_down" = "下に分割";
+"action.zoom_pane" = "ペインを拡大 / 元に戻す";
+"action.find_in_terminal" = "ターミナル内を検索";
+"action.copy_current_path" = "現在のパスをコピー";
+"action.clear_terminal" = "ターミナルをクリア";
+"action.close_pane" = "ペインを閉じる";
+"action.close_tab" = "タブを閉じる";
+"action.next_pane" = "次のペイン";
+"action.prev_pane" = "前のペイン";
+"action.next_tab" = "次のタブ";
+"action.prev_tab" = "前のタブ";
+"action.new_session" = "新規セッション";
+"action.rename_session" = "セッション名を変更";
+"action.rename_tab" = "タブ名を変更";
+"action.rename_pane" = "ペイン名を変更";
+"action.add_host" = "新しいホストを追加";
+"action.reconnect_all" = "すべてのホストに再接続";
+"action.font_increase" = "フォントサイズを拡大";
+"action.font_decrease" = "フォントサイズを縮小";
+"action.font_reset" = "フォントサイズをリセット";
+"action.open_settings" = "設定を開く";
+
+"settings.icloud_sync" = "iCloud 同期";
+"settings.icloud_sync_sub" = "iPhone・iPad 間でホスト、SSH 鍵、環境設定を同期";
+"settings.icloud_sync_now" = "今すぐ同期";
+
+"shortcuts.title" = "キーボードショートカット";
+"shortcuts.settings_sub" = "ハードウェアキーボードのショートカットをカスタマイズ";
+"shortcuts.record_title" = "ショートカットを記録";
+"shortcuts.press_keys_hint" = "キーボードで ⌘・⌥・⌃ を含むキーの組み合わせを押してください。";
+"shortcuts.none" = "なし";
+"shortcuts.clear" = "クリア";
+"shortcuts.use_default" = "デフォルト";
+"shortcuts.reset_all" = "すべてのショートカットをデフォルトに戻す";

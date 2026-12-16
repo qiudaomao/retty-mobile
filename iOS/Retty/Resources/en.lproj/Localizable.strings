@@ -1,0 +1,146 @@
+/* Retty iOS Localization — English */
+
+"cmd.toggle_sidebar" = "Toggle Sidebar";
+"cmd.new_tab" = "New Tab";
+"cmd.split_right" = "Split Right";
+"cmd.split_down" = "Split Down";
+"cmd.close_pane" = "Close Pane";
+
+"hosts.empty_title" = "No Hosts Connected";
+"hosts.empty_subtitle" = "Add a Rex or herdr-core host over SSH, HTTPS, or Tailscale.";
+"hosts.add_host" = "Add Host";
+"hosts.edit_host" = "Edit Host";
+"hosts.remove_host" = "Remove Host";
+
+"common.search" = "Search";
+"common.filter" = "Filter...";
+"common.cancel" = "Cancel";
+"common.save" = "Save";
+"common.done" = "Done";
+"common.name" = "Name";
+"common.rename" = "Rename";
+"common.delete" = "Delete";
+"common.terminal" = "Terminal";
+"common.tab" = "Tab";
+"common.tab_index" = "Tab %d";
+"common.tabs_panes_count" = "%d tabs · %d panes";
+
+"session.rename" = "Rename Session";
+"session.close" = "Close Session";
+
+"pane.find_placeholder" = "Find in terminal...";
+"pane.empty_in_session" = "No open panes in this session";
+"pane.connecting_host" = "Connecting to %@...";
+"pane.copy_selection" = "Copy Selection";
+
+"tablet.empty_no_hosts" = "Add a Rex or herdr-core host from the sidebar";
+"tablet.empty_select_session" = "Select or create a session";
+
+"host_form.backend" = "Backend";
+"host_form.host" = "Host";
+"host_form.name_optional" = "Name (optional)";
+"host_form.url_placeholder" = "ssh://user@host or https://host:7297";
+"host_form.ssh_auth" = "SSH Authentication";
+"host_form.proxy_jump" = "ProxyJump (optional, e.g. user@bastion:22)";
+"host_form.ssh_password_saved" = "SSH Password (saved — leave blank to keep)";
+"host_form.ssh_password_optional" = "SSH Password (optional)";
+"host_form.ssh_key_pem" = "SSH Private Key PEM (Keychain-encrypted)";
+"host_form.key_passphrase" = "Key Passphrase (optional)";
+
+"waiting.empty" = "No active or waiting agent panes right now.";
+"waiting.title_count" = "Waiting & Active (%d)";
+
+"status.blocked" = "WAITING";
+"status.error" = "ERROR";
+"status.working" = "WORKING";
+"status.done" = "DONE";
+
+"session_panes.title" = "Session Panes";
+"session_panes.summary" = "%@ · %d tabs · %d panes";
+"session_panes.tab_header" = "Tab %d: %@";
+
+"settings.title" = "Settings";
+"settings.connections" = "Connections";
+"settings.connected_hosts" = "Connected Hosts";
+"settings.online_count" = "%d / %d online";
+"settings.reconnect_all" = "Reconnect All Hosts";
+"settings.add_new_host" = "Add New Host";
+"settings.appearance" = "Appearance";
+"settings.appearance_system" = "System";
+"settings.appearance_light" = "Light";
+"settings.appearance_dark" = "Dark";
+"settings.theme" = "Theme";
+"settings.language" = "Language";
+"settings.language_system" = "System";
+"settings.pane_cutout" = "Pane Corner Icon Cutout";
+"settings.pane_cutout_sub" = "Curve the pane border smoothly around the top-left icon";
+"settings.working_glow" = "Working Icon Glow";
+"settings.working_glow_sub" = "Animated brand-colored indicator around active pane icons";
+"settings.glow_comet" = "Comet";
+"settings.glow_breathe" = "Breathing";
+"settings.glow_off" = "Off";
+"settings.terminal" = "Terminal";
+"settings.smooth_scrolling" = "Smooth Scrolling";
+"settings.smooth_scrolling_sub" = "Sub-pixel glide & inertia";
+"settings.fit_width" = "Fit Width on Phone";
+"settings.fit_width_sub" = "Reflow remote columns to screen width";
+"settings.font_size" = "Font Size";
+"settings.font_size_footer" = "Pinch directly on any terminal pane to adjust font size on the fly.";
+"settings.about" = "About";
+"settings.version" = "Version";
+"settings.terminal_engine" = "Terminal Engine";
+
+"rename.tab" = "Rename Tab";
+"rename.pane" = "Rename Pane";
+
+"stream.connecting" = "Connecting terminal stream...";
+"stream.reconnecting" = "Reconnecting terminal stream...";
+"stream.offline" = "Terminal stream offline";
+
+"action.menu_title" = "Action Menu";
+"action.search_placeholder" = "Search actions or shortcuts (e.g. new tab, cmd t)...";
+"action.empty" = "No matching actions";
+"action.cat.tabs_panes" = "Tabs & Panes";
+"action.cat.sessions_hosts" = "Sessions & Hosts";
+"action.cat.view_app" = "View & App";
+"action.open_action_menu" = "Open Action Menu";
+"action.show_waiting" = "Show Waiting Agents";
+"action.toggle_sidebar" = "Toggle Sidebar";
+"action.new_tab" = "New Tab";
+"action.new_floating_pane" = "New Floating Pane";
+"action.toggle_float_pane" = "Float / Tile Pane";
+"action.split_right" = "Split Pane Right";
+"action.split_down" = "Split Pane Down";
+"action.zoom_pane" = "Zoom / Restore Pane";
+"action.find_in_terminal" = "Find in Terminal";
+"action.copy_current_path" = "Copy Current Path";
+"action.clear_terminal" = "Clear Terminal";
+"action.close_pane" = "Close Pane";
+"action.close_tab" = "Close Tab";
+"action.next_pane" = "Next Pane";
+"action.prev_pane" = "Previous Pane";
+"action.next_tab" = "Next Tab";
+"action.prev_tab" = "Previous Tab";
+"action.new_session" = "New Session";
+"action.rename_session" = "Rename Session";
+"action.rename_tab" = "Rename Tab";
+"action.rename_pane" = "Rename Pane";
+"action.add_host" = "Add New Host";
+"action.reconnect_all" = "Reconnect All Hosts";
+"action.font_increase" = "Increase Font Size";
+"action.font_decrease" = "Decrease Font Size";
+"action.font_reset" = "Reset Font Size";
+"action.open_settings" = "Open Settings";
+
+"settings.icloud_sync" = "iCloud Sync";
+"settings.icloud_sync_sub" = "Sync hosts, SSH keys & preferences across iPhone and iPad";
+"settings.icloud_sync_now" = "Sync Now";
+
+"shortcuts.title" = "Keyboard Shortcuts";
+"shortcuts.settings_sub" = "Customize hardware keyboard shortcuts";
+"shortcuts.record_title" = "Record Shortcut";
+"shortcuts.press_keys_hint" = "Press a key combination with ⌘, ⌥, or ⌃ on your keyboard.";
+"shortcuts.none" = "None";
+"shortcuts.clear" = "Clear";
+"shortcuts.use_default" = "Default";
+"shortcuts.reset_all" = "Reset All Shortcuts to Defaults";

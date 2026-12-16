@@ -1,0 +1,23 @@
+[package]
+name = "retty-mobile-ffi"
+version = "0.1.6"
+edition = "2021"
+license = "Apache-2.0"
+description = "Mobile FFI bridge (Android JNI & iOS C ABI) over retty-core + libghostty-vt"
+
+[lib]
+name = "retty_mobile_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+retty-core = { path = "../../../Retty-desktop/crates/retty-core", features = ["mobile-ssh"] }
+anyhow = "1"
+base64 = "0.22"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+android_logger = "0.14"

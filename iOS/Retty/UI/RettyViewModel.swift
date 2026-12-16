@@ -1,0 +1,1190 @@
+import Combine
+import Foundation
+import SwiftUI
+
+struct SavedSelectionState: Codable, Equatable {
+    let hostId: String
+    let hostUrl: String
+    let sessionId: String
+    let windowId: String?
+    let blockId: String?
+    let inCompactPane: Bool
+}
+
+struct SessionNavTarget: Hashable {
+    let hostId: String
+    let sessionId: String
+}
+
+enum RenameTarget: Identifiable {
+    case session(hostId: String, sessionId: String, current: String)
+    case window(hostId: String, sessionId: String, windowId: String, current: String)
+    case block(hostId: String, sessionId: String, blockId: String, current: String)
+
+    var id: String {
+        switch self {
+        case .session(let h, let s, _): return "s:\(h):\(s)"
+        case .window(let h, let s, let w, _): return "w:\(h):\(s):\(w)"
+        case .block(let h, let s, let b, _): return "b:\(h):\(s):\(b)"
+        }
+    }
+}
+
+@MainActor
+final class RettyViewModel: ObservableObject {
+    @Published var workspace: MobileWorkspace = .empty
+    @Published var systemDark: Bool = true
+    @Published var selectedHostId: String?
+    @Published var selectedSessionId: String?
+    @Published var selectedWindowId: String?
+    @Published var focusedBlockId: String?
+    @Published var lastFocusedBlockByWindow: [String: String] = {
+        (UserDefaults.standard.dictionary(forKey: "retty.lastFocusedByWindow") as? [String: String]) ?? [:]
+    }() {
+        didSet {
+            UserDefaults.standard.set(lastFocusedBlockByWindow, forKey: "retty.lastFocusedByWindow")
+        }
+    }
+    @Published var compactNavPath: [SessionNavTarget] = [] {
+        didSet {
+            if !isRestoringSelection && oldValue != compactNavPath {
+                if compactNavPath.isEmpty {
+                    pendingRestore = nil
+                }
+                persistCurrentSelection()
+            }
+        }
+    }
+    @Published var sidebarVisibleOnTablet: Bool = true
+    @Published var sidebarFilter: String = ""
+    @Published var collapsedHosts: Set<String> = []
+    @Published var fitWidthOnPhone: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.fitWidthOnPhone") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.fitWidthOnPhone")
+    }() {
+        didSet {
+            UserDefaults.standard.set(fitWidthOnPhone, forKey: "retty.fitWidthOnPhone")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var smoothScrolling: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.smoothScrolling") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.smoothScrolling")
+    }() {
+        didSet {
+            UserDefaults.standard.set(smoothScrolling, forKey: "retty.smoothScrolling")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var appLanguage: AppLanguage = L10n.currentLanguage {
+        didSet {
+            L10n.currentLanguage = appLanguage
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var paneIconCutout: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.paneIconCutout") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.paneIconCutout")
+    }() {
+        didSet {
+            UserDefaults.standard.set(paneIconCutout, forKey: "retty.paneIconCutout")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var workingIconEffect: WorkingIconEffect = {
+        if let raw = UserDefaults.standard.string(forKey: "retty.workingIconEffect"),
+           let eff = WorkingIconEffect(rawValue: raw) {
+            return eff
+        }
+        return .comet
+    }() {
+        didSet {
+            UserDefaults.standard.set(workingIconEffect.rawValue, forKey: "retty.workingIconEffect")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var customShortcuts: [String: String] = {
+        (UserDefaults.standard.dictionary(forKey: "retty.customShortcuts") as? [String: String]) ?? [:]
+    }() {
+        didSet {
+            UserDefaults.standard.set(customShortcuts, forKey: "retty.customShortcuts")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var iCloudSyncEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.iCloudSyncEnabled") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.iCloudSyncEnabled")
+    }() {
+        didSet {
+            UserDefaults.standard.set(iCloudSyncEnabled, forKey: "retty.iCloudSyncEnabled")
+            if iCloudSyncEnabled {
+                syncWithICloud()
+            }
+        }
+    }
+    @Published var lastICloudSync: Date? = nil
+    /// Host IDs whose disconnect/reconnect grace window has timed out and should now display error text.
+    @Published var hostErrorTimedOut: Set<String> = []
+    @Published var ctrlArmed: Bool = false
+    @Published var altArmed: Bool = false
+    @Published var selectionActive: Bool = false
+    @Published var searchOpen: Bool = false
+    @Published var searchQuery: String = ""
+
+    // Modals & sheets
+    @Published var hostDialogOpen: Bool = false
+    @Published var editingHost: HostState? = nil
+    @Published var waitingSheetOpen: Bool = false
+    @Published var settingsSheetOpen: Bool = false
+    @Published var sessionPanesSheetOpen: Bool = false
+    @Published var actionMenuOpen: Bool = false
+    @Published var renameTarget: RenameTarget? = nil
+
+    private var cancellables = Set<AnyCancellable>()
+    private var hydratedHosts: Set<String> = []
+    private var isApplyingCloudSync: Bool = false
+    private var isRestoringSelection: Bool = false
+    private var pendingRestore: SavedSelectionState? = nil
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundEnteredAt: Date? = nil
+    private var backgroundTaskExpired: Bool = false
+    private var hostDisconnectedSince: [String: Date] = [:]
+    private var hostTimeoutWorkItems: [String: DispatchWorkItem] = [:]
+    private let disconnectGraceSeconds: TimeInterval = 8.0
+    private let savedSelectionKey = "retty.savedSelection.v1"
+    private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
+
+    var theme: ThemePalette {
+        let dark = workspace.appearance == "dark" || (workspace.appearance == "auto" && systemDark)
+        let targetId = dark ? workspace.darkTheme : workspace.lightTheme
+        return workspace.themes.first { $0.id == targetId }
+            ?? workspace.themes.first { $0.dark == dark }
+            ?? workspace.themes.first
+            ?? .defaultDark
+    }
+
+    var activeHost: HostState? {
+        workspace.hosts.first { $0.id == selectedHostId } ?? workspace.hosts.first
+    }
+
+    var activeSession: SessionState? {
+        guard let host = activeHost else { return nil }
+        return host.sessions.first { $0.sessionId == selectedSessionId } ?? host.sessions.first
+    }
+
+    var activeWindow: WindowViewState? {
+        guard let sess = activeSession else { return nil }
+        return sess.windows.first { $0.windowId == selectedWindowId }
+            ?? sess.windows.first { $0.windowId == sess.activeWindowId }
+            ?? sess.windows.first
+    }
+
+    var activeOrderedPanes: [OrderedPaneRef] {
+        activeSession?.orderedPanes ?? []
+    }
+
+    func start(systemDark: Bool) {
+        self.systemDark = systemDark
+        loadPendingRestore()
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dataDir = appSupport.appendingPathComponent("Retty", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+        RettyBridge.shared.initialize(dataDir: dataDir.path, systemDark: systemDark)
+
+        RettyBridge.shared.workspaceChanged
+            .debounce(for: .milliseconds(30), scheduler: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.refreshWorkspace()
+            }
+            .store(in: &cancellables)
+
+        refreshWorkspace()
+
+        ICloudSyncManager.shared.onExternalChange = { [weak self] in
+            Task { @MainActor in
+                self?.syncWithICloud()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.syncWithICloud()
+        }
+    }
+
+    func updateSystemDark(_ dark: Bool) {
+        guard systemDark != dark else { return }
+        systemDark = dark
+        _ = RettyBridge.shared.dispatch([
+            "type": "set_appearance",
+            "appearance": workspace.appearance,
+            "light_theme": workspace.lightTheme,
+            "dark_theme": workspace.darkTheme,
+            "system_dark": dark,
+        ])
+    }
+
+    func refreshWorkspace() {
+        let raw = RettyBridge.shared.getWorkspaceJson()
+        guard let data = raw.data(using: .utf8),
+              let ws = try? decoder.decode(MobileWorkspace.self, from: data)
+        else { return }
+
+        // Hydrate Keychain SSH private keys into Rust core once per host
+        for h in ws.hosts where !hydratedHosts.contains(h.id) {
+            hydratedHosts.insert(h.id)
+            if let pem = KeychainStore.shared.getKeyPem(hostId: h.id, url: h.url), !pem.isEmpty {
+                let pass = KeychainStore.shared.getPassphrase(hostId: h.id, url: h.url)
+                RettyBridge.shared.setHostPrivateKey(hostId: h.id, pem: pem, passphrase: pass)
+            }
+        }
+
+        workspace = ws
+        updateHostDisconnectTimers(hosts: ws.hosts)
+
+        // Attempt to resume the exact host / session / tab / pane from before app close
+        if let target = pendingRestore {
+            let matchedHost = ws.hosts.first { $0.id == target.hostId }
+                ?? ws.hosts.first { KeychainStore.normalizedUrlKey($0.url) == KeychainStore.normalizedUrlKey(target.hostUrl) }
+            if let host = matchedHost {
+                if let sess = host.sessions.first(where: { $0.sessionId == target.sessionId }) {
+                    let win = sess.windows.first { $0.windowId == target.windowId }
+                        ?? sess.windows.first { $0.windowId == sess.activeWindowId }
+                        ?? sess.windows.first
+                    let pane = sess.orderedPanes.first { $0.blockId == target.blockId }
+                        ?? sess.orderedPanes.first { $0.windowId == win?.windowId && $0.blockId == lastFocusedBlockByWindow[win?.windowId ?? ""] }
+                        ?? sess.orderedPanes.first { $0.windowId == win?.windowId }
+                        ?? sess.orderedPanes.first
+
+                    isRestoringSelection = true
+                    selectedHostId = host.id
+                    selectedSessionId = sess.sessionId
+                    selectedWindowId = win?.windowId
+                    focusedBlockId = pane?.blockId
+                    if let wid = win?.windowId, let bid = pane?.blockId {
+                        lastFocusedBlockByWindow[wid] = bid
+                    }
+                    if target.inCompactPane {
+                        let navTarget = SessionNavTarget(hostId: host.id, sessionId: sess.sessionId)
+                        if compactNavPath.last != navTarget {
+                            compactNavPath = [navTarget]
+                        }
+                    }
+                    isRestoringSelection = false
+                    pendingRestore = nil
+
+                    if let p = pane {
+                        RettyBridge.shared.ensureTerminal(hostId: p.hostId, sessionId: p.sessionId, blockId: p.blockId)
+                    }
+                    persistCurrentSelection()
+                    return
+                } else if host.status == "online" && !host.sessions.isEmpty {
+                    // Saved session no longer exists on the online host; fall through to default selection
+                    pendingRestore = nil
+                } else {
+                    // Host is still connecting / loading sessions — keep waiting for saved session
+                    selectedHostId = host.id
+                    return
+                }
+            } else if !ws.hosts.isEmpty {
+                // Saved host no longer exists in local config
+                pendingRestore = nil
+            }
+        }
+
+        // Auto-select first available host/session/window/pane when none selected
+        let host = ws.hosts.first { $0.id == selectedHostId } ?? ws.hosts.first
+        let sess = host?.sessions.first { $0.sessionId == selectedSessionId } ?? host?.sessions.first
+        let win = sess?.windows.first { $0.windowId == selectedWindowId }
+            ?? sess?.windows.first { $0.windowId == sess?.activeWindowId }
+            ?? sess?.windows.first
+        let pane = sess?.orderedPanes.first { $0.blockId == focusedBlockId }
+            ?? sess?.orderedPanes.first { $0.windowId == win?.windowId && $0.blockId == lastFocusedBlockByWindow[win?.windowId ?? ""] }
+            ?? sess?.orderedPanes.first { $0.windowId == win?.windowId }
+            ?? sess?.orderedPanes.first
+
+        selectedHostId = host?.id
+        selectedSessionId = sess?.sessionId
+        selectedWindowId = win?.windowId
+        focusedBlockId = pane?.blockId
+        if let wid = win?.windowId, let bid = pane?.blockId {
+            lastFocusedBlockByWindow[wid] = bid
+        }
+    }
+
+    private func loadPendingRestore() {
+        guard let data = UserDefaults.standard.data(forKey: savedSelectionKey),
+              let saved = try? decoder.decode(SavedSelectionState.self, from: data)
+        else { return }
+        pendingRestore = saved
+        selectedHostId = saved.hostId
+        selectedSessionId = saved.sessionId
+        selectedWindowId = saved.windowId
+        focusedBlockId = saved.blockId
+    }
+
+    private func persistCurrentSelection() {
+        guard pendingRestore == nil,
+              let hId = selectedHostId,
+              let sId = selectedSessionId
+        else { return }
+        let hUrl = workspace.hosts.first { $0.id == hId }?.url ?? ""
+        let state = SavedSelectionState(
+            hostId: hId,
+            hostUrl: hUrl,
+            sessionId: sId,
+            windowId: selectedWindowId,
+            blockId: focusedBlockId,
+            inCompactPane: !compactNavPath.isEmpty
+        )
+        if let data = try? encoder.encode(state) {
+            UserDefaults.standard.set(data, forKey: savedSelectionKey)
+        }
+    }
+
+    // MARK: - Navigation & Focus
+    func openSession(hostId: String, sessionId: String, enterCompactPane: Bool) {
+        pendingRestore = nil
+        let host = workspace.hosts.first { $0.id == hostId }
+        let sess = host?.sessions.first { $0.sessionId == sessionId }
+        let winId = sess?.activeWindowId ?? sess?.windows.first?.windowId
+        let remembered = winId.flatMap { lastFocusedBlockByWindow[$0] }
+        let pane = sess?.orderedPanes.first { $0.windowId == winId && $0.blockId == remembered }
+            ?? sess?.orderedPanes.first { $0.windowId == winId }
+            ?? sess?.orderedPanes.first
+
+        selectedHostId = hostId
+        selectedSessionId = sessionId
+        selectedWindowId = winId
+        focusedBlockId = pane?.blockId
+        if let winId, let bid = pane?.blockId {
+            lastFocusedBlockByWindow[winId] = bid
+        }
+        if enterCompactPane {
+            let target = SessionNavTarget(hostId: hostId, sessionId: sessionId)
+            if compactNavPath.last != target {
+                compactNavPath = [target]
+            }
+        }
+        persistCurrentSelection()
+
+        if let p = pane {
+            RettyBridge.shared.ensureTerminal(hostId: p.hostId, sessionId: p.sessionId, blockId: p.blockId)
+        }
+    }
+
+    func backToSidebar() {
+        pendingRestore = nil
+        compactNavPath.removeAll()
+        searchOpen = false
+        persistCurrentSelection()
+    }
+
+    func selectWindow(hostId: String, sessionId: String, windowId: String) {
+        pendingRestore = nil
+        let sess = workspace.hosts.first { $0.id == hostId }?.sessions.first { $0.sessionId == sessionId }
+        let rememberedId = lastFocusedBlockByWindow[windowId]
+        let targetPane = sess?.orderedPanes.first { $0.windowId == windowId && $0.blockId == rememberedId }
+            ?? sess?.orderedPanes.first { $0.windowId == windowId }
+        selectedHostId = hostId
+        selectedSessionId = sessionId
+        selectedWindowId = windowId
+        if let targetPane {
+            focusedBlockId = targetPane.blockId
+            lastFocusedBlockByWindow[windowId] = targetPane.blockId
+            RettyBridge.shared.ensureTerminal(hostId: hostId, sessionId: sessionId, blockId: targetPane.blockId)
+        }
+        persistCurrentSelection()
+        _ = RettyBridge.shared.dispatch([
+            "type": "focus_window",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "window_id": windowId,
+        ])
+    }
+
+    func focusPane(hostId: String, sessionId: String, windowId: String, blockId: String, enterCompactPane: Bool = false) {
+        pendingRestore = nil
+        let windowChanged = selectedWindowId != windowId
+        selectedHostId = hostId
+        selectedSessionId = sessionId
+        selectedWindowId = windowId
+        focusedBlockId = blockId
+        lastFocusedBlockByWindow[windowId] = blockId
+        if enterCompactPane {
+            let target = SessionNavTarget(hostId: hostId, sessionId: sessionId)
+            if compactNavPath.last != target {
+                compactNavPath = [target]
+            }
+        }
+        persistCurrentSelection()
+        RettyBridge.shared.ensureTerminal(hostId: hostId, sessionId: sessionId, blockId: blockId)
+        if windowChanged {
+            _ = RettyBridge.shared.dispatch([
+                "type": "focus_window",
+                "host_id": hostId,
+                "session_id": sessionId,
+                "window_id": windowId,
+            ])
+        }
+        _ = RettyBridge.shared.dispatch([
+            "type": "focus_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ])
+        _ = RettyBridge.shared.dispatch([
+            "type": "mark_seen",
+            "host_id": hostId,
+            "block_id": blockId,
+        ])
+    }
+
+    func jumpToWaitingItem(_ item: WaitingItem, isCompact: Bool) {
+        waitingSheetOpen = false
+        focusPane(
+            hostId: item.hostId,
+            sessionId: item.sessionId,
+            windowId: item.windowId,
+            blockId: item.blockId,
+            enterCompactPane: isCompact
+        )
+    }
+
+    // MARK: - Host & Session Commands
+    func openAddHostDialog() {
+        editingHost = nil
+        hostDialogOpen = true
+    }
+
+    func openEditHostDialog(_ host: HostState) {
+        editingHost = host
+        hostDialogOpen = true
+    }
+
+    func saveHost(
+        editingId: String?,
+        label: String,
+        url: String,
+        backend: String,
+        jumpHost: String,
+        sshPassword: String?,
+        sshPrivateKeyPem: String,
+        sshKeyPassphrase: String
+    ) {
+        let cleanPem = sshPrivateKeyPem.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload: [String: Any] = [
+            "type": editingId == nil ? "add_host" : "update_host",
+            "label": label.trimmingCharacters(in: .whitespacesAndNewlines),
+            "url": url.trimmingCharacters(in: .whitespacesAndNewlines),
+            "backend": backend,
+        ]
+        if let editingId { payload["host_id"] = editingId }
+        let trimmedJump = jumpHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedJump.isEmpty { payload["jump_host"] = trimmedJump }
+        if let pw = sshPassword, !pw.isEmpty { payload["ssh_password"] = pw }
+        if !cleanPem.isEmpty {
+            payload["ssh_private_key"] = cleanPem
+            if !sshKeyPassphrase.isEmpty {
+                payload["ssh_key_passphrase"] = sshKeyPassphrase
+            }
+        }
+
+        let respStr = RettyBridge.shared.dispatch(payload)
+        var resolvedId = editingId
+        if resolvedId == nil,
+           let data = respStr.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let newId = obj["value"] as? String, !newId.isEmpty {
+            resolvedId = newId
+        }
+
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevHost = editingId.flatMap { id in workspace.hosts.first { $0.id == id } }
+
+        if let hid = resolvedId {
+            hydratedHosts.insert(hid)
+            if !cleanPem.isEmpty {
+                KeychainStore.shared.saveKey(
+                    hostId: hid,
+                    url: cleanUrl,
+                    pem: cleanPem,
+                    passphrase: sshKeyPassphrase,
+                    syncToICloud: iCloudSyncEnabled
+                )
+            } else {
+                KeychainStore.shared.deleteKey(hostId: hid, url: nil)
+                RettyBridge.shared.setHostPrivateKey(hostId: hid, pem: nil, passphrase: nil)
+            }
+        }
+        if let pw = sshPassword, !pw.isEmpty {
+            KeychainStore.shared.savePassword(url: cleanUrl, password: pw, syncToICloud: iCloudSyncEnabled)
+        }
+
+        if iCloudSyncEnabled && !isApplyingCloudSync {
+            if let prevHost,
+               SyncedHostRecord.makeKey(url: prevHost.url, backend: prevHost.backend) != SyncedHostRecord.makeKey(url: cleanUrl, backend: backend) {
+                ICloudSyncManager.shared.upsertCloudHost(
+                    label: prevHost.label,
+                    url: prevHost.url,
+                    backend: prevHost.backend,
+                    jumpHost: prevHost.jumpHost,
+                    deleted: true
+                )
+            }
+            ICloudSyncManager.shared.upsertCloudHost(
+                label: cleanLabel.isEmpty ? cleanUrl : cleanLabel,
+                url: cleanUrl,
+                backend: backend,
+                jumpHost: trimmedJump.isEmpty ? nil : trimmedJump,
+                deleted: false
+            )
+            lastICloudSync = Date()
+        }
+
+        hostDialogOpen = false
+        editingHost = nil
+        refreshWorkspace()
+    }
+
+    func removeHost(_ hostId: String) {
+        let removedHost = workspace.hosts.first { $0.id == hostId }
+        KeychainStore.shared.deleteKey(hostId: hostId, url: removedHost?.url)
+        hydratedHosts.remove(hostId)
+        _ = RettyBridge.shared.dispatch(["type": "remove_host", "host_id": hostId])
+        if let removedHost, iCloudSyncEnabled && !isApplyingCloudSync {
+            ICloudSyncManager.shared.upsertCloudHost(
+                label: removedHost.label,
+                url: removedHost.url,
+                backend: removedHost.backend,
+                jumpHost: removedHost.jumpHost,
+                deleted: true
+            )
+            lastICloudSync = Date()
+        }
+        refreshWorkspace()
+    }
+
+    func reconnectHost(_ hostId: String) {
+        resetHostDisconnectGrace(hostId: hostId)
+        _ = RettyBridge.shared.dispatch(["type": "reconnect", "host_id": hostId])
+    }
+
+    private func updateHostDisconnectTimers(hosts: [HostState]) {
+        let currentIds = Set(hosts.map(\.id))
+        for staleId in hostTimeoutWorkItems.keys where !currentIds.contains(staleId) {
+            hostTimeoutWorkItems[staleId]?.cancel()
+            hostTimeoutWorkItems.removeValue(forKey: staleId)
+            hostDisconnectedSince.removeValue(forKey: staleId)
+            hostErrorTimedOut.remove(staleId)
+        }
+
+        let now = Date()
+        for host in hosts {
+            if host.status == "online" {
+                hostTimeoutWorkItems[host.id]?.cancel()
+                hostTimeoutWorkItems.removeValue(forKey: host.id)
+                hostDisconnectedSince.removeValue(forKey: host.id)
+                if hostErrorTimedOut.contains(host.id) {
+                    hostErrorTimedOut.remove(host.id)
+                }
+            } else {
+                if hostDisconnectedSince[host.id] == nil {
+                    hostDisconnectedSince[host.id] = now
+                    scheduleHostErrorTimeout(hostId: host.id)
+                }
+            }
+        }
+    }
+
+    private func resetHostDisconnectGrace(hostId: String) {
+        hostTimeoutWorkItems[hostId]?.cancel()
+        hostTimeoutWorkItems.removeValue(forKey: hostId)
+        hostDisconnectedSince[hostId] = Date()
+        hostErrorTimedOut.remove(hostId)
+        scheduleHostErrorTimeout(hostId: hostId)
+    }
+
+    private func scheduleHostErrorTimeout(hostId: String) {
+        hostTimeoutWorkItems[hostId]?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if let host = self.workspace.hosts.first(where: { $0.id == hostId }), host.status != "online" {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    _ = self.hostErrorTimedOut.insert(hostId)
+                }
+            }
+        }
+        hostTimeoutWorkItems[hostId] = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + disconnectGraceSeconds, execute: item)
+    }
+
+    func newSession(hostId: String) {
+        _ = RettyBridge.shared.dispatch(["type": "new_session", "host_id": hostId])
+    }
+
+    func closeSession(hostId: String, sessionId: String) {
+        _ = RettyBridge.shared.dispatch(["type": "close_session", "host_id": hostId, "session_id": sessionId])
+    }
+
+    func newTab(hostId: String, sessionId: String, anchorBlockId: String?) {
+        var payload: [String: Any] = ["type": "new_window", "host_id": hostId, "session_id": sessionId]
+        if let anchorBlockId { payload["anchor_block_id"] = anchorBlockId }
+        _ = RettyBridge.shared.dispatch(payload)
+    }
+
+    func newFloatingPane(hostId: String, sessionId: String, windowId: String?, anchorBlockId: String?) {
+        var payload: [String: Any] = ["type": "new_floating_pane", "host_id": hostId, "session_id": sessionId]
+        if let windowId { payload["window_id"] = windowId }
+        if let anchorBlockId { payload["anchor_block_id"] = anchorBlockId }
+        _ = RettyBridge.shared.dispatch(payload)
+    }
+
+    func floatPane(hostId: String, sessionId: String, windowId: String, blockId: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "float_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "window_id": windowId,
+            "block_id": blockId,
+        ])
+    }
+
+    func unfloatPane(hostId: String, sessionId: String, blockId: String, targetBlockId: String?) {
+        var payload: [String: Any] = [
+            "type": "unfloat_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ]
+        if let targetBlockId { payload["anchor_tiled_block_id"] = targetBlockId }
+        _ = RettyBridge.shared.dispatch(payload)
+    }
+
+    func closeWindow(hostId: String, sessionId: String, windowId: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "close_window",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "window_id": windowId,
+        ])
+    }
+
+    func splitPane(hostId: String, sessionId: String, blockId: String, direction: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "split_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "anchor_block_id": blockId,
+            "direction": direction,
+        ])
+    }
+
+    func closePane(hostId: String, sessionId: String, blockId: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "close_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ])
+    }
+
+    func zoomPane(hostId: String, sessionId: String, blockId: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "zoom_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ])
+    }
+
+    func clearPane(hostId: String, sessionId: String, blockId: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "clear_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ])
+    }
+
+    func resizeSplitRatio(
+        hostId: String,
+        sessionId: String,
+        direction: String,
+        beforeBlockId: String,
+        afterBlockId: String,
+        ratio: Double
+    ) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "resize_pane",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "direction": direction,
+            "before_block_id": beforeBlockId,
+            "after_block_id": afterBlockId,
+            "ratio": ratio,
+        ])
+    }
+
+    func submitRename(_ target: RenameTarget, newLabel: String) {
+        let trimmed = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch target {
+        case .session(let h, let s, _):
+            _ = RettyBridge.shared.dispatch(["type": "rename_session", "host_id": h, "session_id": s, "label": trimmed])
+        case .window(let h, let s, let w, _):
+            _ = RettyBridge.shared.dispatch(["type": "rename_window", "host_id": h, "session_id": s, "window_id": w, "label": trimmed])
+        case .block(let h, let s, let b, _):
+            _ = RettyBridge.shared.dispatch(["type": "rename_block", "host_id": h, "session_id": s, "block_id": b, "label": trimmed])
+        }
+        renameTarget = nil
+    }
+
+    // MARK: - Appearance, Search, Lifecycle
+    func setAppearance(_ mode: String, lightTheme: String, darkTheme: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "set_appearance",
+            "appearance": mode,
+            "light_theme": lightTheme,
+            "dark_theme": darkTheme,
+            "system_dark": systemDark,
+        ])
+        refreshWorkspace()
+        pushPreferencesToICloudIfNeeded()
+    }
+
+    func setFontSize(_ size: Float) {
+        _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": size])
+        refreshWorkspace()
+        pushPreferencesToICloudIfNeeded()
+    }
+
+    func updateSearchQuery(_ q: String) {
+        searchQuery = q
+        if let h = selectedHostId, let b = focusedBlockId {
+            RettyBridge.shared.searchSet(hostId: h, blockId: b, query: q)
+        }
+    }
+
+    func stepSearch(next: Bool) {
+        if let h = selectedHostId, let b = focusedBlockId {
+            RettyBridge.shared.searchStep(hostId: h, blockId: b, next: next)
+        }
+    }
+
+    func toggleHostCollapsed(_ hostId: String) {
+        if collapsedHosts.contains(hostId) {
+            collapsedHosts.remove(hostId)
+        } else {
+            collapsedHosts.insert(hostId)
+        }
+    }
+
+    func reconnectAllOnForeground() {
+        for host in workspace.hosts {
+            resetHostDisconnectGrace(hostId: host.id)
+        }
+        _ = RettyBridge.shared.dispatch(["type": "reconnect_all"])
+        syncWithICloud()
+    }
+
+    func onForeground() {
+        endBackgroundKeepAliveTask()
+        guard let entered = backgroundEnteredAt else {
+            // Cold launch or brief Control Center / Face ID `.inactive -> .active` — never disrupt live sockets
+            return
+        }
+        backgroundEnteredAt = nil
+        let expired = backgroundTaskExpired
+        backgroundTaskExpired = false
+
+        syncWithICloud()
+
+        let elapsed = Date().timeIntervalSince(entered)
+        if expired || elapsed >= 25 {
+            // iOS suspended the process after the background grace window; cleanly rebuild sockets
+            _ = RettyBridge.shared.dispatch(["type": "reconnect_all"])
+        } else {
+            // Returned while background keep-alive was still active: preserve healthy online connections
+            // and only reconnect hosts that actually dropped.
+            for host in workspace.hosts where host.status != "online" {
+                reconnectHost(host.id)
+            }
+            if let h = selectedHostId, let s = selectedSessionId, let b = focusedBlockId {
+                RettyBridge.shared.ensureTerminal(hostId: h, sessionId: s, blockId: b)
+            }
+        }
+    }
+
+    func onBackground() {
+        persistCurrentSelection()
+        backgroundEnteredAt = Date()
+        backgroundTaskExpired = false
+        endBackgroundKeepAliveTask()
+        backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "RettyNetworkKeepAlive") { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.backgroundTaskExpired = true
+                self.endBackgroundKeepAliveTask()
+            }
+        }
+    }
+
+    private func endBackgroundKeepAliveTask() {
+        if backgroundTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskId)
+            backgroundTaskId = .invalid
+        }
+    }
+
+    // MARK: - Action Menu & iPad Keyboard Shortcuts (macOS Retty parity)
+    func toggleActionMenu() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            actionMenuOpen.toggle()
+        }
+    }
+
+    func runAction(_ action: RettyAction) {
+        let host = activeHost
+        let sess = activeSession
+        let win = activeWindow
+        let fid = focusedBlockId
+
+        switch action {
+        case .openActionMenu:
+            toggleActionMenu()
+        case .newTab:
+            if let h = host, let s = sess {
+                newTab(hostId: h.id, sessionId: s.sessionId, anchorBlockId: fid)
+            }
+        case .newFloatingPane:
+            if let h = host, let s = sess {
+                newFloatingPane(hostId: h.id, sessionId: s.sessionId, windowId: win?.windowId, anchorBlockId: fid)
+            }
+        case .toggleFloatPane:
+            toggleFloatFocusedPane()
+        case .splitRight:
+            if let h = host, let s = sess, let b = fid {
+                splitPane(hostId: h.id, sessionId: s.sessionId, blockId: b, direction: "horizontal")
+            }
+        case .splitDown:
+            if let h = host, let s = sess, let b = fid {
+                splitPane(hostId: h.id, sessionId: s.sessionId, blockId: b, direction: "vertical")
+            }
+        case .zoomPane:
+            if let h = host, let s = sess, let b = fid {
+                zoomPane(hostId: h.id, sessionId: s.sessionId, blockId: b)
+            }
+        case .findInTerminal:
+            searchOpen.toggle()
+            if !searchOpen { updateSearchQuery("") }
+        case .copyCurrentPath:
+            copyCurrentPath()
+        case .clearTerminal:
+            if let h = host, let s = sess, let b = fid {
+                clearPane(hostId: h.id, sessionId: s.sessionId, blockId: b)
+            }
+        case .closePane:
+            if let h = host, let s = sess, let b = fid {
+                closePane(hostId: h.id, sessionId: s.sessionId, blockId: b)
+            }
+        case .closeTab:
+            if let h = host, let s = sess, let w = win {
+                closeWindow(hostId: h.id, sessionId: s.sessionId, windowId: w.windowId)
+            }
+        case .nextPane:
+            cyclePane(next: true)
+        case .prevPane:
+            cyclePane(next: false)
+        case .nextTab:
+            cycleTab(next: true)
+        case .prevTab:
+            cycleTab(next: false)
+        case .newSession:
+            if let h = host {
+                newSession(hostId: h.id)
+            }
+        case .renameSession:
+            if let h = host, let s = sess {
+                renameTarget = .session(hostId: h.id, sessionId: s.sessionId, current: s.label)
+            }
+        case .renameTab:
+            if let h = host, let s = sess, let w = win {
+                renameTarget = .window(hostId: h.id, sessionId: s.sessionId, windowId: w.windowId, current: w.label ?? "")
+            }
+        case .renamePane:
+            if let h = host, let s = sess, let b = fid {
+                let current = h.blocks[b]?.title ?? ""
+                renameTarget = .block(hostId: h.id, sessionId: s.sessionId, blockId: b, current: current)
+            }
+        case .addHost:
+            openAddHostDialog()
+        case .reconnectAll:
+            reconnectAllOnForeground()
+        case .showWaiting:
+            waitingSheetOpen.toggle()
+        case .toggleSidebar:
+            withAnimation(.easeOut(duration: 0.18)) {
+                sidebarVisibleOnTablet.toggle()
+            }
+        case .fontIncrease:
+            stepFontSize(1)
+        case .fontDecrease:
+            stepFontSize(-1)
+        case .fontReset:
+            setFontSize(13)
+        case .openSettings:
+            settingsSheetOpen = true
+        }
+    }
+
+    func toggleFloatFocusedPane() {
+        guard let h = activeHost, let s = activeSession, let w = activeWindow, let b = focusedBlockId else { return }
+        let isFloating = w.layers.contains { $0.kind == "floating" && $0.blocks.contains { $0.blockId == b } }
+        let anchorTiled = w.layers.first { $0.kind != "floating" }?.blocks.first?.blockId
+        if isFloating {
+            unfloatPane(hostId: h.id, sessionId: s.sessionId, blockId: b, targetBlockId: anchorTiled)
+        } else {
+            floatPane(hostId: h.id, sessionId: s.sessionId, windowId: w.windowId, blockId: b)
+        }
+    }
+
+    func copyCurrentPath() {
+        guard let h = activeHost, let b = focusedBlockId, let meta = h.blocks[b] else { return }
+        if let raw = meta.rawPwd, !raw.isEmpty {
+            UIPasteboard.general.string = raw
+        } else if let pwd = meta.pwd, !pwd.isEmpty {
+            UIPasteboard.general.string = pwd
+        }
+    }
+
+    func cyclePane(next: Bool) {
+        guard let s = activeSession else { return }
+        let panes = s.orderedPanes
+        guard panes.count > 1 else { return }
+        let idx = panes.firstIndex { $0.blockId == focusedBlockId } ?? 0
+        let targetIdx = next ? (idx + 1) % panes.count : (idx - 1 + panes.count) % panes.count
+        let target = panes[targetIdx]
+        focusPane(hostId: target.hostId, sessionId: target.sessionId, windowId: target.windowId, blockId: target.blockId)
+    }
+
+    func cycleTab(next: Bool) {
+        guard let h = activeHost, let s = activeSession, s.windows.count > 1 else { return }
+        let idx = s.windows.firstIndex { $0.windowId == activeWindow?.windowId } ?? 0
+        let targetIdx = next ? (idx + 1) % s.windows.count : (idx - 1 + s.windows.count) % s.windows.count
+        selectWindow(hostId: h.id, sessionId: s.sessionId, windowId: s.windows[targetIdx].windowId)
+    }
+
+    func selectTabNumber(_ oneBasedIndex: Int) {
+        guard let h = activeHost, let s = activeSession, !s.windows.isEmpty else { return }
+        let idx = oneBasedIndex == 9 ? (s.windows.count - 1) : (oneBasedIndex - 1)
+        guard s.windows.indices.contains(idx) else { return }
+        selectWindow(hostId: h.id, sessionId: s.sessionId, windowId: s.windows[idx].windowId)
+    }
+
+    func stepFontSize(_ delta: Float) {
+        let next = min(max(workspace.fontSize + delta, 9), 24)
+        setFontSize(next)
+    }
+
+    // MARK: - Customizable Keyboard Shortcuts
+    func shortcut(for action: RettyAction) -> ShortcutBinding? {
+        if let raw = customShortcuts[action.rawValue] {
+            return ShortcutBinding.parse(raw)
+        }
+        return action.defaultShortcut
+    }
+
+    func setShortcut(_ binding: ShortcutBinding?, for action: RettyAction) {
+        var next = customShortcuts
+        if let binding {
+            // Unbind any conflicting action using the exact same shortcut
+            for other in RettyAction.allCases where other != action {
+                if shortcut(for: other) == binding {
+                    next[other.rawValue] = ""
+                }
+            }
+            if binding == action.defaultShortcut {
+                next.removeValue(forKey: action.rawValue)
+            } else {
+                next[action.rawValue] = binding.serialized
+            }
+        } else {
+            next[action.rawValue] = ""
+        }
+        customShortcuts = next
+    }
+
+    func resetShortcut(for action: RettyAction) {
+        var next = customShortcuts
+        next.removeValue(forKey: action.rawValue)
+        customShortcuts = next
+    }
+
+    func resetAllShortcuts() {
+        customShortcuts = [:]
+    }
+
+    // MARK: - iCloud Sync (Hosts, Keychain Credentials & Preferences)
+    func pushPreferencesToICloudIfNeeded() {
+        guard iCloudSyncEnabled, !isApplyingCloudSync else { return }
+        let prefs = SyncedPreferences(
+            appearance: workspace.appearance,
+            lightTheme: workspace.lightTheme,
+            darkTheme: workspace.darkTheme,
+            fontSize: workspace.fontSize,
+            smoothScrolling: smoothScrolling,
+            fitWidthOnPhone: fitWidthOnPhone,
+            paneIconCutout: paneIconCutout,
+            workingIconEffect: workingIconEffect.rawValue,
+            appLanguage: appLanguage.rawValue,
+            customShortcuts: customShortcuts,
+            updatedAt: Date().timeIntervalSince1970
+        )
+        ICloudSyncManager.shared.saveCloudPreferences(prefs)
+        lastICloudSync = Date()
+    }
+
+    func syncWithICloud() {
+        guard iCloudSyncEnabled, !isApplyingCloudSync else { return }
+        isApplyingCloudSync = true
+        defer { isApplyingCloudSync = false }
+
+        _ = ICloudSyncManager.shared.synchronize()
+
+        // 1. Merge Hosts
+        var cloudHosts = ICloudSyncManager.shared.loadCloudHosts()
+        var cloudMutated = false
+        var localByKey: [String: HostState] = [:]
+        for h in workspace.hosts {
+            let k = SyncedHostRecord.makeKey(url: h.url, backend: h.backend)
+            localByKey[k] = h
+        }
+
+        // Push any local hosts that don't yet exist in iCloud
+        let now = Date().timeIntervalSince1970
+        for (k, h) in localByKey where cloudHosts[k] == nil {
+            cloudHosts[k] = SyncedHostRecord(
+                key: k,
+                label: h.label,
+                url: h.url,
+                backend: h.backend,
+                jumpHost: h.jumpHost,
+                updatedAt: now,
+                deleted: false
+            )
+            ICloudSyncManager.shared.recordLocalHostChange(key: k, at: now)
+            // Mirror any existing local PEM key into iCloud Keychain by URL
+            if let pem = KeychainStore.shared.getKeyPem(hostId: h.id, url: h.url), !pem.isEmpty {
+                let pass = KeychainStore.shared.getPassphrase(hostId: h.id, url: h.url) ?? ""
+                KeychainStore.shared.saveKey(hostId: h.id, url: h.url, pem: pem, passphrase: pass, syncToICloud: true)
+            }
+            cloudMutated = true
+        }
+        if cloudMutated {
+            ICloudSyncManager.shared.saveCloudHosts(cloudHosts)
+        }
+
+        // Apply remote host additions / updates / removals
+        var workspaceChanged = false
+        for rec in cloudHosts.values {
+            let localTs = ICloudSyncManager.shared.localHostTimestamp(for: rec.key)
+            let existing = localByKey[rec.key]
+            if rec.deleted {
+                if let existing, rec.updatedAt > localTs {
+                    _ = RettyBridge.shared.dispatch(["type": "remove_host", "host_id": existing.id])
+                    ICloudSyncManager.shared.recordLocalHostChange(key: rec.key, at: rec.updatedAt)
+                    workspaceChanged = true
+                }
+            } else if let existing {
+                if rec.updatedAt > localTs && (existing.label != rec.label || existing.jumpHost != rec.jumpHost) {
+                    var payload: [String: Any] = [
+                        "type": "update_host",
+                        "host_id": existing.id,
+                        "label": rec.label,
+                        "url": rec.url,
+                        "backend": rec.backend,
+                    ]
+                    if let jh = rec.jumpHost, !jh.isEmpty { payload["jump_host"] = jh }
+                    _ = RettyBridge.shared.dispatch(payload)
+                    ICloudSyncManager.shared.recordLocalHostChange(key: rec.key, at: rec.updatedAt)
+                    workspaceChanged = true
+                }
+            } else {
+                var payload: [String: Any] = [
+                    "type": "add_host",
+                    "label": rec.label,
+                    "url": rec.url,
+                    "backend": rec.backend,
+                ]
+                if let jh = rec.jumpHost, !jh.isEmpty { payload["jump_host"] = jh }
+                if let pw = KeychainStore.shared.getPassword(url: rec.url), !pw.isEmpty {
+                    payload["ssh_password"] = pw
+                }
+                if let pem = KeychainStore.shared.getKeyPem(hostId: "", url: rec.url), !pem.isEmpty {
+                    payload["ssh_private_key"] = pem
+                    if let pass = KeychainStore.shared.getPassphrase(hostId: "", url: rec.url), !pass.isEmpty {
+                        payload["ssh_key_passphrase"] = pass
+                    }
+                }
+                _ = RettyBridge.shared.dispatch(payload)
+                ICloudSyncManager.shared.recordLocalHostChange(key: rec.key, at: rec.updatedAt)
+                workspaceChanged = true
+            }
+        }
+
+        // 2. Merge Preferences
+        if let cp = ICloudSyncManager.shared.loadCloudPreferences() {
+            if cp.updatedAt > ICloudSyncManager.shared.localPrefsUpdatedAt + 0.5 {
+                ICloudSyncManager.shared.localPrefsUpdatedAt = cp.updatedAt
+                smoothScrolling = cp.smoothScrolling
+                fitWidthOnPhone = cp.fitWidthOnPhone
+                paneIconCutout = cp.paneIconCutout
+                if let eff = WorkingIconEffect(rawValue: cp.workingIconEffect) {
+                    workingIconEffect = eff
+                }
+                if let lang = AppLanguage(rawValue: cp.appLanguage) {
+                    appLanguage = lang
+                }
+                customShortcuts = cp.customShortcuts
+                if workspace.appearance != cp.appearance
+                    || workspace.lightTheme != cp.lightTheme
+                    || workspace.darkTheme != cp.darkTheme {
+                    _ = RettyBridge.shared.dispatch([
+                        "type": "set_appearance",
+                        "appearance": cp.appearance,
+                        "light_theme": cp.lightTheme,
+                        "dark_theme": cp.darkTheme,
+                        "system_dark": systemDark,
+                    ])
+                    workspaceChanged = true
+                }
+                if abs(workspace.fontSize - cp.fontSize) > 0.25 {
+                    _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": cp.fontSize])
+                    workspaceChanged = true
+                }
+            }
+        } else {
+            let initialPrefs = SyncedPreferences(
+                appearance: workspace.appearance,
+                lightTheme: workspace.lightTheme,
+                darkTheme: workspace.darkTheme,
+                fontSize: workspace.fontSize,
+                smoothScrolling: smoothScrolling,
+                fitWidthOnPhone: fitWidthOnPhone,
+                paneIconCutout: paneIconCutout,
+                workingIconEffect: workingIconEffect.rawValue,
+                appLanguage: appLanguage.rawValue,
+                customShortcuts: customShortcuts,
+                updatedAt: now
+            )
+            ICloudSyncManager.shared.saveCloudPreferences(initialPrefs)
+        }
+
+        if workspaceChanged {
+            refreshWorkspace()
+        }
+        lastICloudSync = Date()
+    }
+}

@@ -1,0 +1,673 @@
+import SwiftUI
+import UIKit
+
+/// Compact / iPhone Level 2 Screen pushed natively onto `NavigationStack`:
+/// - Native transparent navigation bar with standard iOS Back button + left-edge interactive swipe back to Sessions.
+/// - Mid-screen horizontal swipe smoothly pages across ALL panes of ALL tabs (`orderedPanes`) in the session.
+/// - Compact visual layout-map indicator bar at the bottom (tracks screen bottom or rides directly above the keyboard).
+struct PhonePanePagerView: View {
+    @ObservedObject var vm: RettyViewModel
+    let hostId: String
+    let sessionId: String
+
+    @State private var currentBlockId: String = ""
+    @State private var keyboardBottomInset: CGFloat = 0
+
+    private var host: HostState? {
+        vm.workspace.hosts.first { $0.id == hostId } ?? vm.activeHost
+    }
+
+    private var session: SessionState? {
+        host?.sessions.first { $0.sessionId == sessionId } ?? vm.activeSession
+    }
+
+    private var panes: [OrderedPaneRef] {
+        session?.orderedPanes ?? []
+    }
+
+    var body: some View {
+        let theme = vm.theme
+        let lang = vm.appLanguage
+        let currentIndex = panes.firstIndex { $0.blockId == currentBlockId } ?? 0
+        let currentPane = panes.indices.contains(currentIndex) ? panes[currentIndex] : panes.first
+        let blockMeta = currentPane.flatMap { host?.blocks[$0.blockId] }
+
+        VStack(spacing: 0) {
+            // Optional inline scrollback search bar
+            if vm.searchOpen {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        RettyIcons.search(color: Color(rgb: theme.textFaint), size: 15)
+                        TextField(L10n.tr("pane.find_placeholder", lang: lang), text: Binding(
+                            get: { vm.searchQuery },
+                            set: { vm.updateSearchQuery($0) }
+                        ))
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .rettyGlassCapsule()
+
+                    Button { vm.stepSearch(next: false) } label: {
+                        RettyIcons.arrowUp(color: Color(rgb: theme.text), size: 16)
+                            .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .rettyGlassCircle()
+
+                    Button { vm.stepSearch(next: true) } label: {
+                        RettyIcons.arrowDown(color: Color(rgb: theme.text), size: 16)
+                            .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .rettyGlassCircle()
+
+                    Button {
+                        vm.searchOpen = false
+                        vm.updateSearchQuery("")
+                    } label: {
+                        RettyIcons.close(color: Color(rgb: theme.textDim), size: 14)
+                            .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .rettyGlassCircle()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+
+            // Swipeable Pane Pager across all panes of all tabs
+            ZStack {
+                Color(rgb: theme.paneBg)
+
+                if panes.isEmpty {
+                    VStack(spacing: 12) {
+                        Text(host?.status == "online"
+                            ? L10n.tr("pane.empty_in_session", lang: lang)
+                            : L10n.fmt("pane.connecting_host", lang: lang, host?.label ?? L10n.tr("host_form.host", lang: lang)))
+                            .font(.system(size: 15))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                        if let host, let session, host.status == "online" {
+                            Button {
+                                vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: nil)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    RettyIcons.plus(color: .white, size: 15)
+                                    Text(L10n.tr("cmd.new_tab", lang: lang))
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(Color(rgb: theme.accent)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else {
+                    TabView(selection: $currentBlockId) {
+                        ForEach(panes) { pane in
+                            LiveTerminalView(
+                                pane: pane,
+                                isActive: pane.blockId == currentBlockId,
+                                fitWidth: vm.fitWidthOnPhone,
+                                smoothScrolling: vm.smoothScrolling,
+                                fontSizePt: vm.workspace.fontSize,
+                                ctrlArmed: vm.ctrlArmed,
+                                altArmed: vm.altArmed,
+                                onConsumeStickyMods: {
+                                    vm.ctrlArmed = false
+                                    vm.altArmed = false
+                                },
+                                onSelectionModeChanged: { vm.selectionActive = $0 },
+                                onFontSizeChanged: { vm.setFontSize($0) },
+                                onFocusRequested: nil,
+                                onToggleCtrl: { vm.ctrlArmed.toggle() },
+                                onToggleAlt: { vm.altArmed.toggle() },
+                                onClearTerminal: {
+                                    vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
+                                }
+                            )
+                            .tag(pane.blockId)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .background(EdgeSwipeBackCoordinator())
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Copy banner when text selection is active
+            if vm.selectionActive, let pane = currentPane {
+                HStack {
+                    Spacer()
+                    Button {
+                        if let txt = RettyBridge.shared.selectionText(hostId: pane.hostId, blockId: pane.blockId), !txt.isEmpty {
+                            UIPasteboard.general.string = txt
+                        }
+                        RettyBridge.shared.selectionClear(hostId: pane.hostId, blockId: pane.blockId)
+                        vm.selectionActive = false
+                    } label: {
+                        Text(L10n.tr("pane.copy_selection", lang: lang))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color(rgb: theme.accent)))
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                .padding(.vertical, 8)
+                .background(Color(rgb: theme.sidebarBg))
+            }
+
+            // Visual Tab/Pane Mini-Layout Indicator Strip (rides flush above keyboard or at screen bottom)
+            if let host, let session, !session.windows.isEmpty {
+                SessionLayoutIndicatorBar(
+                    host: host,
+                    session: session,
+                    activeWindowId: currentPane?.windowId ?? session.activeWindowId,
+                    activeBlockId: currentBlockId,
+                    theme: theme,
+                    onSelectPane: { winId, blockId in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            currentBlockId = blockId
+                        }
+                        vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: winId, blockId: blockId)
+                    }
+                )
+            }
+        }
+        .padding(.bottom, keyboardBottomInset)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background(Color(rgb: theme.paneBg).ignoresSafeArea())
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            updateKeyboardInset(from: note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
+            withAnimation(.easeOut(duration: dur)) {
+                keyboardBottomInset = 0
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            // Centered tappable [Process Icon + Comet/Breathing halo + superscript status dot] [Title / Subtitle]
+            ToolbarItem(placement: .principal) {
+                let glyph = blockMeta?.glyph ?? "terminal"
+                let isWorking = currentPane?.statusState == "working"
+                let showGlow = isWorking && vm.workingIconEffect != .off
+                let badge: Color? = {
+                    if showGlow && currentPane?.unseen != true { return nil }
+                    return statusBadgeColor(state: currentPane?.statusState, unseen: currentPane?.unseen == true, theme: theme)
+                }()
+                let glowAccent = programAccentColor(glyph: glyph, dark: theme.dark, fallback: theme.working)
+
+                HStack(spacing: 8) {
+                    ZStack {
+                        if showGlow {
+                            WorkingIconGlowView(
+                                effect: vm.workingIconEffect,
+                                colorRgb: glowAccent,
+                                isDark: theme.dark,
+                                size: 28
+                            )
+                        }
+                        ProgramGlyphCard(
+                            glyph: glyph,
+                            theme: theme,
+                            size: 22,
+                            statusColor: badge,
+                            ringColor: Color(rgb: theme.paneBg)
+                        )
+                    }
+                    .frame(width: 28, height: 28)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(currentPane.map { "\($0.windowTitle) · \($0.paneTitle)" } ?? (session?.label ?? L10n.tr("common.terminal", lang: lang)))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .lineLimit(1)
+                        let sub: String = {
+                            if let br = blockMeta?.gitBranch, !br.isEmpty {
+                                return "\(br) · \(currentPane?.pwd ?? "")"
+                            }
+                            return currentPane?.pwd ?? host?.label ?? ""
+                        }()
+                        if !sub.isEmpty {
+                            Text(sub)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: 240)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    vm.sessionPanesSheetOpen = true
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    vm.searchOpen.toggle()
+                    if !vm.searchOpen { vm.updateSearchQuery("") }
+                } label: {
+                    RettyIcons.search(
+                        color: vm.searchOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text),
+                        size: 17
+                    )
+                }
+            }
+        }
+        .onAppear {
+            if let focused = vm.focusedBlockId, panes.contains(where: { $0.blockId == focused }) {
+                currentBlockId = focused
+            } else if let first = panes.first {
+                currentBlockId = first.blockId
+            }
+        }
+        .onDisappear {
+            vm.searchOpen = false
+        }
+        .onChange(of: panes.map(\.blockId)) { ids in
+            if !ids.contains(currentBlockId) {
+                if let focused = vm.focusedBlockId, ids.contains(focused) {
+                    currentBlockId = focused
+                } else if let first = ids.first {
+                    currentBlockId = first
+                }
+            }
+        }
+        .onChange(of: vm.focusedBlockId) { newFocused in
+            if let newFocused, newFocused != currentBlockId, panes.contains(where: { $0.blockId == newFocused }) {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    currentBlockId = newFocused
+                }
+            }
+        }
+        .onChange(of: currentBlockId) { newId in
+            guard let idx = panes.firstIndex(where: { $0.blockId == newId }) else { return }
+            let pane = panes[idx]
+            if pane.blockId != vm.focusedBlockId {
+                vm.focusPane(hostId: pane.hostId, sessionId: pane.sessionId, windowId: pane.windowId, blockId: pane.blockId)
+            }
+            // Pre-warm neighbor panes for zero-latency horizontal swipe
+            for delta in -1...1 {
+                let adjIdx = idx + delta
+                if panes.indices.contains(adjIdx) {
+                    let adj = panes[adjIdx]
+                    RettyBridge.shared.ensureTerminal(hostId: adj.hostId, sessionId: adj.sessionId, blockId: adj.blockId)
+                }
+            }
+        }
+    }
+
+    private func updateKeyboardInset(from note: Notification) {
+        guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
+        let keyWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }
+        let winH = keyWindow?.bounds.height ?? UIScreen.main.bounds.height
+        let safeBottom = keyWindow?.safeAreaInsets.bottom ?? 0
+        let localEndMinY: CGFloat = {
+            if let win = keyWindow {
+                return win.convert(endFrame, from: nil).minY
+            }
+            return endFrame.minY
+        }()
+        // VStack ignores keyboard safe area (keeping only home-indicator safeBottom), so pad
+        // by the exact distance from (winH - safeBottom) up to localEndMinY (top of accessory bar).
+        let overlap = max(0, (winH - safeBottom) - localEndMinY)
+        withAnimation(.easeOut(duration: max(dur, 0.05))) {
+            keyboardBottomInset = overlap
+        }
+    }
+}
+
+// MARK: - Bottom Visual Tab & Split-Layout Indicator Strip
+/// Draws a miniature wireframe of each tab's actual split-pane layout (`[ ]  [][]  [ ]`),
+/// highlighting the currently active small pane as the user swipes, and supporting tap-to-jump.
+private struct SessionLayoutIndicatorBar: View {
+    let host: HostState
+    let session: SessionState
+    let activeWindowId: String?
+    let activeBlockId: String
+    let theme: ThemePalette
+    let onSelectPane: (String, String) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(session.windows) { win in
+                            let isWinActive = win.windowId == activeWindowId
+                            MiniWindowLayoutTile(
+                                host: host,
+                                window: win,
+                                session: session,
+                                isActiveWindow: isWinActive,
+                                activeBlockId: activeBlockId,
+                                theme: theme,
+                                onSelectBlock: { blockId in
+                                    onSelectPane(win.windowId, blockId)
+                                }
+                            )
+                            .id(win.windowId)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+                }
+                .onChange(of: activeWindowId) { newWin in
+                    if let newWin {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(newWin, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: 36)
+        .background(
+            Color(rgb: theme.paneBg)
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Color(rgb: theme.borderSubtle, alpha: 0.7))
+                        .frame(height: 0.5)
+                }
+        )
+    }
+}
+
+private struct MiniWindowLayoutTile: View {
+    let host: HostState
+    let window: WindowViewState
+    let session: SessionState
+    let isActiveWindow: Bool
+    let activeBlockId: String
+    let theme: ThemePalette
+    let onSelectBlock: (String) -> Void
+
+    var body: some View {
+        let tiledLayer = window.layers.first { $0.kind != "floating" }
+        let floatingLayers = window.layers.filter { $0.kind == "floating" }
+        let fallbackBlock = tiledLayer?.blocks.first?.blockId
+            ?? session.orderedPanes.first { $0.windowId == window.windowId }?.blockId
+
+        ZStack {
+            if let layout = tiledLayer?.layout {
+                MiniLayoutNodeView(
+                    host: host,
+                    node: layout,
+                    isActiveWindow: isActiveWindow,
+                    activeBlockId: activeBlockId,
+                    theme: theme,
+                    onSelectBlock: onSelectBlock
+                )
+            } else if let bid = fallbackBlock {
+                let meta = host.blocks[bid]
+                let statusDot = statusBadgeColor(state: meta?.statusState, unseen: meta?.unseen == true, theme: theme)
+                let runningAgent = isAgentGlyph(meta?.glyph ?? "")
+                MiniPaneRect(
+                    blockId: bid,
+                    isActivePane: bid == activeBlockId,
+                    isActiveWindow: isActiveWindow,
+                    isAgent: runningAgent,
+                    statusDotColor: statusDot,
+                    theme: theme,
+                    onTap: { onSelectBlock(bid) }
+                )
+            }
+
+            // Miniature floating pane badge overlaid if this tab has floating panes
+            if let fl = floatingLayers.first, let fbid = fl.blocks.first?.blockId {
+                let fActive = fbid == activeBlockId
+                let fMeta = host.blocks[fbid]
+                let fDot = statusBadgeColor(state: fMeta?.statusState, unseen: fMeta?.unseen == true, theme: theme)
+                let fAgent = isAgentGlyph(fMeta?.glyph ?? "")
+                let fBase = fAgent ? Color(rgb: 0x9B6BFF) : Color(rgb: theme.accent)
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(fActive ? fBase : (fAgent ? fBase.opacity(0.28) : Color(rgb: theme.paneBg)))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .stroke(
+                                    fActive ? fBase : (fAgent ? fBase.opacity(0.85) : Color(rgb: theme.textDim, alpha: 0.8)),
+                                    lineWidth: 0.85
+                                )
+                        )
+                    if let fDot {
+                        Circle()
+                            .fill(fDot)
+                            .overlay(Circle().stroke(Color(rgb: theme.paneBg), lineWidth: 0.6))
+                            .frame(width: 3.5, height: 3.5)
+                            .padding(1.2)
+                    }
+                }
+                .frame(width: 14, height: 9)
+                .shadow(color: .black.opacity(0.25), radius: 1.5, x: 0, y: 0.5)
+                .offset(x: 4, y: 2)
+                .onTapGesture { onSelectBlock(fbid) }
+            }
+        }
+        .frame(width: 34, height: 22)
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isActiveWindow ? Color(rgb: theme.sidebarHover, alpha: 0.85) : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(
+                            isActiveWindow ? Color(rgb: theme.accent, alpha: 0.45) : Color(rgb: theme.borderSubtle, alpha: 0.6),
+                            lineWidth: isActiveWindow ? 1 : 0.5
+                        )
+                )
+        )
+        .animation(.easeOut(duration: 0.16), value: activeBlockId)
+    }
+}
+
+private struct MiniLayoutNodeView: View {
+    let host: HostState
+    let node: LayoutNodeState
+    let isActiveWindow: Bool
+    let activeBlockId: String
+    let theme: ThemePalette
+    let onSelectBlock: (String) -> Void
+
+    var body: some View {
+        if let split = node.split {
+            let isHorizontal = split.direction == "horizontal"
+            let ratio = min(max(split.ratio, 0.2), 0.8)
+            let gap: CGFloat = 1.5
+
+            GeometryReader { geo in
+                if isHorizontal {
+                    let avail = max(geo.size.width - gap, 2)
+                    HStack(spacing: gap) {
+                        MiniLayoutNodeView(
+                            host: host,
+                            node: split.before,
+                            isActiveWindow: isActiveWindow,
+                            activeBlockId: activeBlockId,
+                            theme: theme,
+                            onSelectBlock: onSelectBlock
+                        )
+                        .frame(width: avail * ratio)
+
+                        MiniLayoutNodeView(
+                            host: host,
+                            node: split.after,
+                            isActiveWindow: isActiveWindow,
+                            activeBlockId: activeBlockId,
+                            theme: theme,
+                            onSelectBlock: onSelectBlock
+                        )
+                        .frame(width: avail * (1 - ratio))
+                    }
+                } else {
+                    let avail = max(geo.size.height - gap, 2)
+                    VStack(spacing: gap) {
+                        MiniLayoutNodeView(
+                            host: host,
+                            node: split.before,
+                            isActiveWindow: isActiveWindow,
+                            activeBlockId: activeBlockId,
+                            theme: theme,
+                            onSelectBlock: onSelectBlock
+                        )
+                        .frame(height: avail * ratio)
+
+                        MiniLayoutNodeView(
+                            host: host,
+                            node: split.after,
+                            isActiveWindow: isActiveWindow,
+                            activeBlockId: activeBlockId,
+                            theme: theme,
+                            onSelectBlock: onSelectBlock
+                        )
+                        .frame(height: avail * (1 - ratio))
+                    }
+                }
+            }
+        } else if let bid = node.blockId {
+            let meta = host.blocks[bid]
+            let statusDot = statusBadgeColor(state: meta?.statusState, unseen: meta?.unseen == true, theme: theme)
+            let runningAgent = isAgentGlyph(meta?.glyph ?? "")
+            MiniPaneRect(
+                blockId: bid,
+                isActivePane: bid == activeBlockId,
+                isActiveWindow: isActiveWindow,
+                isAgent: runningAgent,
+                statusDotColor: statusDot,
+                theme: theme,
+                onTap: { onSelectBlock(bid) }
+            )
+        }
+    }
+}
+
+private struct MiniPaneRect: View {
+    let blockId: String
+    let isActivePane: Bool
+    let isActiveWindow: Bool
+    let isAgent: Bool
+    let statusDotColor: Color?
+    let theme: ThemePalette
+    let onTap: () -> Void
+
+    private var agentViolet: Color {
+        theme.dark ? Color(rgb: 0x9B6BFF) : Color(rgb: 0x7C3AED)
+    }
+
+    var body: some View {
+        let fillColor: Color = {
+            if isActivePane {
+                return isAgent ? agentViolet : Color(rgb: theme.accent)
+            } else if isAgent {
+                return agentViolet.opacity(isActiveWindow ? 0.34 : 0.22)
+            } else if isActiveWindow {
+                return Color(rgb: theme.textDim, alpha: 0.22)
+            } else {
+                return Color(rgb: theme.textFaint, alpha: 0.14)
+            }
+        }()
+        let strokeColor: Color = {
+            if isActivePane {
+                return isAgent ? agentViolet : Color(rgb: theme.accent)
+            } else if isAgent {
+                return agentViolet.opacity(isActiveWindow ? 0.85 : 0.62)
+            } else if isActiveWindow {
+                return Color(rgb: theme.textDim, alpha: 0.55)
+            } else {
+                return Color(rgb: theme.textFaint, alpha: 0.40)
+            }
+        }()
+
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                .fill(fillColor)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                        .stroke(strokeColor, lineWidth: 0.75)
+                )
+
+            if let dotColor = statusDotColor {
+                Circle()
+                    .fill(dotColor)
+                    .overlay(
+                        Circle()
+                            .stroke(Color(rgb: theme.paneBg), lineWidth: 0.65)
+                    )
+                    .frame(width: 4, height: 4)
+                    .padding(1.5)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+    }
+}
+
+/// Coordinates UIKit's `UINavigationController.interactivePopGestureRecognizer` with SwiftUI's
+/// `TabView(.page)` scroll view so dragging from the left screen edge ALWAYS performs native
+/// interactive pop back to the Sessions list (even from pane 2/5 or 3/5), while mid-screen
+/// horizontal swipes page smoothly across all panes of all tabs.
+private struct EdgeSwipeBackCoordinator: UIViewRepresentable {
+    func makeUIView(context: Context) -> CoordinatorHostView {
+        CoordinatorHostView()
+    }
+
+    func updateUIView(_ uiView: CoordinatorHostView, context: Context) {
+        uiView.wireEdgeSwipeIfNeeded()
+    }
+
+    final class CoordinatorHostView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            DispatchQueue.main.async { [weak self] in
+                self?.wireEdgeSwipeIfNeeded()
+            }
+        }
+
+        func wireEdgeSwipeIfNeeded() {
+            guard let nav = findNavigationController(),
+                  let popGesture = nav.interactivePopGestureRecognizer
+            else { return }
+            popGesture.isEnabled = true
+
+            if let rootView = nav.topViewController?.view {
+                wireScrollViews(in: rootView, popGesture: popGesture)
+            }
+        }
+
+        private func wireScrollViews(in view: UIView, popGesture: UIGestureRecognizer) {
+            if let sv = view as? UIScrollView {
+                sv.panGestureRecognizer.require(toFail: popGesture)
+            }
+            for sub in view.subviews {
+                wireScrollViews(in: sub, popGesture: popGesture)
+            }
+        }
+
+        private func findNavigationController() -> UINavigationController? {
+            var responder: UIResponder? = self
+            while let r = responder {
+                if let vc = r as? UIViewController {
+                    return vc.navigationController ?? (vc as? UINavigationController)
+                }
+                responder = r.next
+            }
+            return nil
+        }
+    }
+}

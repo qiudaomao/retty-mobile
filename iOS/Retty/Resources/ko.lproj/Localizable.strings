@@ -1,0 +1,146 @@
+/* Retty iOS Localization — Korean (한국어) */
+
+"cmd.toggle_sidebar" = "사이드바 전환";
+"cmd.new_tab" = "새 탭";
+"cmd.split_right" = "오른쪽으로 분할";
+"cmd.split_down" = "아래로 분할";
+"cmd.close_pane" = "창 닫기";
+
+"hosts.empty_title" = "연결된 호스트 없음";
+"hosts.empty_subtitle" = "SSH, HTTPS 또는 Tailscale을 통해 Rex 또는 herdr-core 호스트를 추가하세요.";
+"hosts.add_host" = "호스트 추가";
+"hosts.edit_host" = "호스트 편집";
+"hosts.remove_host" = "호스트 제거";
+
+"common.search" = "검색";
+"common.filter" = "필터...";
+"common.cancel" = "취소";
+"common.save" = "저장";
+"common.done" = "완료";
+"common.name" = "이름";
+"common.rename" = "이름 변경";
+"common.delete" = "삭제";
+"common.terminal" = "터미널";
+"common.tab" = "탭";
+"common.tab_index" = "탭 %d";
+"common.tabs_panes_count" = "탭 %d개 · 창 %d개";
+
+"session.rename" = "세션 이름 변경";
+"session.close" = "세션 닫기";
+
+"pane.find_placeholder" = "터미널에서 찾기...";
+"pane.empty_in_session" = "이 세션에 열린 창이 없습니다";
+"pane.connecting_host" = "%@에 연결 중...";
+"pane.copy_selection" = "선택 항목 복사";
+
+"tablet.empty_no_hosts" = "사이드바에서 Rex 또는 herdr-core 호스트를 추가하세요";
+"tablet.empty_select_session" = "세션을 선택하거나 새로 만드세요";
+
+"host_form.backend" = "백엔드";
+"host_form.host" = "호스트";
+"host_form.name_optional" = "이름 (선택 사항)";
+"host_form.url_placeholder" = "ssh://user@host 또는 https://host:7297";
+"host_form.ssh_auth" = "SSH 인증";
+"host_form.proxy_jump" = "ProxyJump (선택 사항, 예: user@bastion:22)";
+"host_form.ssh_password_saved" = "SSH 비밀번호 (저장됨 — 유지하려면 비워 두세요)";
+"host_form.ssh_password_optional" = "SSH 비밀번호 (선택 사항)";
+"host_form.ssh_key_pem" = "SSH 개인 키 PEM (키체인 암호화)";
+"host_form.key_passphrase" = "키 암호 문구 (선택 사항)";
+
+"waiting.empty" = "현재 활성 상태이거나 대기 중인 에이전트 창이 없습니다.";
+"waiting.title_count" = "대기 및 활성 (%d)";
+
+"status.blocked" = "대기 중";
+"status.error" = "오류";
+"status.working" = "작업 중";
+"status.done" = "완료";
+
+"session_panes.title" = "세션 창";
+"session_panes.summary" = "%@ · 탭 %d개 · 창 %d개";
+"session_panes.tab_header" = "탭 %d: %@";
+
+"settings.title" = "설정";
+"settings.connections" = "연결";
+"settings.connected_hosts" = "연결된 호스트";
+"settings.online_count" = "%d / %d 온라인";
+"settings.reconnect_all" = "모든 호스트 다시 연결";
+"settings.add_new_host" = "새 호스트 추가";
+"settings.appearance" = "화면 모드";
+"settings.appearance_system" = "시스템";
+"settings.appearance_light" = "라이트";
+"settings.appearance_dark" = "다크";
+"settings.theme" = "테마";
+"settings.language" = "언어";
+"settings.language_system" = "시스템";
+"settings.pane_cutout" = "창 모서리 아이콘 컷아웃";
+"settings.pane_cutout_sub" = "창 테두리가 왼쪽 상단 아이콘을 따라 부드럽게 감쌉니다";
+"settings.working_glow" = "작업 중 아이콘 광채";
+"settings.working_glow_sub" = "활성 에이전트 아이콘 주위의 브랜드 색상 애니메이션";
+"settings.glow_comet" = "코멧";
+"settings.glow_breathe" = "브리딩";
+"settings.glow_off" = "끄기";
+"settings.terminal" = "터미널";
+"settings.smooth_scrolling" = "부드러운 스크롤";
+"settings.smooth_scrolling_sub" = "서브픽셀 스크롤 및 관성";
+"settings.fit_width" = "모바일 너비 맞춤";
+"settings.fit_width_sub" = "화면 너비에 맞춰 원격 열 자동 조정";
+"settings.font_size" = "글꼴 크기";
+"settings.font_size_footer" = "터미널 창에서 두 손가락으로 확대/축소하여 글꼴 크기를 즉시 조절할 수 있습니다.";
+"settings.about" = "정보";
+"settings.version" = "버전";
+"settings.terminal_engine" = "터미널 엔진";
+
+"rename.tab" = "탭 이름 변경";
+"rename.pane" = "창 이름 변경";
+
+"stream.connecting" = "터미널 스트림 연결 중...";
+"stream.reconnecting" = "터미널 스트림 다시 연결 중...";
+"stream.offline" = "터미널 스트림 오프라인";
+
+"action.menu_title" = "동작 메뉴";
+"action.search_placeholder" = "동작 또는 단축키 검색 (예: new tab, cmd t)...";
+"action.empty" = "일치하는 동작이 없습니다";
+"action.cat.tabs_panes" = "탭 및 창";
+"action.cat.sessions_hosts" = "세션 및 호스트";
+"action.cat.view_app" = "보기 및 앱";
+"action.open_action_menu" = "동작 메뉴 열기";
+"action.show_waiting" = "대기 중인 에이전트 보기";
+"action.toggle_sidebar" = "사이드바 전환";
+"action.new_tab" = "새 탭";
+"action.new_floating_pane" = "새 플로팅 창";
+"action.toggle_float_pane" = "창 띄우기 / 고정";
+"action.split_right" = "오른쪽으로 분할";
+"action.split_down" = "아래로 분할";
+"action.zoom_pane" = "창 최대화 / 복원";
+"action.find_in_terminal" = "터미널에서 찾기";
+"action.copy_current_path" = "현재 경로 복사";
+"action.clear_terminal" = "터미널 지우기";
+"action.close_pane" = "창 닫기";
+"action.close_tab" = "탭 닫기";
+"action.next_pane" = "다음 창";
+"action.prev_pane" = "이전 창";
+"action.next_tab" = "다음 탭";
+"action.prev_tab" = "이전 탭";
+"action.new_session" = "새 세션";
+"action.rename_session" = "세션 이름 변경";
+"action.rename_tab" = "탭 이름 변경";
+"action.rename_pane" = "창 이름 변경";
+"action.add_host" = "새 호스트 추가";
+"action.reconnect_all" = "모든 호스트 다시 연결";
+"action.font_increase" = "글꼴 크게";
+"action.font_decrease" = "글꼴 작게";
+"action.font_reset" = "글꼴 크기 초기화";
+"action.open_settings" = "설정 열기";
+
+"settings.icloud_sync" = "iCloud 동기화";
+"settings.icloud_sync_sub" = "iPhone과 iPad 간 호스트, SSH 키 및 환경설정 동기화";
+"settings.icloud_sync_now" = "지금 동기화";
+
+"shortcuts.title" = "키보드 단축키";
+"shortcuts.settings_sub" = "하드웨어 키보드 단축키 사용자화";
+"shortcuts.record_title" = "단축키 녹화";
+"shortcuts.press_keys_hint" = "키보드에서 ⌘, ⌥ 또는 ⌃가 포함된 키 조합을 누르세요.";
+"shortcuts.none" = "없음";
+"shortcuts.clear" = "지우기";
+"shortcuts.use_default" = "기본값";
+"shortcuts.reset_all" = "모든 단축키 기본값으로 재설정";

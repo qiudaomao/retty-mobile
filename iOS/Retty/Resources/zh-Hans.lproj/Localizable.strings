@@ -1,0 +1,146 @@
+/* Retty iOS Localization — Simplified Chinese (简体中文) */
+
+"cmd.toggle_sidebar" = "切换侧边栏";
+"cmd.new_tab" = "新建标签页";
+"cmd.split_right" = "向右分屏";
+"cmd.split_down" = "向下分屏";
+"cmd.close_pane" = "关闭窗格";
+
+"hosts.empty_title" = "尚未连接主机";
+"hosts.empty_subtitle" = "通过 SSH、HTTPS 或 Tailscale 添加 Rex 或 herdr-core 主机。";
+"hosts.add_host" = "添加主机";
+"hosts.edit_host" = "编辑主机";
+"hosts.remove_host" = "移除主机";
+
+"common.search" = "搜索";
+"common.filter" = "筛选...";
+"common.cancel" = "取消";
+"common.save" = "保存";
+"common.done" = "完成";
+"common.name" = "名称";
+"common.rename" = "重命名";
+"common.delete" = "删除";
+"common.terminal" = "终端";
+"common.tab" = "标签页";
+"common.tab_index" = "标签页 %d";
+"common.tabs_panes_count" = "%d 个标签页 · %d 个窗格";
+
+"session.rename" = "重命名会话";
+"session.close" = "关闭会话";
+
+"pane.find_placeholder" = "在终端中搜索...";
+"pane.empty_in_session" = "当前会话没有打开的窗格";
+"pane.connecting_host" = "正在连接到 %@...";
+"pane.copy_selection" = "复制所选内容";
+
+"tablet.empty_no_hosts" = "请在侧边栏中添加 Rex 或 herdr-core 主机";
+"tablet.empty_select_session" = "请选择或新建一个会话";
+
+"host_form.backend" = "后端";
+"host_form.host" = "主机";
+"host_form.name_optional" = "名称（可选）";
+"host_form.url_placeholder" = "ssh://user@host 或 https://host:7297";
+"host_form.ssh_auth" = "SSH 身份验证";
+"host_form.proxy_jump" = "跳板机 ProxyJump（可选，如 user@bastion:22）";
+"host_form.ssh_password_saved" = "SSH 密码（已保存，留空则保持不变）";
+"host_form.ssh_password_optional" = "SSH 密码（可选）";
+"host_form.ssh_key_pem" = "SSH 私钥 PEM（钥匙串加密存储）";
+"host_form.key_passphrase" = "私钥密码短语（可选）";
+
+"waiting.empty" = "当前没有运行中或等待响应的智能体窗格。";
+"waiting.title_count" = "等待与活跃 (%d)";
+
+"status.blocked" = "等待中";
+"status.error" = "错误";
+"status.working" = "运行中";
+"status.done" = "已完成";
+
+"session_panes.title" = "会话窗格";
+"session_panes.summary" = "%@ · %d 个标签页 · %d 个窗格";
+"session_panes.tab_header" = "标签页 %d：%@";
+
+"settings.title" = "设置";
+"settings.connections" = "连接";
+"settings.connected_hosts" = "已连接主机";
+"settings.online_count" = "%d / %d 在线";
+"settings.reconnect_all" = "重新连接所有主机";
+"settings.add_new_host" = "添加新主机";
+"settings.appearance" = "外观";
+"settings.appearance_system" = "跟随系统";
+"settings.appearance_light" = "浅色";
+"settings.appearance_dark" = "深色";
+"settings.theme" = "主题";
+"settings.language" = "语言";
+"settings.language_system" = "跟随系统";
+"settings.pane_cutout" = "窗格左上角图标绕行";
+"settings.pane_cutout_sub" = "窗格边框与阴影绕过左上角图标，关闭则使用常规圆角标题栏";
+"settings.working_glow" = "运行态图标光效";
+"settings.working_glow_sub" = "窗格运行中时图标外圈的品牌色动态光效";
+"settings.glow_comet" = "旋转光尾";
+"settings.glow_breathe" = "整圈呼吸灯";
+"settings.glow_off" = "关闭";
+"settings.terminal" = "终端";
+"settings.smooth_scrolling" = "平滑滚动";
+"settings.smooth_scrolling_sub" = "亚像素顺滑滚动与惯性";
+"settings.fit_width" = "手机端适配宽度";
+"settings.fit_width_sub" = "按屏幕宽度自动重排远端列宽";
+"settings.font_size" = "字体大小";
+"settings.font_size_footer" = "在任意终端窗格中双指缩放即可实时调整字体大小。";
+"settings.about" = "关于";
+"settings.version" = "版本";
+"settings.terminal_engine" = "终端引擎";
+
+"rename.tab" = "重命名标签页";
+"rename.pane" = "重命名窗格";
+
+"stream.connecting" = "正在连接终端数据流...";
+"stream.reconnecting" = "正在重新连接终端数据流...";
+"stream.offline" = "终端数据流已断开";
+
+"action.menu_title" = "操作菜单";
+"action.search_placeholder" = "搜索操作或快捷键（支持中英文，如 new tab、cmd t）...";
+"action.empty" = "没有匹配的操作";
+"action.cat.tabs_panes" = "标签页与窗格";
+"action.cat.sessions_hosts" = "会话与主机";
+"action.cat.view_app" = "视图与应用";
+"action.open_action_menu" = "打开操作菜单";
+"action.show_waiting" = "显示等待中的任务";
+"action.toggle_sidebar" = "切换侧边栏";
+"action.new_tab" = "新建标签页";
+"action.new_floating_pane" = "新建悬浮窗格";
+"action.toggle_float_pane" = "悬浮 / 停靠窗格";
+"action.split_right" = "向右分屏";
+"action.split_down" = "向下分屏";
+"action.zoom_pane" = "最大化 / 还原窗格";
+"action.find_in_terminal" = "在终端中搜索";
+"action.copy_current_path" = "复制当前路径";
+"action.clear_terminal" = "清除终端";
+"action.close_pane" = "关闭窗格";
+"action.close_tab" = "关闭标签页";
+"action.next_pane" = "下一个窗格";
+"action.prev_pane" = "上一个窗格";
+"action.next_tab" = "下一个标签页";
+"action.prev_tab" = "上一个标签页";
+"action.new_session" = "新建会话";
+"action.rename_session" = "重命名会话";
+"action.rename_tab" = "重命名标签页";
+"action.rename_pane" = "重命名窗格";
+"action.add_host" = "添加新主机";
+"action.reconnect_all" = "重新连接所有主机";
+"action.font_increase" = "增大字体";
+"action.font_decrease" = "减小字体";
+"action.font_reset" = "重置字体大小";
+"action.open_settings" = "打开设置";
+
+"settings.icloud_sync" = "iCloud 同步";
+"settings.icloud_sync_sub" = "在 iPhone 与 iPad 间同步主机、SSH 凭据和偏好设置";
+"settings.icloud_sync_now" = "立即同步";
+
+"shortcuts.title" = "键盘快捷键";
+"shortcuts.settings_sub" = "自定义外接键盘快捷键";
+"shortcuts.record_title" = "录制快捷键";
+"shortcuts.press_keys_hint" = "请在外接键盘上按下包含 ⌘、⌥ 或 ⌃ 的组合键。";
+"shortcuts.none" = "未设置";
+"shortcuts.clear" = "清除";
+"shortcuts.use_default" = "恢复默认";
+"shortcuts.reset_all" = "重置全部快捷键为默认";

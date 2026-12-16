@@ -1,0 +1,74 @@
+name: Retty
+options:
+  bundleIdPrefix: com.retty
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - zh-Hans
+    - ko
+    - ja
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CLANG_ENABLE_MODULES: YES
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+targets:
+  Retty:
+    type: application
+    platform: iOS
+    sources:
+      - path: Retty/App
+      - path: Retty/Bridge
+      - path: Retty/Terminal
+      - path: Retty/UI
+      - path: Retty/Resources/Glyphs
+        type: folder
+      - path: Retty/Resources/Fonts
+        buildPhase: resources
+      - path: Retty/Resources/Assets.xcassets
+        buildPhase: resources
+      - path: Retty/Resources/en.lproj
+        buildPhase: resources
+      - path: Retty/Resources/zh-Hans.lproj
+        buildPhase: resources
+      - path: Retty/Resources/ko.lproj
+        buildPhase: resources
+      - path: Retty/Resources/ja.lproj
+        buildPhase: resources
+    info:
+      path: Retty/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zfu.retty.mobile
+        DEVELOPMENT_TEAM: SGZE33W2XX
+        CODE_SIGN_STYLE: Automatic
+        PRODUCT_NAME: Retty
+        DISPLAY_NAME: Retty
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.6"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Retty/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Retty/Retty.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lc++"
+          - "-lresolv"
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - framework: Frameworks/RettyCore.xcframework
+        embed: false
+      - sdk: Security.framework
+      - sdk: CoreText.framework
+      - sdk: CoreGraphics.framework
+      - sdk: QuartzCore.framework
+      - sdk: UIKit.framework
