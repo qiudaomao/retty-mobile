@@ -178,6 +178,9 @@ struct PhonePanePagerView: View {
                             currentBlockId = blockId
                         }
                         vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: winId, blockId: blockId)
+                    },
+                    onMoveWindow: { winId, beforeWinId in
+                        vm.moveWindow(hostId: host.id, sessionId: session.sessionId, windowId: winId, beforeWindowId: beforeWinId)
                     }
                 )
             }
@@ -333,9 +336,17 @@ struct PhonePanePagerView: View {
     }
 }
 
+private struct PhoneThumbFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, rhs in rhs })
+    }
+}
+
 // MARK: - Bottom Visual Tab & Split-Layout Indicator Strip
 /// Draws a miniature wireframe of each tab's actual split-pane layout (`[ ]  [][]  [ ]`),
-/// highlighting the currently active small pane as the user swipes, and supporting tap-to-jump.
+/// highlighting the currently active small pane as the user swipes, supporting tap-to-jump
+/// and touch-and-hold drag left/right to reorder tabs.
 private struct SessionLayoutIndicatorBar: View {
     let host: HostState
     let session: SessionState
@@ -343,6 +354,38 @@ private struct SessionLayoutIndicatorBar: View {
     let activeBlockId: String
     let theme: ThemePalette
     let onSelectPane: (String, String) -> Void
+    let onMoveWindow: (String, String?) -> Void
+
+    @State private var thumbFrames: [String: CGRect] = [:]
+    @State private var draggingWindowId: String? = nil
+    @State private var insertBeforeId: String? = nil
+    @State private var insertChanged: Bool = false
+
+    private func recomputeInsert(dragId: String, x: CGFloat) {
+        let ordered = session.windows.map(\.windowId)
+        let visible = ordered.compactMap { id -> (String, CGRect)? in
+            guard let r = thumbFrames[id] else { return nil }
+            return (id, r)
+        }
+        guard !visible.isEmpty else { return }
+        var before: String? = nil
+        for (id, r) in visible {
+            if x < r.midX {
+                before = id
+                break
+            }
+        }
+        let curIdx = ordered.firstIndex(of: dragId) ?? -1
+        let changed: Bool = {
+            if curIdx < 0 { return false }
+            if before == dragId { return false }
+            if before == nil { return curIdx != ordered.count - 1 }
+            if curIdx + 1 < ordered.count && ordered[curIdx + 1] == before { return false }
+            return true
+        }()
+        insertBeforeId = before
+        insertChanged = changed
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -350,6 +393,11 @@ private struct SessionLayoutIndicatorBar: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(session.windows) { win in
+                            if draggingWindowId != nil && insertChanged && insertBeforeId == win.windowId {
+                                Capsule()
+                                    .fill(Color(rgb: theme.accent))
+                                    .frame(width: 2.5, height: 22)
+                            }
                             let isWinActive = win.windowId == activeWindowId
                             MiniWindowLayoutTile(
                                 host: host,
@@ -362,7 +410,51 @@ private struct SessionLayoutIndicatorBar: View {
                                     onSelectPane(win.windowId, blockId)
                                 }
                             )
+                            .opacity(draggingWindowId == win.windowId ? 0.4 : 1.0)
+                            .background(
+                                GeometryReader { tGeo in
+                                    Color.clear.preference(
+                                        key: PhoneThumbFrameKey.self,
+                                        value: [win.windowId: tGeo.frame(in: .named("PhoneIndicatorStrip"))]
+                                    )
+                                }
+                            )
+                            .simultaneousGesture(
+                                LongPressGesture(minimumDuration: 0.25)
+                                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("PhoneIndicatorStrip")))
+                                    .onChanged { value in
+                                        guard session.windows.count > 1 else { return }
+                                        switch value {
+                                        case .second(true, let drag):
+                                            if draggingWindowId == nil {
+                                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                                draggingWindowId = win.windowId
+                                            }
+                                            if let loc = drag?.location {
+                                                recomputeInsert(dragId: win.windowId, x: loc.x)
+                                            }
+                                        default:
+                                            break
+                                        }
+                                    }
+                                    .onEnded { _ in
+                                        let activeId = draggingWindowId
+                                        let before = insertBeforeId
+                                        let changed = insertChanged
+                                        draggingWindowId = nil
+                                        insertBeforeId = nil
+                                        insertChanged = false
+                                        if let activeId, changed {
+                                            onMoveWindow(activeId, before)
+                                        }
+                                    }
+                            )
                             .id(win.windowId)
+                        }
+                        if draggingWindowId != nil && insertChanged && insertBeforeId == nil {
+                            Capsule()
+                                .fill(Color(rgb: theme.accent))
+                                .frame(width: 2.5, height: 22)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -377,6 +469,8 @@ private struct SessionLayoutIndicatorBar: View {
                 }
             }
         }
+        .coordinateSpace(name: "PhoneIndicatorStrip")
+        .onPreferenceChange(PhoneThumbFrameKey.self) { thumbFrames = $0 }
         .frame(height: 36)
         .background(
             Color(rgb: theme.paneBg)

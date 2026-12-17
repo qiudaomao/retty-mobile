@@ -1016,6 +1016,58 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun moveWindow(
+        hostId: String,
+        sessionId: String,
+        windowId: String,
+        beforeWindowId: String?,
+    ) {
+        dispatch(
+            JSONObject()
+                .put("type", "move_window")
+                .put("host_id", hostId)
+                .put("session_id", sessionId)
+                .put("window_id", windowId)
+                .put("before_window_id", beforeWindowId)
+        )
+    }
+
+    fun moveBlock(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        anchorBlockId: String,
+        direction: String,
+        side: String,
+    ) {
+        dispatch(
+            JSONObject()
+                .put("type", "move_block")
+                .put("host_id", hostId)
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .put("anchor_block_id", anchorBlockId)
+                .put("direction", direction)
+                .put("side", side)
+        )
+    }
+
+    fun swapBlocks(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        otherBlockId: String,
+    ) {
+        dispatch(
+            JSONObject()
+                .put("type", "swap_blocks")
+                .put("host_id", hostId)
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .put("other_block_id", otherBlockId)
+        )
+    }
+
     fun submitRename(target: RenameTarget, newLabel: String) {
         _ui.update { it.copy(renameTarget = null) }
         val trimmed = newLabel.trim()

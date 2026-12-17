@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,11 +53,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -382,6 +389,9 @@ fun PhonePanePagerScreen(
                 onSelectBlock = { windowId, blockId ->
                     viewModel.focusPane(host.id, session.sessionId, windowId, blockId, enterCompactPane = true)
                 },
+                onMoveWindow = { windowId, beforeWindowId ->
+                    viewModel.moveWindow(host.id, session.sessionId, windowId, beforeWindowId)
+                },
             )
         }
 
@@ -452,10 +462,40 @@ private fun SessionLayoutIndicatorBar(
     focusedBlockId: String?,
     theme: ThemePalette,
     onSelectBlock: (windowId: String, blockId: String) -> Unit,
+    onMoveWindow: (windowId: String, beforeWindowId: String?) -> Unit,
 ) {
     val scroll = rememberScrollState()
+    val view = LocalView.current
     val windows = session.windows
     if (windows.isEmpty()) return
+
+    val orderedIds = remember(windows) { windows.map { it.windowId } }
+    val thumbBounds = remember(session.sessionId) { mutableStateMapOf<String, Rect>() }
+    var draggingWindowId by remember { mutableStateOf<String?>(null) }
+    var dragPointerX by remember { mutableFloatStateOf(0f) }
+    var insertBeforeId by remember { mutableStateOf<String?>(null) }
+    var insertChanged by remember { mutableStateOf(false) }
+
+    fun recomputeInsertTarget(dragId: String, xRoot: Float) {
+        val visible = orderedIds.mapNotNull { id -> thumbBounds[id]?.let { id to it } }
+        if (visible.isEmpty()) return
+        var before: String? = null
+        for ((id, r) in visible) {
+            if (xRoot < r.center.x) {
+                before = id
+                break
+            }
+        }
+        val curIdx = orderedIds.indexOf(dragId)
+        val changed = when {
+            curIdx < 0 -> false
+            before == dragId -> false
+            before == null -> curIdx != orderedIds.lastIndex
+            else -> orderedIds.getOrNull(curIdx + 1) != before
+        }
+        insertBeforeId = before
+        insertChanged = changed
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -477,12 +517,73 @@ private fun SessionLayoutIndicatorBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 windows.forEach { win ->
-                    TabWireframeThumbnail(
-                        host = host,
-                        window = win,
-                        focusedBlockId = focusedBlockId,
-                        theme = theme,
-                        onSelectBlock = { bid -> onSelectBlock(win.windowId, bid) },
+                    val showBarBefore = draggingWindowId != null && insertChanged && insertBeforeId == win.windowId
+                    if (showBarBefore) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .height(22.dp)
+                                .clip(CircleShape)
+                                .background(rgbColor(theme.accent)),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .onGloballyPositioned { coords ->
+                                thumbBounds[win.windowId] = coords.boundsInRoot()
+                            }
+                            .alpha(if (draggingWindowId == win.windowId) 0.4f else 1f)
+                            .pointerInput(win.windowId, orderedIds) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { localOffset ->
+                                        if (windows.size <= 1) return@detectDragGesturesAfterLongPress
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        draggingWindowId = win.windowId
+                                        val rect = thumbBounds[win.windowId]
+                                        dragPointerX = (rect?.left ?: 0f) + localOffset.x
+                                        recomputeInsertTarget(win.windowId, dragPointerX)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        val activeId = draggingWindowId ?: return@detectDragGesturesAfterLongPress
+                                        change.consume()
+                                        dragPointerX += dragAmount.x
+                                        recomputeInsertTarget(activeId, dragPointerX)
+                                    },
+                                    onDragEnd = {
+                                        val activeId = draggingWindowId
+                                        val before = insertBeforeId
+                                        val changed = insertChanged
+                                        draggingWindowId = null
+                                        insertBeforeId = null
+                                        insertChanged = false
+                                        if (activeId != null && changed) {
+                                            onMoveWindow(activeId, before)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        draggingWindowId = null
+                                        insertBeforeId = null
+                                        insertChanged = false
+                                    },
+                                )
+                            },
+                    ) {
+                        TabWireframeThumbnail(
+                            host = host,
+                            window = win,
+                            focusedBlockId = focusedBlockId,
+                            theme = theme,
+                            onSelectBlock = { bid -> onSelectBlock(win.windowId, bid) },
+                        )
+                    }
+                }
+                if (draggingWindowId != null && insertChanged && insertBeforeId == null) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .height(22.dp)
+                            .clip(CircleShape)
+                            .background(rgbColor(theme.accent)),
                     )
                 }
             }

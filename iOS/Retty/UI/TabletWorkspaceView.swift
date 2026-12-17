@@ -7,8 +7,281 @@ import SwiftUI
 ///   Level 3: Recursive Tiled Split Panes (draggable dividers) + Floating Panes
 ///            Pane Header: left (Glyph + Title + CWD), flush-right (Git Branch + Split R/D + Float + Zoom + Close)
 ///            Neutral subtle `theme.border` (no blue focus border).
+private enum TabletPaneDropZone: Equatable {
+    case left, right, top, bottom, center
+}
+
+private enum ActiveTabletDrag: Equatable {
+    case tab(
+        hostId: String,
+        sessionId: String,
+        windowId: String,
+        title: String,
+        glyph: String,
+        location: CGPoint,
+        targetBeforeWindowId: String?,
+        insertIndicatorRect: CGRect?,
+        orderChanged: Bool
+    )
+    case pane(
+        hostId: String,
+        sessionId: String,
+        sourceWindowId: String,
+        blockId: String,
+        title: String,
+        glyph: String,
+        location: CGPoint,
+        hoverTabWindowId: String?,
+        hoverPaneBlockId: String?,
+        hoverPaneZone: TabletPaneDropZone?,
+        hoverPreviewRect: CGRect?
+    )
+
+    var location: CGPoint {
+        switch self {
+        case .tab(_, _, _, _, _, let loc, _, _, _): return loc
+        case .pane(_, _, _, _, _, _, let loc, _, _, _, _): return loc
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .tab(_, _, _, let t, _, _, _, _, _): return t
+        case .pane(_, _, _, _, let t, _, _, _, _, _, _): return t
+        }
+    }
+
+    var glyph: String {
+        switch self {
+        case .tab(_, _, _, _, let g, _, _, _, _): return g
+        case .pane(_, _, _, _, _, let g, _, _, _, _, _): return g
+        }
+    }
+}
+
+private struct TabFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, rhs in rhs })
+    }
+}
+
+private struct PaneFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, rhs in rhs })
+    }
+}
+
+@MainActor
+private final class TabletDragState: ObservableObject {
+    @Published var active: ActiveTabletDrag? = nil
+    var tabFrames: [String: CGRect] = [:]
+    var paneFrames: [String: CGRect] = [:]
+
+    func updateTabDrag(
+        hostId: String,
+        sessionId: String,
+        windowId: String,
+        title: String,
+        glyph: String,
+        location: CGPoint,
+        orderedWindowIds: [String]
+    ) {
+        let visible = orderedWindowIds.compactMap { id -> (String, CGRect)? in
+            guard let r = tabFrames[id] else { return nil }
+            return (id, r)
+        }
+        var before: String? = nil
+        var indX: CGFloat? = nil
+        var indMinY: CGFloat = visible.first?.1.minY ?? location.y - 12
+        var indMaxY: CGFloat = visible.first?.1.maxY ?? location.y + 12
+
+        for (id, r) in visible {
+            if location.x < r.midX {
+                before = id
+                indX = r.minX
+                indMinY = r.minY
+                indMaxY = r.maxY
+                break
+            }
+        }
+        if indX == nil, let last = visible.last?.1 {
+            indX = last.maxX
+            indMinY = last.minY
+            indMaxY = last.maxY
+            before = nil
+        }
+
+        let curIdx = orderedWindowIds.firstIndex(of: windowId) ?? -1
+        let changed: Bool = {
+            if curIdx < 0 { return false }
+            if before == windowId { return false }
+            if before == nil { return curIdx != orderedWindowIds.count - 1 }
+            if curIdx + 1 < orderedWindowIds.count && orderedWindowIds[curIdx + 1] == before { return false }
+            return true
+        }()
+
+        let indRect: CGRect? = (changed && indX != nil)
+            ? CGRect(x: indX! - 1.5, y: indMinY + 3, width: 3, height: max(indMaxY - indMinY - 6, 14))
+            : nil
+
+        active = .tab(
+            hostId: hostId,
+            sessionId: sessionId,
+            windowId: windowId,
+            title: title,
+            glyph: glyph,
+            location: location,
+            targetBeforeWindowId: before,
+            insertIndicatorRect: indRect,
+            orderChanged: changed
+        )
+    }
+
+    func finishTabDrag(vm: RettyViewModel) {
+        guard case let .tab(hostId, sessionId, windowId, _, _, _, beforeId, _, changed) = active else {
+            active = nil
+            return
+        }
+        active = nil
+        if changed {
+            vm.moveWindow(hostId: hostId, sessionId: sessionId, windowId: windowId, beforeWindowId: beforeId)
+        }
+    }
+
+    func updatePaneDrag(
+        hostId: String,
+        sessionId: String,
+        sourceWindowId: String,
+        blockId: String,
+        title: String,
+        glyph: String,
+        location: CGPoint
+    ) {
+        // 1. Hovering another Tab pill -> move pane to that tab
+        for (wid, rect) in tabFrames where wid != sourceWindowId {
+            if rect.insetBy(dx: -4, dy: -4).contains(location) {
+                active = .pane(
+                    hostId: hostId,
+                    sessionId: sessionId,
+                    sourceWindowId: sourceWindowId,
+                    blockId: blockId,
+                    title: title,
+                    glyph: glyph,
+                    location: location,
+                    hoverTabWindowId: wid,
+                    hoverPaneBlockId: nil,
+                    hoverPaneZone: nil,
+                    hoverPreviewRect: nil
+                )
+                return
+            }
+        }
+
+        // 2. Hovering another Pane -> compute Left/Right/Top/Bottom 28% split or Center swap
+        for (bid, rect) in paneFrames where bid != blockId {
+            guard rect.contains(location) else { continue }
+            let w = max(rect.width, 1)
+            let h = max(rect.height, 1)
+            let nx = min(max((location.x - rect.minX) / w, 0), 1)
+            let ny = min(max((location.y - rect.minY) / h, 0), 1)
+            let dL = nx, dR = 1 - nx, dT = ny, dB = 1 - ny
+            let minEdge = min(min(dL, dR), min(dT, dB))
+            let zone: TabletPaneDropZone = {
+                if minEdge < 0.28 {
+                    if minEdge == dL { return .left }
+                    if minEdge == dR { return .right }
+                    if minEdge == dT { return .top }
+                    return .bottom
+                }
+                return .center
+            }()
+
+            let preview: CGRect = {
+                switch zone {
+                case .left: return CGRect(x: rect.minX, y: rect.minY, width: w * 0.5, height: h)
+                case .right: return CGRect(x: rect.minX + w * 0.5, y: rect.minY, width: w * 0.5, height: h)
+                case .top: return CGRect(x: rect.minX, y: rect.minY, width: w, height: h * 0.5)
+                case .bottom: return CGRect(x: rect.minX, y: rect.minY + h * 0.5, width: w, height: h * 0.5)
+                case .center: return rect
+                }
+            }()
+
+            active = .pane(
+                hostId: hostId,
+                sessionId: sessionId,
+                sourceWindowId: sourceWindowId,
+                blockId: blockId,
+                title: title,
+                glyph: glyph,
+                location: location,
+                hoverTabWindowId: nil,
+                hoverPaneBlockId: bid,
+                hoverPaneZone: zone,
+                hoverPreviewRect: preview
+            )
+            return
+        }
+
+        active = .pane(
+            hostId: hostId,
+            sessionId: sessionId,
+            sourceWindowId: sourceWindowId,
+            blockId: blockId,
+            title: title,
+            glyph: glyph,
+            location: location,
+            hoverTabWindowId: nil,
+            hoverPaneBlockId: nil,
+            hoverPaneZone: nil,
+            hoverPreviewRect: nil
+        )
+    }
+
+    func finishPaneDrag(session: SessionState?, vm: RettyViewModel) {
+        guard case let .pane(hostId, sessionId, sourceWindowId, blockId, _, _, _, hoverTabId, hoverBlockId, zone, _) = active else {
+            active = nil
+            return
+        }
+        active = nil
+
+        if let targetTab = hoverTabId, let session {
+            if let anchor = session.orderedPanes.first(where: { $0.windowId == targetTab })?.blockId,
+               anchor != blockId {
+                vm.moveBlock(
+                    hostId: hostId,
+                    sessionId: sessionId,
+                    blockId: blockId,
+                    anchorBlockId: anchor,
+                    direction: "horizontal",
+                    side: "after"
+                )
+                vm.focusPane(hostId: hostId, sessionId: sessionId, windowId: targetTab, blockId: blockId)
+            }
+            return
+        }
+
+        guard let targetBlock = hoverBlockId, let zone else { return }
+        switch zone {
+        case .left:
+            vm.moveBlock(hostId: hostId, sessionId: sessionId, blockId: blockId, anchorBlockId: targetBlock, direction: "horizontal", side: "before")
+        case .right:
+            vm.moveBlock(hostId: hostId, sessionId: sessionId, blockId: blockId, anchorBlockId: targetBlock, direction: "horizontal", side: "after")
+        case .top:
+            vm.moveBlock(hostId: hostId, sessionId: sessionId, blockId: blockId, anchorBlockId: targetBlock, direction: "vertical", side: "before")
+        case .bottom:
+            vm.moveBlock(hostId: hostId, sessionId: sessionId, blockId: blockId, anchorBlockId: targetBlock, direction: "vertical", side: "after")
+        case .center:
+            vm.swapBlocks(hostId: hostId, sessionId: sessionId, blockId: blockId, otherBlockId: targetBlock)
+        }
+        vm.focusPane(hostId: hostId, sessionId: sessionId, windowId: sourceWindowId, blockId: blockId)
+    }
+}
+
 struct TabletWorkspaceView: View {
     @ObservedObject var vm: RettyViewModel
+    @StateObject private var dragState = TabletDragState()
     @State private var keyboardBottomInset: CGFloat = 0
 
     var body: some View {
@@ -17,19 +290,21 @@ struct TabletWorkspaceView: View {
         let session = vm.activeSession
         let activeWindow = vm.activeWindow
 
-        HStack(spacing: 0) {
-            if vm.sidebarVisibleOnTablet {
-                SidebarView(vm: vm, isCompact: false)
-                    .frame(width: 264)
-            }
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 0) {
+                if vm.sidebarVisibleOnTablet {
+                    SidebarView(vm: vm, isCompact: false)
+                        .frame(width: 264)
+                }
 
-            VStack(spacing: 0) {
-                TabletTabBarView(
-                    vm: vm,
-                    host: host,
-                    session: session,
-                    activeWindow: activeWindow
-                )
+                VStack(spacing: 0) {
+                    TabletTabBarView(
+                        vm: vm,
+                        dragState: dragState,
+                        host: host,
+                        session: session,
+                        activeWindow: activeWindow
+                    )
 
                 // Optional inline terminal scrollback search bar (⌘F or Action Menu)
                 if vm.searchOpen {
@@ -104,7 +379,8 @@ struct TabletWorkspaceView: View {
                                     isZoomed: true,
                                     isFloating: false,
                                     anchorTiledBlockId: anchorTiledId,
-                                    vm: vm
+                                    vm: vm,
+                                    dragState: dragState
                                 )
                             } else if let layout = tiledLayer?.layout {
                                 RecursiveSplitTreeView(
@@ -113,7 +389,8 @@ struct TabletWorkspaceView: View {
                                     session: session,
                                     window: activeWindow,
                                     anchorTiledBlockId: anchorTiledId,
-                                    vm: vm
+                                    vm: vm,
+                                    dragState: dragState
                                 )
                             } else if let firstBlock = tiledLayer?.blocks.first?.blockId {
                                 TabletPaneCardView(
@@ -124,7 +401,8 @@ struct TabletWorkspaceView: View {
                                     isZoomed: false,
                                     isFloating: false,
                                     anchorTiledBlockId: anchorTiledId,
-                                    vm: vm
+                                    vm: vm,
+                                    dragState: dragState
                                 )
                             }
                         }
@@ -147,7 +425,8 @@ struct TabletWorkspaceView: View {
                                             isZoomed: false,
                                             isFloating: true,
                                             anchorTiledBlockId: anchorTiledId,
-                                            vm: vm
+                                            vm: vm,
+                                            dragState: dragState
                                         )
                                         .frame(width: max(bw, 220), height: max(bh, 160))
                                         .shadow(color: .black.opacity(0.28), radius: 12, x: 0, y: 6)
@@ -169,7 +448,59 @@ struct TabletWorkspaceView: View {
             .padding(.bottom, keyboardBottomInset)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .background(Color(rgb: theme.workspaceBg))
+            }
+
+            // Live Drag-and-Drop Overlay (insertion bar, pane drop-zone highlight, floating ghost pill)
+            if let activeDrag = dragState.active {
+                let accent = Color(rgb: theme.accent)
+                if case let .tab(_, _, _, _, _, _, _, indRect, _) = activeDrag, let r = indRect {
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                        .allowsHitTesting(false)
+                }
+
+                if case let .pane(_, _, _, _, _, _, _, _, _, _, previewRect) = activeDrag, let r = previewRect {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(accent.opacity(0.22))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(accent.opacity(0.85), lineWidth: 2)
+                        )
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                        .allowsHitTesting(false)
+                }
+
+                HStack(spacing: 7) {
+                    ProgramGlyphCard(
+                        glyph: activeDrag.glyph,
+                        theme: theme,
+                        size: 18,
+                        ringColor: Color(rgb: theme.sidebarActive)
+                    )
+                    Text(activeDrag.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .lineLimit(1)
+                        .frame(maxWidth: 180, alignment: .leading)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Capsule().stroke(accent.opacity(0.85), lineWidth: 1))
+                )
+                .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
+                .position(x: activeDrag.location.x, y: max(activeDrag.location.y - 34, 24))
+                .allowsHitTesting(false)
+            }
         }
+        .coordinateSpace(name: "RettyTabletWorkspace")
+        .onPreferenceChange(TabFramePreferenceKey.self) { dragState.tabFrames = $0 }
+        .onPreferenceChange(PaneFramePreferenceKey.self) { dragState.paneFrames = $0 }
         .background(Color(rgb: theme.workspaceBg).ignoresSafeArea())
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             updateKeyboardInset(from: note)
@@ -203,6 +534,7 @@ struct TabletWorkspaceView: View {
 
 private struct TabletTabBarView: View {
     @ObservedObject var vm: RettyViewModel
+    @ObservedObject var dragState: TabletDragState
     let host: HostState?
     let session: SessionState?
     let activeWindow: WindowViewState?
@@ -329,6 +661,21 @@ private struct TabletTabBarView: View {
                                         .compactMap { statusBadgeColor(state: $0.statusState, unseen: $0.unseen, theme: theme) }
                                         .first
 
+                                    let isBeingDragged: Bool = {
+                                        if case let .tab(_, _, wid, _, _, _, _, _, _) = dragState.active {
+                                            return wid == win.windowId
+                                        }
+                                        return false
+                                    }()
+                                    let isPaneDropHover: Bool = {
+                                        if case let .pane(_, _, _, _, _, _, _, hoverTab, _, _, _) = dragState.active {
+                                            return hoverTab == win.windowId
+                                        }
+                                        return false
+                                    }()
+                                    let primaryGlyph = tabGlyphs.first ?? "terminal"
+                                    let orderedIds = session.windows.map(\.windowId)
+
                                     HStack(spacing: 6) {
                                         HorizontalStackedTabGlyphs(
                                             glyphs: tabGlyphs,
@@ -359,13 +706,26 @@ private struct TabletTabBarView: View {
                                     }
                                     .padding(.horizontal, 9)
                                     .frame(width: perTabW, height: 29)
+                                    .opacity(isBeingDragged ? 0.35 : 1.0)
                                     .background(
                                         Group {
-                                            if selected {
+                                            if isPaneDropHover {
+                                                Capsule()
+                                                    .fill(Color(rgb: theme.accent).opacity(0.22))
+                                                    .overlay(Capsule().stroke(Color(rgb: theme.accent), lineWidth: 1.5))
+                                            } else if selected {
                                                 Capsule()
                                                     .fill(activePillBg)
                                                     .overlay(Capsule().stroke(activePillBorder, lineWidth: 0.75))
                                             }
+                                        }
+                                    )
+                                    .background(
+                                        GeometryReader { tabGeo in
+                                            Color.clear.preference(
+                                                key: TabFramePreferenceKey.self,
+                                                value: [win.windowId: tabGeo.frame(in: .named("RettyTabletWorkspace"))]
+                                            )
                                         }
                                     )
                                     .contentShape(Capsule())
@@ -373,6 +733,34 @@ private struct TabletTabBarView: View {
                                     .onTapGesture {
                                         vm.selectWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
                                     }
+                                    .simultaneousGesture(
+                                        LongPressGesture(minimumDuration: 0.25)
+                                            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("RettyTabletWorkspace")))
+                                            .onChanged { value in
+                                                guard session.windows.count > 1 else { return }
+                                                switch value {
+                                                case .second(true, let drag):
+                                                    if dragState.active == nil {
+                                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                                    }
+                                                    let loc = drag?.location ?? dragState.tabFrames[win.windowId]?.origin ?? .zero
+                                                    dragState.updateTabDrag(
+                                                        hostId: host.id,
+                                                        sessionId: session.sessionId,
+                                                        windowId: win.windowId,
+                                                        title: tabTitle,
+                                                        glyph: primaryGlyph,
+                                                        location: loc,
+                                                        orderedWindowIds: orderedIds
+                                                    )
+                                                default:
+                                                    break
+                                                }
+                                            }
+                                            .onEnded { _ in
+                                                dragState.finishTabDrag(vm: vm)
+                                            }
+                                    )
                                 }
                             }
                         }
@@ -443,6 +831,7 @@ private struct RecursiveSplitTreeView: View {
     let window: WindowViewState
     let anchorTiledBlockId: String?
     @ObservedObject var vm: RettyViewModel
+    @ObservedObject var dragState: TabletDragState
 
     @State private var dragRatio: Double? = nil
 
@@ -464,7 +853,8 @@ private struct RecursiveSplitTreeView: View {
                             session: session,
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
-                            vm: vm
+                            vm: vm,
+                            dragState: dragState
                         )
                         .frame(width: beforeW)
 
@@ -505,7 +895,8 @@ private struct RecursiveSplitTreeView: View {
                             session: session,
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
-                            vm: vm
+                            vm: vm,
+                            dragState: dragState
                         )
                         .frame(width: afterW)
                     }
@@ -520,7 +911,8 @@ private struct RecursiveSplitTreeView: View {
                             session: session,
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
-                            vm: vm
+                            vm: vm,
+                            dragState: dragState
                         )
                         .frame(height: beforeH)
 
@@ -561,7 +953,8 @@ private struct RecursiveSplitTreeView: View {
                             session: session,
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
-                            vm: vm
+                            vm: vm,
+                            dragState: dragState
                         )
                         .frame(height: afterH)
                     }
@@ -576,7 +969,8 @@ private struct RecursiveSplitTreeView: View {
                 isZoomed: false,
                 isFloating: false,
                 anchorTiledBlockId: anchorTiledBlockId,
-                vm: vm
+                vm: vm,
+                dragState: dragState
             )
         }
     }
@@ -591,6 +985,7 @@ private struct TabletPaneCardView: View {
     let isFloating: Bool
     let anchorTiledBlockId: String?
     @ObservedObject var vm: RettyViewModel
+    @ObservedObject var dragState: TabletDragState
 
     var body: some View {
         let theme = vm.theme
@@ -745,6 +1140,34 @@ private struct TabletPaneCardView: View {
             .onTapGesture {
                 vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId, blockId: blockId)
             }
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.25)
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("RettyTabletWorkspace")))
+                    .onChanged { value in
+                        guard !isFloating && !isZoomed else { return }
+                        switch value {
+                        case .second(true, let drag):
+                            if dragState.active == nil {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            }
+                            let loc = drag?.location ?? dragState.paneFrames[blockId]?.origin ?? .zero
+                            dragState.updatePaneDrag(
+                                hostId: host.id,
+                                sessionId: session.sessionId,
+                                sourceWindowId: window.windowId,
+                                blockId: blockId,
+                                title: paneRef.paneTitle,
+                                glyph: glyph,
+                                location: loc
+                            )
+                        default:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        dragState.finishPaneDrag(session: session, vm: vm)
+                    }
+            )
 
             LiveTerminalView(
                 pane: paneRef,
@@ -775,71 +1198,89 @@ private struct TabletPaneCardView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
 
-        if useCutout {
-            ZStack(alignment: .topLeading) {
+        let isBeingDragged: Bool = {
+            if case let .pane(_, _, _, bid, _, _, _, _, _, _, _) = dragState.active {
+                return bid == blockId
+            }
+            return false
+        }()
+
+        Group {
+            if useCutout {
+                ZStack(alignment: .topLeading) {
+                    cardBody
+                        .background(Color(rgb: theme.paneBg))
+                        .clipShape(NotchedPaneShape())
+                        .overlay(
+                            NotchedPaneShape(inset: 0.5)
+                                .stroke(borderColor, lineWidth: 1.0)
+                        )
+                        .shadow(
+                            color: Color.black.opacity(theme.dark ? (isFloating ? 0.34 : 0.16) : (isFloating ? 0.14 : 0.06)),
+                            radius: isFloating ? 10 : 3.5,
+                            x: 0,
+                            y: isFloating ? 5 : 1.5
+                        )
+
+                    if showWorkingGlow {
+                        WorkingIconGlowView(
+                            effect: workingEffect,
+                            colorRgb: workingAccentRgb,
+                            isDark: theme.dark,
+                            size: PaneCutoutMetrics.cornerIconSize + 6
+                        )
+                        .offset(
+                            x: PaneCutoutMetrics.cornerIconInset - 3,
+                            y: PaneCutoutMetrics.cornerIconInset - 3
+                        )
+                    }
+
+                    ProgramGlyphCard(
+                        glyph: glyph,
+                        theme: theme,
+                        size: PaneCutoutMetrics.cornerIconSize,
+                        statusColor: badgeColor,
+                        ringColor: Color(rgb: theme.workspaceBg)
+                    )
+                    .shadow(
+                        color: Color.black.opacity(theme.dark ? 0.28 : 0.12),
+                        radius: 2,
+                        x: 0,
+                        y: 1
+                    )
+                    .offset(
+                        x: PaneCutoutMetrics.cornerIconInset,
+                        y: PaneCutoutMetrics.cornerIconInset
+                    )
+                }
+            } else {
                 cardBody
-                    .background(Color(rgb: theme.paneBg))
-                    .clipShape(NotchedPaneShape())
+                    .clipShape(RoundedRectangle(cornerRadius: PaneCutoutMetrics.cornerRadius, style: .continuous))
+                    .background(
+                        RoundedRectangle(cornerRadius: PaneCutoutMetrics.cornerRadius, style: .continuous)
+                            .fill(Color(rgb: theme.paneBg))
+                    )
                     .overlay(
-                        NotchedPaneShape(inset: 0.5)
+                        RoundedRectangle(cornerRadius: PaneCutoutMetrics.cornerRadius, style: .continuous)
                             .stroke(borderColor, lineWidth: 1.0)
                     )
                     .shadow(
-                        color: Color.black.opacity(theme.dark ? (isFloating ? 0.34 : 0.16) : (isFloating ? 0.14 : 0.06)),
-                        radius: isFloating ? 10 : 3.5,
+                        color: Color.black.opacity(theme.dark ? (isFloating ? 0.34 : 0.14) : (isFloating ? 0.14 : 0.06)),
+                        radius: isFloating ? 10 : 3,
                         x: 0,
-                        y: isFloating ? 5 : 1.5
+                        y: isFloating ? 5 : 1
                     )
-
-                if showWorkingGlow {
-                    WorkingIconGlowView(
-                        effect: workingEffect,
-                        colorRgb: workingAccentRgb,
-                        isDark: theme.dark,
-                        size: PaneCutoutMetrics.cornerIconSize + 6
-                    )
-                    .offset(
-                        x: PaneCutoutMetrics.cornerIconInset - 3,
-                        y: PaneCutoutMetrics.cornerIconInset - 3
-                    )
-                }
-
-                ProgramGlyphCard(
-                    glyph: glyph,
-                    theme: theme,
-                    size: PaneCutoutMetrics.cornerIconSize,
-                    statusColor: badgeColor,
-                    ringColor: Color(rgb: theme.workspaceBg)
-                )
-                .shadow(
-                    color: Color.black.opacity(theme.dark ? 0.28 : 0.12),
-                    radius: 2,
-                    x: 0,
-                    y: 1
-                )
-                .offset(
-                    x: PaneCutoutMetrics.cornerIconInset,
-                    y: PaneCutoutMetrics.cornerIconInset
+            }
+        }
+        .opacity(isBeingDragged ? 0.45 : 1.0)
+        .background(
+            GeometryReader { paneGeo in
+                Color.clear.preference(
+                    key: PaneFramePreferenceKey.self,
+                    value: isFloating ? [:] : [blockId: paneGeo.frame(in: .named("RettyTabletWorkspace"))]
                 )
             }
-        } else {
-            cardBody
-                .clipShape(RoundedRectangle(cornerRadius: PaneCutoutMetrics.cornerRadius, style: .continuous))
-                .background(
-                    RoundedRectangle(cornerRadius: PaneCutoutMetrics.cornerRadius, style: .continuous)
-                        .fill(Color(rgb: theme.paneBg))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: PaneCutoutMetrics.cornerRadius, style: .continuous)
-                        .stroke(borderColor, lineWidth: 1.0)
-                )
-                .shadow(
-                    color: Color.black.opacity(theme.dark ? (isFloating ? 0.34 : 0.14) : (isFloating ? 0.14 : 0.06)),
-                    radius: isFloating ? 10 : 3,
-                    x: 0,
-                    y: isFloating ? 5 : 1
-                )
-        }
+        )
     }
 
     private func paneHeaderBtn<C: View>(action: @escaping () -> Void, @ViewBuilder content: () -> C) -> some View {

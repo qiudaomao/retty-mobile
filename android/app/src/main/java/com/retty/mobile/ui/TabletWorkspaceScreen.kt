@@ -5,10 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,19 +40,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,14 +76,274 @@ import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.rgbColor
 import kotlin.math.roundToInt
 
+private enum class PaneDropZone {
+    LEFT, RIGHT, TOP, BOTTOM, CENTER
+}
+
+private sealed class ActiveWorkspaceDrag {
+    abstract val pointerRoot: Offset
+    abstract val title: String
+    abstract val glyph: String
+
+    data class Tab(
+        val hostId: String,
+        val sessionId: String,
+        val windowId: String,
+        override val title: String,
+        override val glyph: String,
+        override val pointerRoot: Offset,
+        val targetBeforeWindowId: String? = null,
+        val insertIndicatorRootRect: Rect? = null,
+        val targetOrderChanged: Boolean = false,
+    ) : ActiveWorkspaceDrag()
+
+    data class Pane(
+        val hostId: String,
+        val sessionId: String,
+        val sourceWindowId: String,
+        val blockId: String,
+        override val title: String,
+        override val glyph: String,
+        override val pointerRoot: Offset,
+        val hoverTabWindowId: String? = null,
+        val hoverPaneBlockId: String? = null,
+        val hoverPaneZone: PaneDropZone? = null,
+        val hoverPreviewRootRect: Rect? = null,
+    ) : ActiveWorkspaceDrag()
+}
+
+private class WorkspaceDragController {
+    var rootOrigin by mutableStateOf(Offset.Zero)
+    val tabBounds = mutableStateMapOf<String, Rect>()
+    val paneBounds = mutableStateMapOf<String, Rect>()
+    var active by mutableStateOf<ActiveWorkspaceDrag?>(null)
+
+    fun startTabDrag(
+        hostId: String,
+        sessionId: String,
+        windowId: String,
+        title: String,
+        glyph: String,
+        pointerRoot: Offset,
+        orderedWindowIds: List<String>,
+    ) {
+        active = computeTabDragState(
+            ActiveWorkspaceDrag.Tab(
+                hostId = hostId,
+                sessionId = sessionId,
+                windowId = windowId,
+                title = title,
+                glyph = glyph,
+                pointerRoot = pointerRoot,
+            ),
+            orderedWindowIds,
+        )
+    }
+
+    fun updateTabDrag(delta: Offset, orderedWindowIds: List<String>) {
+        val cur = active as? ActiveWorkspaceDrag.Tab ?: return
+        active = computeTabDragState(cur.copy(pointerRoot = cur.pointerRoot + delta), orderedWindowIds)
+    }
+
+    private fun computeTabDragState(
+        tab: ActiveWorkspaceDrag.Tab,
+        orderedWindowIds: List<String>,
+    ): ActiveWorkspaceDrag.Tab {
+        val x = tab.pointerRoot.x
+        val visibleBounds = orderedWindowIds.mapNotNull { wid -> tabBounds[wid]?.let { wid to it } }
+        if (visibleBounds.isEmpty()) return tab
+
+        var insertBefore: String? = null
+        var indicatorX: Float? = null
+        var indicatorTop = visibleBounds.first().second.top
+        var indicatorBottom = visibleBounds.first().second.bottom
+
+        for ((wid, rect) in visibleBounds) {
+            if (x < rect.center.x) {
+                insertBefore = wid
+                indicatorX = rect.left
+                indicatorTop = rect.top
+                indicatorBottom = rect.bottom
+                break
+            }
+        }
+        if (indicatorX == null) {
+            val last = visibleBounds.last().second
+            indicatorX = last.right
+            indicatorTop = last.top
+            indicatorBottom = last.bottom
+            insertBefore = null
+        }
+
+        // Check if dropping here would actually change tab order
+        val curIdx = orderedWindowIds.indexOf(tab.windowId)
+        val changed = when {
+            curIdx < 0 -> false
+            insertBefore == tab.windowId -> false
+            insertBefore == null -> curIdx != orderedWindowIds.lastIndex
+            else -> orderedWindowIds.getOrNull(curIdx + 1) != insertBefore
+        }
+
+        val indRect = if (changed) {
+            Rect(indicatorX - 2f, indicatorTop + 4f, indicatorX + 2f, indicatorBottom - 4f)
+        } else {
+            null
+        }
+        return tab.copy(
+            targetBeforeWindowId = insertBefore,
+            insertIndicatorRootRect = indRect,
+            targetOrderChanged = changed,
+        )
+    }
+
+    fun finishTabDrag(onMoveWindow: (hostId: String, sessionId: String, windowId: String, beforeWindowId: String?) -> Unit) {
+        val cur = active as? ActiveWorkspaceDrag.Tab
+        active = null
+        if (cur != null && cur.targetOrderChanged) {
+            onMoveWindow(cur.hostId, cur.sessionId, cur.windowId, cur.targetBeforeWindowId)
+        }
+    }
+
+    fun startPaneDrag(
+        hostId: String,
+        sessionId: String,
+        sourceWindowId: String,
+        blockId: String,
+        title: String,
+        glyph: String,
+        pointerRoot: Offset,
+    ) {
+        active = computePaneDragState(
+            ActiveWorkspaceDrag.Pane(
+                hostId = hostId,
+                sessionId = sessionId,
+                sourceWindowId = sourceWindowId,
+                blockId = blockId,
+                title = title,
+                glyph = glyph,
+                pointerRoot = pointerRoot,
+            )
+        )
+    }
+
+    fun updatePaneDrag(delta: Offset) {
+        val cur = active as? ActiveWorkspaceDrag.Pane ?: return
+        active = computePaneDragState(cur.copy(pointerRoot = cur.pointerRoot + delta))
+    }
+
+    private fun computePaneDragState(pane: ActiveWorkspaceDrag.Pane): ActiveWorkspaceDrag.Pane {
+        val pt = pane.pointerRoot
+
+        // 1. Check if pointer is hovering over another Tab pill (move pane into that tab!)
+        for ((wid, rect) in tabBounds) {
+            if (wid != pane.sourceWindowId && rect.inflate(4f).contains(pt)) {
+                return pane.copy(
+                    hoverTabWindowId = wid,
+                    hoverPaneBlockId = null,
+                    hoverPaneZone = null,
+                    hoverPreviewRootRect = null,
+                )
+            }
+        }
+
+        // 2. Check if pointer is hovering over another Pane card (Left/Right/Top/Bottom split or Center swap)
+        for ((bid, rect) in paneBounds) {
+            if (bid == pane.blockId || !rect.contains(pt)) continue
+            val w = rect.width.coerceAtLeast(1f)
+            val h = rect.height.coerceAtLeast(1f)
+            val nx = ((pt.x - rect.left) / w).coerceIn(0f, 1f)
+            val ny = ((pt.y - rect.top) / h).coerceIn(0f, 1f)
+
+            val dLeft = nx
+            val dRight = 1f - nx
+            val dTop = ny
+            val dBottom = 1f - ny
+            val minEdge = minOf(dLeft, dRight, dTop, dBottom)
+            val zone = if (minEdge < 0.28f) {
+                when (minEdge) {
+                    dLeft -> PaneDropZone.LEFT
+                    dRight -> PaneDropZone.RIGHT
+                    dTop -> PaneDropZone.TOP
+                    else -> PaneDropZone.BOTTOM
+                }
+            } else {
+                PaneDropZone.CENTER
+            }
+
+            val previewRect = when (zone) {
+                PaneDropZone.LEFT -> Rect(rect.left, rect.top, rect.left + w * 0.5f, rect.bottom)
+                PaneDropZone.RIGHT -> Rect(rect.left + w * 0.5f, rect.top, rect.right, rect.bottom)
+                PaneDropZone.TOP -> Rect(rect.left, rect.top, rect.right, rect.top + h * 0.5f)
+                PaneDropZone.BOTTOM -> Rect(rect.left, rect.top + h * 0.5f, rect.right, rect.bottom)
+                PaneDropZone.CENTER -> rect
+            }
+
+            return pane.copy(
+                hoverTabWindowId = null,
+                hoverPaneBlockId = bid,
+                hoverPaneZone = zone,
+                hoverPreviewRootRect = previewRect,
+            )
+        }
+
+        return pane.copy(
+            hoverTabWindowId = null,
+            hoverPaneBlockId = null,
+            hoverPaneZone = null,
+            hoverPreviewRootRect = null,
+        )
+    }
+
+    fun finishPaneDrag(
+        session: SessionState?,
+        onMoveBlock: (hostId: String, sessionId: String, blockId: String, anchorBlockId: String, direction: String, side: String) -> Unit,
+        onSwapBlocks: (hostId: String, sessionId: String, blockId: String, otherBlockId: String) -> Unit,
+        onFocusPane: (hostId: String, sessionId: String, windowId: String, blockId: String) -> Unit,
+    ) {
+        val cur = active as? ActiveWorkspaceDrag.Pane
+        active = null
+        if (cur == null) return
+
+        val targetTab = cur.hoverTabWindowId
+        if (targetTab != null && session != null) {
+            val anchor = session.orderedPanes.firstOrNull { it.windowId == targetTab }?.blockId
+            if (anchor != null && anchor != cur.blockId) {
+                onMoveBlock(cur.hostId, cur.sessionId, cur.blockId, anchor, "horizontal", "after")
+                onFocusPane(cur.hostId, cur.sessionId, targetTab, cur.blockId)
+            }
+            return
+        }
+
+        val targetBlock = cur.hoverPaneBlockId ?: return
+        val zone = cur.hoverPaneZone ?: return
+        when (zone) {
+            PaneDropZone.LEFT ->
+                onMoveBlock(cur.hostId, cur.sessionId, cur.blockId, targetBlock, "horizontal", "before")
+            PaneDropZone.RIGHT ->
+                onMoveBlock(cur.hostId, cur.sessionId, cur.blockId, targetBlock, "horizontal", "after")
+            PaneDropZone.TOP ->
+                onMoveBlock(cur.hostId, cur.sessionId, cur.blockId, targetBlock, "vertical", "before")
+            PaneDropZone.BOTTOM ->
+                onMoveBlock(cur.hostId, cur.sessionId, cur.blockId, targetBlock, "vertical", "after")
+            PaneDropZone.CENTER ->
+                onSwapBlocks(cur.hostId, cur.sessionId, cur.blockId, targetBlock)
+        }
+        onFocusPane(cur.hostId, cur.sessionId, cur.sourceWindowId, cur.blockId)
+    }
+
+    fun cancel() {
+        active = null
+    }
+}
+
 /**
  * Wide / Tablet / Unfolded Foldable Screen (>= 700dp) matching macOS & iPadOS Retty:
  *   - Seamless unified background (NO split lines between sidebar & panel or tab bar & panes)
  *   - Level 1: Collapsible Left Sidebar with frosted glass header & bottom controls
- *   - Level 2: Dynamic shrinking Capsule Tab Bar (216dp max -> 108dp min before horizontal scroll,
- *     preserving rounded capsule ends on both left & right even when overflowing), active-pane tab title
- *   - Level 3: Recursive Split Panes with macOS Retty top-left Notched Corner Icon Cutout +
- *     brand-colored WorkingIconGlow (Comet/Breathing) + `resizeEvenWhenInactive = true`
+ *   - Level 2: Dynamic shrinking Capsule Tab Bar with touch-and-hold drag to reorder tabs
+ *   - Level 3: Recursive Split Panes with macOS Retty Notched Corner Cutout, WorkingIconGlow,
+ *     and touch-and-hold pane header drag to re-layout (Left/Right/Top/Bottom split, Center swap,
+ *     or drop onto another tab!)
  */
 @Composable
 fun TabletWorkspaceScreen(
@@ -85,183 +356,275 @@ fun TabletWorkspaceScreen(
     val host = state.activeHost
     val session = state.activeSession
     val activeWindow = state.activeWindow
+    val dragController = remember { WorkspaceDragController() }
+    val density = LocalDensity.current
 
-    Row(
+    // Clear stale bounds when switching session or tab
+    LaunchedEffect(session?.sessionId, activeWindow?.windowId) {
+        dragController.paneBounds.clear()
+        dragController.tabBounds.clear()
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(rgbColor(theme.workspaceBg))
+            .onGloballyPositioned { coords ->
+                dragController.rootOrigin = coords.positionInRoot()
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Level 1: Collapsible macOS-style Left Sidebar (NO split line!)
-        if (state.sidebarVisibleOnTablet) {
-            SidebarPane(
-                state = state,
-                viewModel = viewModel,
-                isCompact = false,
-                modifier = Modifier
-                    .width(268.dp)
-                    .fillMaxHeight(),
-            )
-        }
-
-        // Right Workspace: Level 2 (Tab Bar) + optional Search Bar + Level 3 (Split Panes)
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .background(rgbColor(theme.workspaceBg)),
-        ) {
-            // Level 2: Dynamic Shrinking Horizontal Capsule Tab Bar (NO bottom split line!)
-            TabletTabBar(
-                state = state,
-                host = host,
-                session = session,
-                activeWindow = activeWindow,
-                viewModel = viewModel,
-            )
-
-            // Optional inline scrollback search bar on tablet (Ctrl/Cmd+F or Action Menu)
-            if (state.searchOpen) {
-                Row(
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Level 1: Collapsible macOS-style Left Sidebar (NO split line!)
+            if (state.sidebarVisibleOnTablet) {
+                SidebarPane(
+                    state = state,
+                    viewModel = viewModel,
+                    isCompact = false,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(rgbColor(theme.sidebarHover))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RettyIcons.Search(tint = rgbColor(theme.textFaint), size = 14.dp)
-                    Spacer(Modifier.width(8.dp))
-                    BasicTextField(
-                        value = state.searchQuery,
-                        onValueChange = { viewModel.updateSearchQuery(it) },
-                        singleLine = true,
-                        textStyle = TextStyle(color = rgbColor(theme.text), fontSize = 13.sp),
-                        cursorBrush = SolidColor(rgbColor(theme.accent)),
-                        modifier = Modifier.weight(1f),
-                        decorationBox = { inner ->
-                            if (state.searchQuery.isEmpty()) {
-                                Text(
-                                    L10n.tr("pane.find_placeholder", lang),
-                                    color = rgbColor(theme.textFaint),
-                                    fontSize = 13.sp,
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                    IconButton(onClick = { viewModel.stepSearch(false) }, modifier = Modifier.size(28.dp)) {
-                        RettyIcons.ArrowUp(tint = rgbColor(theme.text), size = 13.5.dp)
-                    }
-                    IconButton(onClick = { viewModel.stepSearch(true) }, modifier = Modifier.size(28.dp)) {
-                        RettyIcons.ArrowDown(tint = rgbColor(theme.text), size = 13.5.dp)
-                    }
-                    IconButton(onClick = { viewModel.setSearchOpen(false) }, modifier = Modifier.size(28.dp)) {
-                        RettyIcons.Close(tint = rgbColor(theme.textDim), size = 12.5.dp)
-                    }
-                }
+                        .width(268.dp)
+                        .fillMaxHeight(),
+                )
             }
 
-            // Level 3: Tiled & Floating Split Panes
-            Box(
+            // Right Workspace: Level 2 (Tab Bar) + optional Search Bar + Level 3 (Split Panes)
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                    .fillMaxHeight()
+                    .background(rgbColor(theme.workspaceBg)),
             ) {
-                if (host == null || session == null || activeWindow == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (state.workspace.hosts.isEmpty()) {
-                                L10n.tr("tablet.empty_no_hosts", lang)
-                            } else {
-                                L10n.tr("tablet.empty_select_session", lang)
-                            },
-                            color = rgbColor(theme.textDim),
-                            fontSize = 14.sp,
-                        )
-                    }
-                } else {
-                    val zoomedId = activeWindow.zoomedBlockId
-                    val tiledLayer = activeWindow.layers.firstOrNull { it.kind != "floating" }
-                    val floatingLayers = activeWindow.layers.filter { it.kind == "floating" }
-                    val anchorTiledId = tiledLayer?.blocks?.firstOrNull()?.blockId
+                // Level 2: Dynamic Shrinking Horizontal Capsule Tab Bar (touch & hold to sort)
+                TabletTabBar(
+                    state = state,
+                    host = host,
+                    session = session,
+                    activeWindow = activeWindow,
+                    dragController = dragController,
+                    viewModel = viewModel,
+                )
 
-                    if (zoomedId != null) {
-                        TabletPaneCard(
-                            host = host,
-                            session = session,
-                            window = activeWindow,
-                            blockId = zoomedId,
-                            isZoomed = true,
-                            isFloating = false,
-                            anchorTiledBlockId = anchorTiledId,
-                            state = state,
-                            viewModel = viewModel,
-                            modifier = Modifier.fillMaxSize(),
+                // Optional inline scrollback search bar on tablet
+                if (state.searchOpen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(rgbColor(theme.sidebarHover))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RettyIcons.Search(tint = rgbColor(theme.textFaint), size = 14.dp)
+                        Spacer(Modifier.width(8.dp))
+                        BasicTextField(
+                            value = state.searchQuery,
+                            onValueChange = { viewModel.updateSearchQuery(it) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = rgbColor(theme.text), fontSize = 13.sp),
+                            cursorBrush = SolidColor(rgbColor(theme.accent)),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (state.searchQuery.isEmpty()) {
+                                    Text(
+                                        L10n.tr("pane.find_placeholder", lang),
+                                        color = rgbColor(theme.textFaint),
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                                inner()
+                            },
                         )
-                    } else if (tiledLayer?.layout != null) {
-                        RecursiveSplitTree(
-                            node = tiledLayer.layout,
-                            host = host,
-                            session = session,
-                            window = activeWindow,
-                            anchorTiledBlockId = anchorTiledId,
-                            state = state,
-                            viewModel = viewModel,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        IconButton(onClick = { viewModel.stepSearch(false) }, modifier = Modifier.size(28.dp)) {
+                            RettyIcons.ArrowUp(tint = rgbColor(theme.text), size = 13.5.dp)
+                        }
+                        IconButton(onClick = { viewModel.stepSearch(true) }, modifier = Modifier.size(28.dp)) {
+                            RettyIcons.ArrowDown(tint = rgbColor(theme.text), size = 13.5.dp)
+                        }
+                        IconButton(onClick = { viewModel.setSearchOpen(false) }, modifier = Modifier.size(28.dp)) {
+                            RettyIcons.Close(tint = rgbColor(theme.textDim), size = 12.5.dp)
+                        }
+                    }
+                }
+
+                // Level 3: Tiled & Floating Split Panes
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                ) {
+                    if (host == null || session == null || activeWindow == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (state.workspace.hosts.isEmpty()) {
+                                    L10n.tr("tablet.empty_no_hosts", lang)
+                                } else {
+                                    L10n.tr("tablet.empty_select_session", lang)
+                                },
+                                color = rgbColor(theme.textDim),
+                                fontSize = 14.sp,
+                            )
+                        }
                     } else {
-                        val firstBlock = tiledLayer?.blocks?.firstOrNull()?.blockId
-                        if (firstBlock != null) {
+                        val zoomedId = activeWindow.zoomedBlockId
+                        val tiledLayer = activeWindow.layers.firstOrNull { it.kind != "floating" }
+                        val floatingLayers = activeWindow.layers.filter { it.kind == "floating" }
+                        val anchorTiledId = tiledLayer?.blocks?.firstOrNull()?.blockId
+
+                        if (zoomedId != null) {
                             TabletPaneCard(
                                 host = host,
                                 session = session,
                                 window = activeWindow,
-                                blockId = firstBlock,
-                                isZoomed = false,
+                                blockId = zoomedId,
+                                isZoomed = true,
                                 isFloating = false,
                                 anchorTiledBlockId = anchorTiledId,
                                 state = state,
+                                dragController = dragController,
                                 viewModel = viewModel,
                                 modifier = Modifier.fillMaxSize(),
                             )
-                        }
-                    }
-
-                    // Floating pane overlays
-                    if (zoomedId == null && floatingLayers.isNotEmpty()) {
-                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val totalW = constraints.maxWidth.toFloat()
-                            val totalH = constraints.maxHeight.toFloat()
-                            floatingLayers.forEach { fl ->
-                                val bid = fl.blocks.firstOrNull()?.blockId ?: return@forEach
-                                val x = ((fl.bounds.getOrNull(0) ?: 0.15) * totalW).roundToInt()
-                                val y = ((fl.bounds.getOrNull(1) ?: 0.15) * totalH).roundToInt()
-                                val w = ((fl.bounds.getOrNull(2) ?: 0.55) * maxWidth.value).dp
-                                val h = ((fl.bounds.getOrNull(3) ?: 0.55) * maxHeight.value).dp
+                        } else if (tiledLayer?.layout != null) {
+                            RecursiveSplitTree(
+                                node = tiledLayer.layout,
+                                host = host,
+                                session = session,
+                                window = activeWindow,
+                                anchorTiledBlockId = anchorTiledId,
+                                state = state,
+                                dragController = dragController,
+                                viewModel = viewModel,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            val firstBlock = tiledLayer?.blocks?.firstOrNull()?.blockId
+                            if (firstBlock != null) {
                                 TabletPaneCard(
                                     host = host,
                                     session = session,
                                     window = activeWindow,
-                                    blockId = bid,
+                                    blockId = firstBlock,
                                     isZoomed = false,
-                                    isFloating = true,
+                                    isFloating = false,
                                     anchorTiledBlockId = anchorTiledId,
                                     state = state,
+                                    dragController = dragController,
                                     viewModel = viewModel,
-                                    modifier = Modifier
-                                        .offset { IntOffset(x, y) }
-                                        .size(w, h)
-                                        .shadow(12.dp, RoundedCornerShape(12.dp)),
+                                    modifier = Modifier.fillMaxSize(),
                                 )
+                            }
+                        }
+
+                        // Floating pane overlays
+                        if (zoomedId == null && floatingLayers.isNotEmpty()) {
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val totalW = constraints.maxWidth.toFloat()
+                                val totalH = constraints.maxHeight.toFloat()
+                                floatingLayers.forEach { fl ->
+                                    val bid = fl.blocks.firstOrNull()?.blockId ?: return@forEach
+                                    val x = ((fl.bounds.getOrNull(0) ?: 0.15) * totalW).roundToInt()
+                                    val y = ((fl.bounds.getOrNull(1) ?: 0.15) * totalH).roundToInt()
+                                    val w = ((fl.bounds.getOrNull(2) ?: 0.55) * maxWidth.value).dp
+                                    val h = ((fl.bounds.getOrNull(3) ?: 0.55) * maxHeight.value).dp
+                                    TabletPaneCard(
+                                        host = host,
+                                        session = session,
+                                        window = activeWindow,
+                                        blockId = bid,
+                                        isZoomed = false,
+                                        isFloating = true,
+                                        anchorTiledBlockId = anchorTiledId,
+                                        state = state,
+                                        dragController = dragController,
+                                        viewModel = viewModel,
+                                        modifier = Modifier
+                                            .offset { IntOffset(x, y) }
+                                            .size(w, h)
+                                            .shadow(12.dp, RoundedCornerShape(12.dp)),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        // Drag-and-Drop Live Preview & Floating Ghost Overlay
+        val activeDrag = dragController.active
+        if (activeDrag != null) {
+            val origin = dragController.rootOrigin
+            val accentColor = rgbColor(theme.accent)
+
+            // 1. Tab reorder vertical insertion indicator
+            if (activeDrag is ActiveWorkspaceDrag.Tab) {
+                activeDrag.insertIndicatorRootRect?.let { r ->
+                    val localLeft = (r.left - origin.x).roundToInt()
+                    val localTop = (r.top - origin.y).roundToInt()
+                    val wDp = with(density) { r.width.coerceAtLeast(3f).toDp() }
+                    val hDp = with(density) { r.height.coerceAtLeast(16f).toDp() }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(localLeft, localTop) }
+                            .size(wDp, hDp)
+                            .clip(CircleShape)
+                            .background(accentColor),
+                    )
+                }
+            }
+
+            // 2. Pane drop-zone split / swap preview highlight
+            if (activeDrag is ActiveWorkspaceDrag.Pane) {
+                activeDrag.hoverPreviewRootRect?.let { r ->
+                    val localLeft = (r.left - origin.x).roundToInt()
+                    val localTop = (r.top - origin.y).roundToInt()
+                    val wDp = with(density) { r.width.coerceAtLeast(16f).toDp() }
+                    val hDp = with(density) { r.height.coerceAtLeast(16f).toDp() }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(localLeft, localTop) }
+                            .size(wDp, hDp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(accentColor.copy(alpha = 0.22f))
+                            .border(2.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
+                    )
+                }
+            }
+
+            // 3. Floating drag ghost pill tracking finger (lifted slightly above finger for visibility)
+            val ghostX = (activeDrag.pointerRoot.x - origin.x - with(density) { 70.dp.toPx() }).roundToInt()
+            val ghostY = (activeDrag.pointerRoot.y - origin.y - with(density) { 46.dp.toPx() }).roundToInt()
+            val ghostBg = if (theme.dark) rgbColor(theme.sidebarActive).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.95f)
+            Row(
+                modifier = Modifier
+                    .offset { IntOffset(ghostX, ghostY) }
+                    .shadow(14.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(ghostBg)
+                    .border(1.dp, accentColor.copy(alpha = 0.85f), CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProgramGlyphCard(
+                    glyph = activeDrag.glyph,
+                    theme = theme,
+                    size = 18.dp,
+                    ringColor = ghostBg,
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = activeDrag.title,
+                    color = rgbColor(theme.text),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 180.dp),
+                )
             }
         }
     }
@@ -273,12 +636,14 @@ private fun TabletTabBar(
     host: HostState?,
     session: SessionState?,
     activeWindow: WindowViewState?,
+    dragController: WorkspaceDragController,
     viewModel: RettyViewModel,
 ) {
     val theme = state.theme
     val lang = state.appLanguage
     val tabScroll = rememberScrollState()
     val density = LocalDensity.current
+    val view = LocalView.current
 
     val trackBg = if (theme.dark) {
         rgbColor(theme.paneBg).copy(alpha = 0.66f)
@@ -306,7 +671,6 @@ private fun TabletTabBar(
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // When sidebar is hidden, show frosted glass (⌘) and (Sidebar) buttons on the left
         if (!state.sidebarVisibleOnTablet) {
             FrostedGlassCircleButton(
                 theme = theme,
@@ -326,15 +690,14 @@ private fun TabletTabBar(
             Spacer(Modifier.width(10.dp))
         }
 
-        // Dynamic shrinking Capsule Tab Bar:
-        // Hugs tabs up to 216dp/tab -> shrinks uniformly down to 108dp/tab -> scrolls horizontally
-        // inside a Capsule-clipped container so BOTH left & right pill caps stay intact even when overflowing!
         BoxWithConstraints(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
         ) {
             val availableW = maxWidth
             val windows = session?.windows.orEmpty()
+            val orderedWindowIds = remember(windows) { windows.map { it.windowId } }
+
             if (host != null && session != null && windows.isNotEmpty()) {
                 val count = windows.size
                 val innerPadding = 6.dp
@@ -344,7 +707,6 @@ private fun TabletTabBar(
                 val tabWidth = idealW.coerceIn(minTabW, maxTabW)
                 val capsuleWidth = (tabWidth * count + innerPadding).coerceAtMost(availableW)
 
-                // Auto-scroll active tab into view when switching tabs
                 val activeIdx = windows.indexOfFirst { it.windowId == activeWindow?.windowId }.coerceAtLeast(0)
                 LaunchedEffect(activeIdx, tabWidth) {
                     val targetPx = with(density) { (tabWidth * activeIdx).toPx() }.roundToInt()
@@ -388,7 +750,6 @@ private fun TabletTabBar(
                                 ?: panesInWin.firstOrNull { it.blockId == win.focusedBlockId }
                                 ?: panesInWin.firstOrNull()
 
-                            // Tab title follows the active focused pane (ignoring generic "Window N" auto labels)
                             val customWinLabel = win.label?.trim()
                                 ?.takeIf { it.isNotEmpty() && !it.startsWith("Window ", ignoreCase = true) }
                             val repMeta = repPane?.let { host.blocks[it.blockId] }
@@ -397,9 +758,10 @@ private fun TabletTabBar(
                                 ?: customWinLabel
                                 ?: L10n.fmt("common.tab_index", lang, idx + 1)
 
+                            val primaryGlyph = repPane?.let { host.blocks[it.blockId]?.glyph } ?: "terminal"
                             val tabGlyphs = buildList {
                                 if (repPane != null) {
-                                    add(host.blocks[repPane.blockId]?.glyph ?: "terminal")
+                                    add(primaryGlyph)
                                 }
                                 for (p in panesInWin) {
                                     if (p.blockId != repPane?.blockId) {
@@ -413,20 +775,60 @@ private fun TabletTabBar(
                                 .mapNotNull { statusBadgeColor(it.statusState, it.unseen, theme) }
                                 .firstOrNull()
 
+                            val isBeingDragged = (dragController.active as? ActiveWorkspaceDrag.Tab)?.windowId == win.windowId
+                            val isPaneDropHover = (dragController.active as? ActiveWorkspaceDrag.Pane)?.hoverTabWindowId == win.windowId
+
                             Row(
                                 modifier = Modifier
                                     .width(tabWidth)
                                     .fillMaxHeight()
+                                    .onGloballyPositioned { coords ->
+                                        dragController.tabBounds[win.windowId] = coords.boundsInRoot()
+                                    }
+                                    .alpha(if (isBeingDragged) 0.35f else 1f)
                                     .clip(CircleShape)
                                     .then(
-                                        if (selected) {
-                                            Modifier
+                                        when {
+                                            isPaneDropHover -> Modifier
+                                                .background(rgbColor(theme.accent).copy(alpha = 0.22f))
+                                                .border(1.5.dp, rgbColor(theme.accent), CircleShape)
+                                            selected -> Modifier
                                                 .background(activePillBg)
                                                 .border(0.75.dp, activePillBorder, CircleShape)
-                                        } else {
-                                            Modifier
+                                            else -> Modifier
                                         }
                                     )
+                                    .pointerInput(host.id, session.sessionId, win.windowId, orderedWindowIds, tabTitle, primaryGlyph) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { localOffset ->
+                                                if (windows.size <= 1) return@detectDragGesturesAfterLongPress
+                                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                val rect = dragController.tabBounds[win.windowId]
+                                                val rootPt = if (rect != null) rect.topLeft + localOffset else localOffset
+                                                dragController.startTabDrag(
+                                                    hostId = host.id,
+                                                    sessionId = session.sessionId,
+                                                    windowId = win.windowId,
+                                                    title = tabTitle,
+                                                    glyph = primaryGlyph,
+                                                    pointerRoot = rootPt,
+                                                    orderedWindowIds = orderedWindowIds,
+                                                )
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (dragController.active is ActiveWorkspaceDrag.Tab) {
+                                                    change.consume()
+                                                    dragController.updateTabDrag(dragAmount, orderedWindowIds)
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                dragController.finishTabDrag { hId, sId, wId, beforeId ->
+                                                    viewModel.moveWindow(hId, sId, wId, beforeId)
+                                                }
+                                            },
+                                            onDragCancel = { dragController.cancel() },
+                                        )
+                                    }
                                     .clickable { viewModel.selectWindow(host.id, session.sessionId, win.windowId) }
                                     .padding(horizontal = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -473,7 +875,6 @@ private fun TabletTabBar(
             }
         }
 
-        // Far-right Frosted Glass Tab Bar Buttons: [Add Tab (+)] and [Add Floating Pane]
         if (host != null && session != null) {
             Spacer(Modifier.width(8.dp))
             FrostedGlassCircleButton(
@@ -510,6 +911,7 @@ private fun RecursiveSplitTree(
     window: WindowViewState,
     anchorTiledBlockId: String?,
     state: UiState,
+    dragController: WorkspaceDragController,
     viewModel: RettyViewModel,
     modifier: Modifier = Modifier,
 ) {
@@ -525,6 +927,7 @@ private fun RecursiveSplitTree(
             isFloating = false,
             anchorTiledBlockId = anchorTiledBlockId,
             state = state,
+            dragController = dragController,
             viewModel = viewModel,
             modifier = modifier,
         )
@@ -579,6 +982,7 @@ private fun RecursiveSplitTree(
                     window = window,
                     anchorTiledBlockId = anchorTiledBlockId,
                     state = state,
+                    dragController = dragController,
                     viewModel = viewModel,
                     modifier = Modifier.weight(beforeWeight).fillMaxHeight(),
                 )
@@ -598,6 +1002,7 @@ private fun RecursiveSplitTree(
                     window = window,
                     anchorTiledBlockId = anchorTiledBlockId,
                     state = state,
+                    dragController = dragController,
                     viewModel = viewModel,
                     modifier = Modifier.weight(afterWeight).fillMaxHeight(),
                 )
@@ -611,6 +1016,7 @@ private fun RecursiveSplitTree(
                     window = window,
                     anchorTiledBlockId = anchorTiledBlockId,
                     state = state,
+                    dragController = dragController,
                     viewModel = viewModel,
                     modifier = Modifier.weight(beforeWeight).fillMaxWidth(),
                 )
@@ -630,6 +1036,7 @@ private fun RecursiveSplitTree(
                     window = window,
                     anchorTiledBlockId = anchorTiledBlockId,
                     state = state,
+                    dragController = dragController,
                     viewModel = viewModel,
                     modifier = Modifier.weight(afterWeight).fillMaxWidth(),
                 )
@@ -648,12 +1055,14 @@ private fun TabletPaneCard(
     isFloating: Boolean,
     anchorTiledBlockId: String?,
     state: UiState,
+    dragController: WorkspaceDragController,
     viewModel: RettyViewModel,
     modifier: Modifier = Modifier,
 ) {
     val theme = state.theme
     val context = LocalContext.current
     val density = LocalDensity.current
+    val view = LocalView.current
     val focused = state.focusedBlockId == blockId
     val meta = host.blocks[blockId]
     val glyph = meta?.glyph ?: "terminal"
@@ -689,9 +1098,19 @@ private fun TabletPaneCard(
     val badgeColor = statusBadgeColor(meta?.statusState, meta?.unseen == true, theme)
     val notchedShape = rememberNotchedPaneShape(PaneCutoutMetrics.cornerRadius)
     val cardShape = if (cutoutEnabled) notchedShape else RoundedCornerShape(PaneCutoutMetrics.cornerRadius)
+    val isBeingDragged = (dragController.active as? ActiveWorkspaceDrag.Pane)?.blockId == blockId
+    var headerBoundsInRoot by remember(blockId) { mutableStateOf(Rect.Zero) }
 
-    Box(modifier = modifier) {
-        // Main pane card (either notched around top-left corner icon or regular rounded rect)
+    Box(
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                if (!isFloating) {
+                    dragController.paneBounds[blockId] = coords.boundsInRoot()
+                }
+            }
+            .alpha(if (isBeingDragged) 0.45f else 1f),
+    ) {
+        // Main pane card
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -713,14 +1132,54 @@ private fun TabletPaneCard(
                     }
                 },
         ) {
-            // Exact macOS Retty Pane Header:
-            // When cutoutEnabled: 30dp height indented 41dp on the left to clear the floating 22dp corner icon
-            // When !cutoutEnabled: 32dp height with inline 20dp icon on the left
+            // Pane Header (touch & hold to drag & re-layout pane or drop into another tab!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(if (cutoutEnabled) PaneCutoutMetrics.headerHeight else 32.dp)
                     .background(rgbColor(theme.paneHeaderBg))
+                    .onGloballyPositioned { coords ->
+                        headerBoundsInRoot = coords.boundsInRoot()
+                    }
+                    .pointerInput(host.id, session.sessionId, window.windowId, blockId, paneRef.paneTitle, glyph, isFloating, isZoomed) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { localOffset ->
+                                if (isFloating || isZoomed) return@detectDragGesturesAfterLongPress
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                val rootPt = headerBoundsInRoot.topLeft + localOffset
+                                dragController.startPaneDrag(
+                                    hostId = host.id,
+                                    sessionId = session.sessionId,
+                                    sourceWindowId = window.windowId,
+                                    blockId = blockId,
+                                    title = paneRef.paneTitle,
+                                    glyph = glyph,
+                                    pointerRoot = rootPt,
+                                )
+                            },
+                            onDrag = { change, dragAmount ->
+                                if (dragController.active is ActiveWorkspaceDrag.Pane) {
+                                    change.consume()
+                                    dragController.updatePaneDrag(dragAmount)
+                                }
+                            },
+                            onDragEnd = {
+                                dragController.finishPaneDrag(
+                                    session = session,
+                                    onMoveBlock = { hId, sId, bId, anchor, dir, side ->
+                                        viewModel.moveBlock(hId, sId, bId, anchor, dir, side)
+                                    },
+                                    onSwapBlocks = { hId, sId, bId, other ->
+                                        viewModel.swapBlocks(hId, sId, bId, other)
+                                    },
+                                    onFocusPane = { hId, sId, wId, bId ->
+                                        viewModel.focusPane(hId, sId, wId, bId)
+                                    },
+                                )
+                            },
+                            onDragCancel = { dragController.cancel() },
+                        )
+                    }
                     .clickable { viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId) }
                     .padding(
                         start = if (cutoutEnabled) 41.dp else 8.dp,
@@ -786,7 +1245,6 @@ private fun TabletPaneCard(
 
                 Spacer(Modifier.width(8.dp))
 
-                // Right-aligned group: Git branch badge + Split Right + Split Down + Float/Dock + Zoom + Close
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -843,8 +1301,6 @@ private fun TabletPaneCard(
                 }
             }
 
-            // Terminal surface with `resizeEvenWhenInactive = true` so split-drag & keyboard popup
-            // immediately resize ALL visible sibling split panes!
             LiveTerminalSurface(
                 pane = paneRef,
                 isActive = focused,
@@ -871,7 +1327,7 @@ private fun TabletPaneCard(
             )
         }
 
-        // Floating top-left 22×22 corner icon nestled in the notched cutout + optional brand-colored WorkingIconGlow
+        // Floating top-left 22×22 corner icon nestled in the notched cutout
         if (cutoutEnabled) {
             Box(
                 modifier = Modifier

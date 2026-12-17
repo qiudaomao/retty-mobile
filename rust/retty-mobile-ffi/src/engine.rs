@@ -148,6 +148,26 @@ pub enum MobileCommand {
         after_block_id: String,
         ratio: f64,
     },
+    MoveWindow {
+        host_id: String,
+        session_id: String,
+        window_id: String,
+        before_window_id: Option<String>,
+    },
+    MoveBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        anchor_block_id: String,
+        direction: String,
+        side: String,
+    },
+    SwapBlocks {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        other_block_id: String,
+    },
     ClearBlock {
         host_id: String,
         session_id: String,
@@ -625,6 +645,49 @@ impl MobileEngine {
                     before_block_id,
                     after_block_id,
                     ratio,
+                });
+            }
+            MobileCommand::MoveWindow {
+                host_id,
+                session_id,
+                window_id,
+                before_window_id,
+            } => {
+                self.backend.send(HostCommand::MoveWindow {
+                    host_id,
+                    session_id,
+                    window_id,
+                    before_window_id,
+                });
+            }
+            MobileCommand::MoveBlock {
+                host_id,
+                session_id,
+                block_id,
+                anchor_block_id,
+                direction,
+                side,
+            } => {
+                self.backend.send(HostCommand::MoveBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                    anchor_block_id,
+                    direction,
+                    side,
+                });
+            }
+            MobileCommand::SwapBlocks {
+                host_id,
+                session_id,
+                block_id,
+                other_block_id,
+            } => {
+                self.backend.send(HostCommand::SwapBlocks {
+                    host_id,
+                    session_id,
+                    block_id,
+                    other_block_id,
                 });
             }
             MobileCommand::ClearBlock {

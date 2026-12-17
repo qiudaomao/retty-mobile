@@ -813,6 +813,48 @@ final class RettyViewModel: ObservableObject {
         ])
     }
 
+    func moveWindow(hostId: String, sessionId: String, windowId: String, beforeWindowId: String?) {
+        var payload: [String: Any] = [
+            "type": "move_window",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "window_id": windowId,
+        ]
+        if let beforeWindowId {
+            payload["before_window_id"] = beforeWindowId
+        }
+        _ = RettyBridge.shared.dispatch(payload)
+    }
+
+    func moveBlock(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        anchorBlockId: String,
+        direction: String,
+        side: String
+    ) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "move_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+            "anchor_block_id": anchorBlockId,
+            "direction": direction,
+            "side": side,
+        ])
+    }
+
+    func swapBlocks(hostId: String, sessionId: String, blockId: String, otherBlockId: String) {
+        _ = RettyBridge.shared.dispatch([
+            "type": "swap_blocks",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+            "other_block_id": otherBlockId,
+        ])
+    }
+
     func unfloatPane(hostId: String, sessionId: String, blockId: String, targetBlockId: String?) {
         var payload: [String: Any] = [
             "type": "unfloat_block",
