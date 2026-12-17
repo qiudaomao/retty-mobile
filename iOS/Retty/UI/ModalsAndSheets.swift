@@ -961,3 +961,335 @@ struct RenameSheet: View {
         }
     }
 }
+
+// MARK: - Full-Screen Zoomable Image Preview Modal (Desktop Parity)
+struct ImagePreviewModalView: View {
+    @ObservedObject var vm: RettyViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var dismissDragY: CGFloat = 0
+    @State private var showChrome: Bool = true
+    @State private var copiedTarget: Bool = false
+    @State private var shareSheetItems: [Any]? = nil
+
+    private var state: ImagePreviewState? { vm.imagePreview }
+
+    var body: some View {
+        let lang = vm.appLanguage
+        let bgOpacity = max(0.35, 1.0 - Double(abs(dismissDragY)) / 420.0)
+
+        ZStack {
+            Color.black.opacity(bgOpacity).ignoresSafeArea()
+
+            if let st = state {
+                // Main image / loading / error stage
+                GeometryReader { geo in
+                    ZStack {
+                        if st.isLoading {
+                            VStack(spacing: 14) {
+                                ProgressView()
+                                    .progressViewStyle(.circular)
+                                    .tint(.white)
+                                    .scaleEffect(1.2)
+                                Text(L10n.tr("preview.loading", lang: lang))
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                if !st.subtitle.isEmpty {
+                                    Text(st.subtitle)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.5))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 28)
+                                }
+                            }
+                        } else if let img = st.image {
+                            Image(uiImage: img)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: geo.size.width, maxHeight: geo.size.height)
+                                .scaleEffect(scale)
+                                .offset(x: offset.width, y: offset.height + dismissDragY)
+                                .gesture(
+                                    MagnificationGesture()
+                                        .onChanged { value in
+                                            let next = min(max(lastScale * value, 1.0), 8.0)
+                                            scale = next
+                                            if next <= 1.01 {
+                                                offset = .zero
+                                                lastOffset = .zero
+                                            }
+                                        }
+                                        .onEnded { _ in
+                                            lastScale = scale
+                                            if scale < 1.02 {
+                                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                                    scale = 1.0
+                                                    lastScale = 1.0
+                                                    offset = .zero
+                                                    lastOffset = .zero
+                                                }
+                                            }
+                                        }
+                                )
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 8)
+                                        .onChanged { value in
+                                            if scale > 1.02 {
+                                                offset = CGSize(
+                                                    width: lastOffset.width + value.translation.width,
+                                                    height: lastOffset.height + value.translation.height
+                                                )
+                                            } else if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
+                                                dismissDragY = value.translation.height
+                                            }
+                                        }
+                                        .onEnded { value in
+                                            if scale > 1.02 {
+                                                lastOffset = offset
+                                            } else if dismissDragY > 120 || value.predictedEndTranslation.height > 220 {
+                                                closePreview()
+                                            } else {
+                                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                                    dismissDragY = 0
+                                                }
+                                            }
+                                        }
+                                )
+                                .onTapGesture(count: 2) {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                        if scale > 1.05 {
+                                            scale = 1.0
+                                            lastScale = 1.0
+                                            offset = .zero
+                                            lastOffset = .zero
+                                        } else {
+                                            scale = 2.5
+                                            lastScale = 2.5
+                                        }
+                                    }
+                                }
+                                .onTapGesture(count: 1) {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        showChrome.toggle()
+                                    }
+                                }
+                        } else {
+                            VStack(spacing: 14) {
+                                Image(systemName: "photo.badge.exclamationmark")
+                                    .font(.system(size: 38, weight: .light))
+                                    .foregroundStyle(.white.opacity(0.65))
+                                Text(L10n.tr("preview.failed", lang: lang))
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                if let err = st.errorMessage, !err.isEmpty {
+                                    Text(err)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.white.opacity(0.7))
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 30)
+                                }
+                                if !st.subtitle.isEmpty {
+                                    Text(st.subtitle)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.45))
+                                        .lineLimit(3)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 28)
+                                }
+                                Button {
+                                    vm.retryImagePreview()
+                                } label: {
+                                    Label(L10n.tr("preview.retry", lang: lang), systemImage: "arrow.clockwise")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 18)
+                                        .padding(.vertical, 9)
+                                        .background(Capsule().fill(Color.white.opacity(0.18)))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 4)
+                            }
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
+
+                // Top & bottom frosted chrome overlays
+                if showChrome {
+                    VStack(spacing: 0) {
+                        // Top bar
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(st.title)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                let metaLine = formattedMetadata(for: st)
+                                if !metaLine.isEmpty {
+                                    Text(metaLine)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.white.opacity(0.7))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button {
+                                closePreview()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 34, height: 34)
+                                    .background(Circle().fill(Color.white.opacity(0.16)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.black.opacity(0.78), Color.black.opacity(0.0)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .ignoresSafeArea(edges: .top)
+                        )
+
+                        Spacer()
+
+                        // Bottom action pill bar
+                        HStack(spacing: 14) {
+                            if let img = st.image {
+                                Button {
+                                    presentShareSheet(image: img, rawData: st.rawData, filename: st.title)
+                                } label: {
+                                    Label(L10n.tr("preview.share", lang: lang), systemImage: "square.and.arrow.up")
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 9)
+                                        .background(Capsule().fill(Color.white.opacity(0.16)))
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if let target = st.copyableTarget, !target.isEmpty {
+                                Button {
+                                    UIPasteboard.general.string = target
+                                    copiedTarget = true
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                        copiedTarget = false
+                                    }
+                                } label: {
+                                    Label(
+                                        copiedTarget
+                                            ? L10n.tr("preview.copied", lang: lang)
+                                            : L10n.tr("preview.copy_path", lang: lang),
+                                        systemImage: copiedTarget ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .background(Capsule().fill(Color.white.opacity(0.16)))
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if let extUrl = st.externalUrl {
+                                Button {
+                                    UIApplication.shared.open(extUrl)
+                                } label: {
+                                    Label(L10n.tr("preview.open_browser", lang: lang), systemImage: "safari")
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 9)
+                                        .background(Capsule().fill(Color.white.opacity(0.16)))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 18)
+                        .padding(.bottom, 16)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.black.opacity(0.0), Color.black.opacity(0.78)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .ignoresSafeArea(edges: .bottom)
+                        )
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .statusBarHidden(!showChrome)
+        .sheet(isPresented: Binding(
+            get: { shareSheetItems != nil },
+            set: { if !$0 { shareSheetItems = nil } }
+        )) {
+            if let items = shareSheetItems {
+                ActivityShareView(activityItems: items)
+            }
+        }
+    }
+
+    private func closePreview() {
+        vm.imagePreview = nil
+        dismiss()
+    }
+
+    private func formattedMetadata(for st: ImagePreviewState) -> String {
+        var parts: [String] = []
+        if let img = st.image {
+            let w = Int(img.size.width * img.scale)
+            let h = Int(img.size.height * img.scale)
+            if w > 0 && h > 0 {
+                parts.append("\(w) × \(h)")
+            }
+        }
+        if let bytes = st.rawData?.count, bytes > 0 {
+            let fmt = ByteCountFormatter()
+            fmt.countStyle = .file
+            parts.append(fmt.string(fromByteCount: Int64(bytes)))
+        }
+        if !st.subtitle.isEmpty && st.subtitle != st.title {
+            parts.append(st.subtitle)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func presentShareSheet(image: UIImage, rawData: Data?, filename: String) {
+        if let rawData, !rawData.isEmpty {
+            let safeName = filename.replacingOccurrences(of: "/", with: "_")
+            let tmpUrl = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+            if (try? rawData.write(to: tmpUrl, options: .atomic)) != nil {
+                shareSheetItems = [tmpUrl]
+                return
+            }
+        }
+        shareSheetItems = [image]
+    }
+}
+
+private struct ActivityShareView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}

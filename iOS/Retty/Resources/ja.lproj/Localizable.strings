@@ -161,3 +161,13 @@
 "shortcuts.clear" = "クリア";
 "shortcuts.use_default" = "デフォルト";
 "shortcuts.reset_all" = "すべてのショートカットをデフォルトに戻す";
+
+"preview.loading" = "画像を読み込み中…";
+"preview.failed" = "画像を読み込めませんでした";
+"preview.retry" = "再試行";
+"preview.share" = "共有";
+"preview.copy_path" = "コピー";
+"preview.copied" = "コピーしました";
+"preview.open_browser" = "開く";
+"preview.invalid_url" = "無効なリンク URL です";
+"preview.open_failed" = "リンクを開けませんでした";

@@ -46,6 +46,8 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     var onSelectionModeChanged: ((Bool) -> Void)?
     var onFontSizeChanged: ((Float) -> Void)?
     var onOpenUrl: ((URL) -> Void)?
+    var onOpenTerminalLink: ((DetectedTerminalLink) -> Void)?
+    var onOpenKittyImage: ((UIImage, String) -> Void)?
     var onFocusRequested: (() -> Void)?
     var onToggleCtrl: (() -> Void)?
     var onToggleAlt: (() -> Void)?
@@ -444,15 +446,54 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             return
         }
         let pt = gr.location(in: self)
-        let (col, row) = pointToCell(pt)
-        if let urlStr = RettyBridge.shared.hyperlinkAt(hostId: hostId, blockId: blockId, col: col, row: row),
-           let url = URL(string: urlStr) {
-            onOpenUrl?(url)
+
+        // 1. Check if tap landed on an inline Kitty Graphics image
+        if let hit = hitTestKittyImage(at: pt) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onOpenKittyImage?(hit.image, hit.title)
             return
         }
+
+        // 2. Check OSC 8 hyperlink, plain-text URL, image URL, or remote/local image path
+        let (col, row) = pointToCell(pt)
+        if let detected = RettyBridge.shared.detectLinkAt(hostId: hostId, blockId: blockId, col: col, row: row) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if let onOpenTerminalLink {
+                onOpenTerminalLink(detected)
+            } else if detected.kind != .imagePath, let url = URL(string: detected.target) {
+                onOpenUrl?(url)
+            }
+            return
+        }
+
         if !isFirstResponder {
             becomeFirstResponder()
         }
+    }
+
+    private func hitTestKittyImage(at pt: CGPoint) -> (image: UIImage, title: String)? {
+        guard let f = frameData, !f.images.isEmpty else { return nil }
+        let ox = padH - panX
+        let oy = effectiveVerticalOriginY(frame: f)
+        // Check front-most layers first (layer 2 above text, then 1, then 0)
+        for layer in [2, 1, 0] {
+            for p in f.images.reversed() where p.layer == layer {
+                guard var cg = loadKittyImage(imageId: p.imageId, generation: p.generation) else { continue }
+                if p.srcW > 0 && p.srcH > 0,
+                   let cropped = cg.cropping(to: CGRect(x: p.srcX, y: p.srcY, width: p.srcW, height: p.srcH)) {
+                    cg = cropped
+                }
+                let left = ox + CGFloat(p.viewportCol) * cellWidth + CGFloat(p.cellOffsetX)
+                let top = oy + CGFloat(p.viewportRow) * cellHeight + CGFloat(p.cellOffsetY)
+                let w = p.pixelWidth > 0 ? CGFloat(p.pixelWidth) : CGFloat(cg.width)
+                let h = p.pixelHeight > 0 ? CGFloat(p.pixelHeight) : CGFloat(cg.height)
+                let rect = CGRect(x: left, y: top, width: w, height: h)
+                if rect.contains(pt) {
+                    return (UIImage(cgImage: cg), "image-\(p.imageId).png")
+                }
+            }
+        }
+        return nil
     }
 
     @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
@@ -1400,6 +1441,8 @@ struct LiveTerminalView: UIViewRepresentable {
     let onToggleCtrl: () -> Void
     let onToggleAlt: () -> Void
     let onClearTerminal: () -> Void
+    var onOpenTerminalLink: ((DetectedTerminalLink) -> Void)? = nil
+    var onOpenKittyImage: ((UIImage, String) -> Void)? = nil
 
     func makeUIView(context: Context) -> RettyTerminalUIView {
         let v = RettyTerminalUIView(frame: .zero)
@@ -1422,6 +1465,8 @@ struct LiveTerminalView: UIViewRepresentable {
         v.onToggleCtrl = onToggleCtrl
         v.onToggleAlt = onToggleAlt
         v.onClearTerminal = onClearTerminal
+        v.onOpenTerminalLink = onOpenTerminalLink
+        v.onOpenKittyImage = onOpenKittyImage
         v.setFontSizePt(CGFloat(fontSizePt))
         v.bind(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId, active: isActive)
     }

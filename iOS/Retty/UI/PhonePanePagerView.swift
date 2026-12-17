@@ -129,6 +129,12 @@ struct PhonePanePagerView: View {
                                 onToggleAlt: { vm.altArmed.toggle() },
                                 onClearTerminal: {
                                     vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
+                                },
+                                onOpenTerminalLink: { link in
+                                    vm.openTerminalLink(hostId: pane.hostId, blockId: pane.blockId, link: link)
+                                },
+                                onOpenKittyImage: { image, title in
+                                    vm.openKittyImage(image, title: title)
                                 }
                             )
                             .tag(pane.blockId)

@@ -1193,6 +1193,12 @@ private struct TabletPaneCardView: View {
                 onToggleAlt: { vm.altArmed.toggle() },
                 onClearTerminal: {
                     vm.clearPane(hostId: host.id, sessionId: session.sessionId, blockId: blockId)
+                },
+                onOpenTerminalLink: { link in
+                    vm.openTerminalLink(hostId: host.id, blockId: blockId, link: link)
+                },
+                onOpenKittyImage: { image, title in
+                    vm.openKittyImage(image, title: title)
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

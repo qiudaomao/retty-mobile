@@ -279,6 +279,9 @@ struct RettyRootView: View {
             RenameSheet(target: target, vm: vm)
                 .presentationDetents([.fraction(0.3)])
         }
+        .fullScreenCover(item: $vm.imagePreview) { _ in
+            ImagePreviewModalView(vm: vm)
+        }
         .onAppear {
             if !started {
                 started = true

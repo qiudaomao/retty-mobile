@@ -3,11 +3,16 @@
 use crate::frame_pack::{pack_frame, pack_kitty_rgba};
 use crate::snapshot::build_workspace_dto;
 use anyhow::{anyhow, Result};
+use base64::Engine as _;
 use retty_core::config::{normalize_jump_hops, AppConfig, HostBackend, HostConfig, JumpHopConfig};
+use retty_core::image_preview::{
+    decode_file_url_to_path, is_image_extension, is_image_url, ImagePreviewSource,
+};
 use retty_core::ssh::HostSshKey;
 use retty_core::state::host::{encode_bracketed_paste, Backend, HostCommand};
 use retty_core::theme::Theme;
-use retty_core::vt::ghostty_key_from_name;
+use retty_core::vt::ffi::{RETTY_FLAG_SPACER_TAIL, RETTY_FLAG_WIDE};
+use retty_core::vt::{ghostty_key_from_name, RenderedFrame};
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
@@ -205,6 +210,17 @@ pub enum MobileCommand {
         ssh_password: Option<String>,
         ssh_private_key: String,
         ssh_key_passphrase: Option<String>,
+    },
+    DetectLinkAt {
+        host_id: String,
+        block_id: String,
+        col: u16,
+        row: u16,
+    },
+    FetchRemoteImage {
+        host_id: String,
+        block_id: String,
+        raw_path: String,
     },
 }
 
@@ -839,6 +855,62 @@ impl MobileEngine {
                 });
                 return Ok(val.to_string());
             }
+            MobileCommand::DetectLinkAt {
+                host_id,
+                block_id,
+                col,
+                row,
+            } => {
+                if let Some((start_col, end_col, target, kind)) =
+                    self.detect_link_at(&host_id, &block_id, col, row)
+                {
+                    let val = serde_json::json!({
+                        "kind": kind.as_str(),
+                        "target": target,
+                        "start_col": start_col,
+                        "end_col": end_col,
+                    });
+                    return Ok(val.to_string());
+                }
+                return Ok(String::new());
+            }
+            MobileCommand::FetchRemoteImage {
+                host_id,
+                block_id,
+                raw_path,
+            } => {
+                let cwd = self
+                    .backend
+                    .snapshots()
+                    .into_iter()
+                    .find(|h| h.config.id == host_id)
+                    .and_then(|h| h.blocks.get(&block_id).and_then(|b| b.pwd.clone()));
+                let rx = self.backend.fetch_image_preview(
+                    host_id,
+                    ImagePreviewSource::FilePath { raw_path, cwd },
+                    None,
+                    false,
+                );
+                let (bytes, resolved_path) = self
+                    .backend
+                    .rt
+                    .block_on(async { rx.recv().await })
+                    .map_err(|_| anyhow!("Image preview loader cancelled"))??;
+                let filename = resolved_path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("image")
+                    .to_string();
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                let val = serde_json::json!({
+                    "base64": b64,
+                    "resolved_path": resolved_path,
+                    "filename": filename,
+                    "byte_len": bytes.len(),
+                });
+                return Ok(val.to_string());
+            }
         }
         Ok(String::new())
     }
@@ -1102,10 +1174,250 @@ impl MobileEngine {
         }
     }
 
-    pub fn hyperlink_at(&self, host_id: &str, block_id: &str, col: u16, row: u16) -> Option<String> {
-        self.backend
-            .terminal_state(host_id, block_id)
-            .and_then(|s| s.hyperlink_at(col, row))
-            .map(|(_, _, url)| url)
+    pub fn detect_link_at(
+        &self,
+        host_id: &str,
+        block_id: &str,
+        col: u16,
+        row: u16,
+    ) -> Option<(u16, u16, String, DetectedLinkKind)> {
+        let state = self.backend.terminal_state(host_id, block_id)?;
+        if let Some((sc, ec, uri)) = state.hyperlink_at(col, row) {
+            let (kind, target) = classify_uri(&uri);
+            return Some((sc, ec, target, kind));
+        }
+        let frame = state.snapshot_frame();
+        detect_link_in_frame_row(&frame, row, col)
     }
+
+    pub fn hyperlink_at(&self, host_id: &str, block_id: &str, col: u16, row: u16) -> Option<String> {
+        self.detect_link_at(host_id, block_id, col, row)
+            .and_then(|(_, _, target, kind)| match kind {
+                DetectedLinkKind::Url | DetectedLinkKind::ImageUrl => Some(target),
+                DetectedLinkKind::ImagePath => None,
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetectedLinkKind {
+    Url,
+    ImageUrl,
+    ImagePath,
+}
+
+impl DetectedLinkKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            DetectedLinkKind::Url => "url",
+            DetectedLinkKind::ImageUrl => "image_url",
+            DetectedLinkKind::ImagePath => "image_path",
+        }
+    }
+}
+
+fn classify_uri(uri: &str) -> (DetectedLinkKind, String) {
+    if is_image_url(uri) {
+        (DetectedLinkKind::ImageUrl, uri.to_string())
+    } else if uri.starts_with("file://") && is_image_extension(uri) {
+        let path = decode_file_url_to_path(uri).unwrap_or_else(|| uri.to_string());
+        (DetectedLinkKind::ImagePath, path)
+    } else {
+        (DetectedLinkKind::Url, uri.to_string())
+    }
+}
+
+/// Detect a plain-text URL or local/remote image path covering `target_col` on `row` of `frame`,
+/// accurately mapping character byte offsets back to cell columns even when wide CJK/emoji cells precede it.
+fn detect_link_in_frame_row(
+    frame: &RenderedFrame,
+    row: u16,
+    target_col: u16,
+) -> Option<(u16, u16, String, DetectedLinkKind)> {
+    let mut text = String::with_capacity(frame.cols as usize);
+    let mut byte_to_col: Vec<u16> = Vec::with_capacity(frame.cols as usize);
+    let mut col = 0u16;
+    while col < frame.cols {
+        let Some(c) = frame.cell(col, row) else { break };
+        if (c.flags & RETTY_FLAG_SPACER_TAIL) != 0 {
+            col += 1;
+            continue;
+        }
+        let s = frame.cell_str(c);
+        if s.is_empty() {
+            text.push(' ');
+            byte_to_col.push(col);
+        } else {
+            text.push_str(s);
+            for _ in 0..s.len() {
+                byte_to_col.push(col);
+            }
+        }
+        col += if (c.flags & RETTY_FLAG_WIDE) != 0 { 2 } else { 1 };
+    }
+    if let Some((sc, ec, url)) = detect_url_at_col_with_map(&text, &byte_to_col, target_col) {
+        let (kind, target) = classify_uri(&url);
+        return Some((sc, ec, target, kind));
+    }
+    if let Some((sc, ec, path)) = detect_image_path_at_col_with_map(&text, &byte_to_col, target_col)
+    {
+        return Some((sc, ec, path, DetectedLinkKind::ImagePath));
+    }
+    None
+}
+
+fn detect_image_path_at_col_with_map(
+    text: &str,
+    byte_to_col: &[u16],
+    target_col: u16,
+) -> Option<(u16, u16, String)> {
+    // 1. Check quoted spans ("..." or '...') first so paths containing spaces work seamlessly.
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let q = bytes[i];
+        if q == b'"' || q == b'\'' {
+            if let Some(rel_end) = text[i + 1..].find(q as char) {
+                let inner_start = i + 1;
+                let inner_end = inner_start + rel_end;
+                if inner_end > inner_start {
+                    let cand = text[inner_start..inner_end].trim();
+                    if is_image_extension(cand) && !cand.contains("://") {
+                        let sc = *byte_to_col.get(inner_start)?;
+                        let ec = *byte_to_col.get(inner_end.saturating_sub(1))?;
+                        if target_col >= sc && target_col <= ec {
+                            return Some((sc, ec, cand.to_string()));
+                        }
+                    }
+                }
+                i = inner_end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // 2. Scan whitespace-delimited tokens and strip surrounding wrappers / trailing punctuation.
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        while pos < bytes.len() && text[pos..].chars().next().unwrap().is_whitespace() {
+            pos += text[pos..].chars().next().unwrap().len_utf8();
+        }
+        let tok_start = pos;
+        while pos < bytes.len() && !text[pos..].chars().next().unwrap().is_whitespace() {
+            pos += text[pos..].chars().next().unwrap().len_utf8();
+        }
+        let tok_end = pos;
+        if tok_end <= tok_start {
+            continue;
+        }
+        let mut s = tok_start;
+        let mut e = tok_end;
+        while s < e {
+            let ch = text[s..e].chars().next().unwrap();
+            if matches!(ch, '(' | '[' | '{' | '<' | '"' | '\'' | '`') {
+                s += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        while e > s {
+            let ch = text[s..e].chars().next_back().unwrap();
+            if matches!(
+                ch,
+                ')' | ']' | '}' | '>' | '"' | '\'' | '`' | '.' | ',' | ';' | ':' | '!' | '?'
+            ) {
+                e -= ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if e <= s {
+            continue;
+        }
+        let mut cand = &text[s..e];
+        // Handle `path=/tmp/foo.png` or `file:/tmp/foo.png` prefix cleanly
+        if let Some(eq_idx) = cand.find('=') {
+            let rhs = &cand[eq_idx + 1..];
+            if is_image_extension(rhs) && !rhs.contains("://") {
+                s += eq_idx + 1;
+                cand = rhs;
+            }
+        }
+        if is_image_extension(cand) && !cand.contains("://") {
+            let sc = *byte_to_col.get(s)?;
+            let ec = *byte_to_col.get(e.saturating_sub(1))?;
+            if target_col >= sc && target_col <= ec {
+                return Some((sc, ec, cand.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn detect_url_at_col_with_map(
+    text: &str,
+    byte_to_col: &[u16],
+    target_col: u16,
+) -> Option<(u16, u16, String)> {
+    const SCHEMES: &[&str] = &["https://", "http://", "file://", "mailto:"];
+    let bytes = text.as_bytes();
+    let mut search_from = 0usize;
+    while search_from < text.len() {
+        let mut best: Option<(usize, &str)> = None;
+        for &scheme in SCHEMES {
+            if let Some(rel) = text[search_from..].find(scheme) {
+                let pos = search_from + rel;
+                if best.is_none_or(|(b, _)| pos < b) {
+                    best = Some((pos, scheme));
+                }
+            }
+        }
+        let Some((start, scheme)) = best else { break };
+        // Scan until whitespace or hard delimiter
+        let mut end = start + scheme.len();
+        while end < bytes.len() {
+            let ch = text[end..].chars().next().unwrap();
+            if ch.is_whitespace()
+                || matches!(ch, '<' | '>' | '"' | '\'' | '`' | '\u{0000}'..='\u{001f}')
+            {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        // Trim trailing sentence punctuation while preserving balanced parentheses/brackets
+        while end > start + scheme.len() {
+            let last = text[start..end].chars().next_back().unwrap();
+            let trim = match last {
+                '.' | ',' | ';' | ':' | '!' | '?' => true,
+                ')' => {
+                    let s = &text[start..end];
+                    s.matches(')').count() > s.matches('(').count()
+                }
+                ']' => {
+                    let s = &text[start..end];
+                    s.matches(']').count() > s.matches('[').count()
+                }
+                '}' => {
+                    let s = &text[start..end];
+                    s.matches('}').count() > s.matches('{').count()
+                }
+                _ => false,
+            };
+            if trim {
+                end -= last.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end > start + scheme.len() {
+            let sc = *byte_to_col.get(start)?;
+            let ec = *byte_to_col.get(end.saturating_sub(1))?;
+            if target_col >= sc && target_col <= ec {
+                return Some((sc, ec, text[start..end].to_string()));
+            }
+        }
+        search_from = end.max(start + 1);
+    }
+    None
 }

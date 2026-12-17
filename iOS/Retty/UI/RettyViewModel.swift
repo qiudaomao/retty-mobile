@@ -16,6 +16,41 @@ struct SessionNavTarget: Hashable {
     let sessionId: String
 }
 
+enum ImagePreviewSource: Equatable {
+    case remoteFile(hostId: String, blockId: String, rawPath: String)
+    case remoteUrl(urlString: String)
+    case inlineKitty(title: String)
+}
+
+struct ImagePreviewState: Identifiable {
+    let id = UUID()
+    let source: ImagePreviewSource
+    var title: String
+    var subtitle: String
+    var isLoading: Bool
+    var image: UIImage?
+    var rawData: Data?
+    var errorMessage: String?
+
+    var copyableTarget: String? {
+        switch source {
+        case .remoteFile(_, _, let raw):
+            return subtitle.isEmpty ? raw : subtitle
+        case .remoteUrl(let url):
+            return url
+        case .inlineKitty:
+            return nil
+        }
+    }
+
+    var externalUrl: URL? {
+        if case .remoteUrl(let str) = source {
+            return URL(string: str)
+        }
+        return nil
+    }
+}
+
 enum RenameTarget: Identifiable {
     case session(hostId: String, sessionId: String, current: String)
     case window(hostId: String, sessionId: String, windowId: String, current: String)
@@ -140,6 +175,7 @@ final class RettyViewModel: ObservableObject {
     @Published var sessionPanesSheetOpen: Bool = false
     @Published var actionMenuOpen: Bool = false
     @Published var renameTarget: RenameTarget? = nil
+    @Published var imagePreview: ImagePreviewState? = nil
     @Published var toastMessage: String? = nil
 
     private var toastDismissWorkItem: DispatchWorkItem? = nil
@@ -1280,6 +1316,162 @@ final class RettyViewModel: ObservableObject {
             }
         }
         ActiveShortcutRegistry.shared.update(all)
+    }
+
+    // MARK: - Terminal Link & Image Preview (Desktop Parity)
+    func openTerminalLink(hostId: String, blockId: String, link: DetectedTerminalLink) {
+        switch link.kind {
+        case .url:
+            let trimmed = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = URL(string: trimmed)
+                ?? trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
+            guard let url else {
+                showToast(L10n.tr("preview.invalid_url", lang: appLanguage))
+                return
+            }
+            UIApplication.shared.open(url, options: [:]) { [weak self] ok in
+                if !ok {
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.showToast(L10n.tr("preview.open_failed", lang: self.appLanguage))
+                    }
+                }
+            }
+
+        case .imageUrl:
+            let urlStr = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = Self.extractDisplayFilename(from: urlStr)
+            let req = ImagePreviewState(
+                source: .remoteUrl(urlString: urlStr),
+                title: title,
+                subtitle: urlStr,
+                isLoading: true,
+                image: nil,
+                rawData: nil,
+                errorMessage: nil
+            )
+            imagePreview = req
+            loadRemoteUrlImage(requestId: req.id, urlString: urlStr)
+
+        case .imagePath:
+            let rawPath = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = Self.extractDisplayFilename(from: rawPath)
+            let req = ImagePreviewState(
+                source: .remoteFile(hostId: hostId, blockId: blockId, rawPath: rawPath),
+                title: title,
+                subtitle: rawPath,
+                isLoading: true,
+                image: nil,
+                rawData: nil,
+                errorMessage: nil
+            )
+            imagePreview = req
+            loadRemoteFileImage(requestId: req.id, hostId: hostId, blockId: blockId, rawPath: rawPath)
+        }
+    }
+
+    func openKittyImage(_ uiImage: UIImage, title: String) {
+        let pngData = uiImage.pngData()
+        imagePreview = ImagePreviewState(
+            source: .inlineKitty(title: title),
+            title: title,
+            subtitle: "",
+            isLoading: false,
+            image: uiImage,
+            rawData: pngData,
+            errorMessage: nil
+        )
+    }
+
+    func retryImagePreview() {
+        guard var current = imagePreview else { return }
+        current.isLoading = true
+        current.errorMessage = nil
+        current.image = nil
+        imagePreview = current
+        switch current.source {
+        case .remoteUrl(let urlStr):
+            loadRemoteUrlImage(requestId: current.id, urlString: urlStr)
+        case .remoteFile(let hostId, let blockId, let rawPath):
+            loadRemoteFileImage(requestId: current.id, hostId: hostId, blockId: blockId, rawPath: rawPath)
+        case .inlineKitty:
+            break
+        }
+    }
+
+    private func loadRemoteUrlImage(requestId: UUID, urlString: String) {
+        let parsedUrl = URL(string: urlString)
+            ?? urlString.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
+        guard let url = parsedUrl else {
+            if imagePreview?.id == requestId {
+                imagePreview?.isLoading = false
+                imagePreview?.errorMessage = L10n.tr("preview.invalid_url", lang: appLanguage)
+            }
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            let maxBytes = 25 * 1024 * 1024
+            var decoded: UIImage? = nil
+            var errMsg: String? = nil
+            if let error {
+                errMsg = error.localizedDescription
+            } else if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                errMsg = "HTTP \(http.statusCode)"
+            } else if let data {
+                if data.count > maxBytes {
+                    errMsg = "Image exceeds 25 MB preview limit"
+                } else if let img = UIImage(data: data) {
+                    decoded = img
+                } else {
+                    errMsg = "Unsupported or corrupted image data"
+                }
+            } else {
+                errMsg = "Empty image response"
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.imagePreview?.id == requestId else { return }
+                self.imagePreview?.isLoading = false
+                self.imagePreview?.image = decoded
+                self.imagePreview?.rawData = decoded != nil ? data : nil
+                self.imagePreview?.errorMessage = errMsg
+            }
+        }.resume()
+    }
+
+    private func loadRemoteFileImage(requestId: UUID, hostId: String, blockId: String, rawPath: String) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = RettyBridge.shared.fetchRemoteImage(hostId: hostId, blockId: blockId, rawPath: rawPath)
+            Task { @MainActor [weak self] in
+                guard let self, self.imagePreview?.id == requestId else { return }
+                self.imagePreview?.isLoading = false
+                switch result {
+                case .success(let res):
+                    if let img = UIImage(data: res.data) {
+                        self.imagePreview?.title = res.filename.isEmpty ? Self.extractDisplayFilename(from: res.resolvedPath) : res.filename
+                        self.imagePreview?.subtitle = res.resolvedPath
+                        self.imagePreview?.image = img
+                        self.imagePreview?.rawData = res.data
+                        self.imagePreview?.errorMessage = nil
+                    } else {
+                        self.imagePreview?.subtitle = res.resolvedPath
+                        self.imagePreview?.errorMessage = "Unsupported or corrupted image file"
+                    }
+                case .failure(let err):
+                    self.imagePreview?.errorMessage = err.localizedDescription
+                }
+            }
+        }
+    }
+
+    private static func extractDisplayFilename(from pathOrUrl: String) -> String {
+        let stripped = pathOrUrl
+            .split(separator: "#", maxSplits: 1).first.map(String.init) ?? pathOrUrl
+        let withoutQuery = stripped
+            .split(separator: "?", maxSplits: 1).first.map(String.init) ?? stripped
+        let last = withoutQuery.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+        return (last?.isEmpty == false ? last! : "Image")
     }
 
     // MARK: - iCloud Sync (Hosts, Keychain Credentials & Preferences)

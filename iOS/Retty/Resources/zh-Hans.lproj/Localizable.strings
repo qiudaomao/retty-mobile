@@ -161,3 +161,13 @@
 "shortcuts.clear" = "清除";
 "shortcuts.use_default" = "恢复默认";
 "shortcuts.reset_all" = "重置全部快捷键为默认";
+
+"preview.loading" = "正在加载图片…";
+"preview.failed" = "无法加载图片";
+"preview.retry" = "重试";
+"preview.share" = "分享";
+"preview.copy_path" = "复制";
+"preview.copied" = "已复制";
+"preview.open_browser" = "在浏览器打开";
+"preview.invalid_url" = "无效的链接地址";
+"preview.open_failed" = "无法打开链接";

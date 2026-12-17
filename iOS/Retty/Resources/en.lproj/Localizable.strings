@@ -161,3 +161,13 @@
 "shortcuts.clear" = "Clear";
 "shortcuts.use_default" = "Default";
 "shortcuts.reset_all" = "Reset All Shortcuts to Defaults";
+
+"preview.loading" = "Loading image…";
+"preview.failed" = "Could not load image";
+"preview.retry" = "Retry";
+"preview.share" = "Share";
+"preview.copy_path" = "Copy";
+"preview.copied" = "Copied";
+"preview.open_browser" = "Open";
+"preview.invalid_url" = "Invalid link URL";
+"preview.open_failed" = "Could not open link";

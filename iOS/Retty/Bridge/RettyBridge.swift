@@ -261,4 +261,79 @@ final class RettyBridge {
         defer { retty_free_string(ptr) }
         return String(cString: ptr)
     }
+
+    func detectLinkAt(hostId: String, blockId: String, col: UInt16, row: UInt16) -> DetectedTerminalLink? {
+        let resp = dispatch([
+            "type": "detect_link_at",
+            "host_id": hostId,
+            "block_id": blockId,
+            "col": Int(col),
+            "row": Int(row),
+        ])
+        guard let outerData = resp.data(using: .utf8),
+              let outer = try? JSONSerialization.jsonObject(with: outerData) as? [String: Any],
+              (outer["ok"] as? Bool) == true,
+              let valueStr = outer["value"] as? String,
+              !valueStr.isEmpty,
+              let innerData = valueStr.data(using: .utf8),
+              let inner = try? JSONSerialization.jsonObject(with: innerData) as? [String: Any],
+              let kindRaw = inner["kind"] as? String,
+              let kind = DetectedLinkKind(rawValue: kindRaw),
+              let target = inner["target"] as? String,
+              !target.isEmpty
+        else { return nil }
+        let startCol = UInt16(inner["start_col"] as? Int ?? Int(col))
+        let endCol = UInt16(inner["end_col"] as? Int ?? Int(col))
+        return DetectedTerminalLink(kind: kind, target: target, startCol: startCol, endCol: endCol)
+    }
+
+    func fetchRemoteImage(hostId: String, blockId: String, rawPath: String) -> Result<RemoteImageResult, Error> {
+        let resp = dispatch([
+            "type": "fetch_remote_image",
+            "host_id": hostId,
+            "block_id": blockId,
+            "raw_path": rawPath,
+        ])
+        guard let outerData = resp.data(using: .utf8),
+              let outer = try? JSONSerialization.jsonObject(with: outerData) as? [String: Any]
+        else {
+            return .failure(NSError(domain: "RettyImagePreview", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid response from core engine",
+            ]))
+        }
+        guard (outer["ok"] as? Bool) == true,
+              let valueStr = outer["value"] as? String,
+              let innerData = valueStr.data(using: .utf8),
+              let inner = try? JSONSerialization.jsonObject(with: innerData) as? [String: Any],
+              let b64 = inner["base64"] as? String,
+              let imgData = Data(base64Encoded: b64)
+        else {
+            let errMsg = (outer["error"] as? String) ?? "Failed to load remote image"
+            return .failure(NSError(domain: "RettyImagePreview", code: -2, userInfo: [
+                NSLocalizedDescriptionKey: errMsg,
+            ]))
+        }
+        let resolvedPath = (inner["resolved_path"] as? String) ?? rawPath
+        let filename = (inner["filename"] as? String) ?? ((resolvedPath as NSString).lastPathComponent)
+        return .success(RemoteImageResult(data: imgData, resolvedPath: resolvedPath, filename: filename))
+    }
+}
+
+enum DetectedLinkKind: String {
+    case url = "url"
+    case imageUrl = "image_url"
+    case imagePath = "image_path"
+}
+
+struct DetectedTerminalLink {
+    let kind: DetectedLinkKind
+    let target: String
+    let startCol: UInt16
+    let endCol: UInt16
+}
+
+struct RemoteImageResult {
+    let data: Data
+    let resolvedPath: String
+    let filename: String
 }
