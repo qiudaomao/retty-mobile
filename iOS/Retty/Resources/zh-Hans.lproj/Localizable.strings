@@ -42,6 +42,12 @@
 "host_form.url_placeholder" = "ssh://user@host 或 https://host:7297";
 "host_form.ssh_auth" = "SSH 身份验证";
 "host_form.proxy_jump" = "跳板机 ProxyJump（可选，如 user@bastion:22）";
+"host_form.jump_hops" = "SSH 跳板机（支持多级与逐级密码）";
+"host_form.add_hop" = "添加跳板";
+"host_form.jump_hops_empty" = "直连目标主机 — 点击「添加跳板」按顺序添加一级或多级跳板机";
+"host_form.jump_host_placeholder" = "user@bastion[:port]";
+"host_form.jump_password_optional" = "跳板机密码（可选）";
+"host_form.jump_password_saved" = "跳板机密码（已保存，留空则保持不变）";
 "host_form.ssh_password_saved" = "SSH 密码（已保存，留空则保持不变）";
 "host_form.ssh_password_optional" = "SSH 密码（可选）";
 "host_form.ssh_key_pem" = "SSH 私钥 PEM（钥匙串加密存储）";

@@ -2,10 +2,18 @@ package com.retty.mobile
 
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,8 +34,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.ui.ActionMenuOverlay
+import com.retty.mobile.ui.ActiveShortcutRegistry
 import com.retty.mobile.ui.CompactLevel
 import com.retty.mobile.ui.HostConfigDialog
+import com.retty.mobile.ui.KeyboardShortcutsSheet
 import com.retty.mobile.ui.PhonePanePagerScreen
 import com.retty.mobile.ui.RenameDialog
 import com.retty.mobile.ui.RettyViewModel
@@ -82,19 +93,43 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         if (wentToBackground) {
             wentToBackground = false
-            viewModel.reconnectAllOnForeground()
+            viewModel.onForeground()
         }
     }
 
     override fun onStop() {
         super.onStop()
         wentToBackground = true
+        viewModel.onBackground()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val dark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         viewModel.updateSystemDark(dark)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val uiState = viewModel.ui.value
+            // When recording a shortcut or editing text inside a dialog, let the dialog handle keys
+            if (!uiState.showShortcutsSheet && !uiState.showHostDialog && uiState.renameTarget == null) {
+                val matched = ActiveShortcutRegistry.matchAction(event)
+                if (matched != null) {
+                    viewModel.runAction(matched)
+                    return true
+                }
+                if ((event.isMetaPressed || (event.isCtrlPressed && event.isAltPressed)) &&
+                    !event.isShiftPressed &&
+                    event.keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9
+                ) {
+                    val tabIndex = event.keyCode - KeyEvent.KEYCODE_1 + 1
+                    viewModel.selectTabNumber(tabIndex)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 }
 
@@ -111,22 +146,36 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Adaptive breakpoint:
-        // < 700dp  -> 2-level phone layout (Level 1 Sidebar <-> Level 2 swipeable Pane Pager)
+        // < 700dp  -> 2-level phone layout (Level 1 Sessions Home <-> Level 2 swipeable Pane Pager)
         // >= 700dp -> Exact macOS 3-level tablet layout (Sidebar + Capsule Tabs + Split Panes)
         val isCompact = maxWidth < 700.dp
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (isCompact) {
-                when (state.compactLevel) {
-                    CompactLevel.SIDEBAR -> SidebarPane(
-                        state = state,
-                        viewModel = viewModel,
-                        isCompact = true,
-                    )
-                    CompactLevel.PANE_PAGER -> PhonePanePagerScreen(
-                        state = state,
-                        viewModel = viewModel,
-                    )
+                AnimatedContent(
+                    targetState = state.compactLevel,
+                    transitionSpec = {
+                        if (targetState == CompactLevel.PANE_PAGER) {
+                            (slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)))
+                                .togetherWith(slideOutHorizontally(tween(240)) { -it / 4 } + fadeOut(tween(180)))
+                        } else {
+                            (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(220)))
+                                .togetherWith(slideOutHorizontally(tween(240)) { it / 3 } + fadeOut(tween(180)))
+                        }
+                    },
+                    label = "compactNavigation",
+                ) { level ->
+                    when (level) {
+                        CompactLevel.SIDEBAR -> SidebarPane(
+                            state = state,
+                            viewModel = viewModel,
+                            isCompact = true,
+                        )
+                        CompactLevel.PANE_PAGER -> PhonePanePagerScreen(
+                            state = state,
+                            viewModel = viewModel,
+                        )
+                    }
                 }
             } else {
                 TabletWorkspaceScreen(
@@ -145,9 +194,18 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
             }
         }
 
+        if (state.actionMenuOpen) {
+            ActionMenuOverlay(
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { viewModel.setActionMenuOpen(false) },
+            )
+        }
+
         if (state.showHostDialog) {
             HostConfigDialog(
                 editing = state.editingHost,
+                state = state,
                 viewModel = viewModel,
                 onDismiss = { viewModel.closeHostDialog() },
             )
@@ -178,9 +236,18 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
             )
         }
 
+        if (state.showShortcutsSheet) {
+            KeyboardShortcutsSheet(
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { viewModel.openShortcutsSheet(false) },
+            )
+        }
+
         state.renameTarget?.let { target ->
             RenameDialog(
                 target = target,
+                lang = state.appLanguage,
                 onSubmit = { label -> viewModel.submitRename(target, label) },
                 onDismiss = { viewModel.setRenameTarget(null) },
             )

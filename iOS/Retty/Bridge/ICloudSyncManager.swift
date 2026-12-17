@@ -6,6 +6,7 @@ struct SyncedHostRecord: Codable, Equatable {
     let url: String
     let backend: String
     let jumpHost: String?
+    let jumpHops: [String]?
     let updatedAt: TimeInterval
     let deleted: Bool
 
@@ -112,17 +113,26 @@ final class ICloudSyncManager {
         }
     }
 
-    func upsertCloudHost(label: String, url: String, backend: String, jumpHost: String?, deleted: Bool = false) {
+    func upsertCloudHost(
+        label: String,
+        url: String,
+        backend: String,
+        jumpHost: String?,
+        jumpHops: [String]? = nil,
+        deleted: Bool = false
+    ) {
         let key = SyncedHostRecord.makeKey(url: url, backend: backend)
         let now = Date().timeIntervalSince1970
         recordLocalHostChange(key: key, at: now)
         var cloud = loadCloudHosts()
+        let cleanHops = jumpHops?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         cloud[key] = SyncedHostRecord(
             key: key,
             label: label,
             url: url,
             backend: backend,
             jumpHost: jumpHost?.isEmpty == true ? nil : jumpHost,
+            jumpHops: cleanHops?.isEmpty == true ? nil : cleanHops,
             updatedAt: now,
             deleted: deleted
         )

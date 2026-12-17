@@ -78,6 +78,26 @@ final class KeychainStore {
         return getValue(account: "url_pw:\(uk)")
     }
 
+    // MARK: - Synced Per-Hop Jump Passwords (by normalized URL + hop host)
+    func saveJumpPassword(url: String, hopHost: String, password: String, syncToICloud: Bool = true) {
+        let uk = Self.normalizedUrlKey(url)
+        let hk = Self.normalizedUrlKey(hopHost)
+        guard !uk.isEmpty, !hk.isEmpty else { return }
+        let acct = "url_jumppw:\(uk)|\(hk)"
+        if password.isEmpty {
+            deleteValue(account: acct)
+        } else {
+            setValue(password, account: acct, sync: syncToICloud)
+        }
+    }
+
+    func getJumpPassword(url: String, hopHost: String) -> String? {
+        let uk = Self.normalizedUrlKey(url)
+        let hk = Self.normalizedUrlKey(hopHost)
+        guard !uk.isEmpty, !hk.isEmpty else { return nil }
+        return getValue(account: "url_jumppw:\(uk)|\(hk)")
+    }
+
     func deleteKey(hostId: String, url: String? = nil) {
         deleteValue(account: "pem:\(hostId)")
         deleteValue(account: "pass:\(hostId)")

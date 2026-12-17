@@ -267,12 +267,23 @@ struct SessionState: Codable, Identifiable, Equatable {
     }
 }
 
+struct JumpHopState: Codable, Equatable {
+    let host: String
+    let hasPassword: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case host
+        case hasPassword = "has_password"
+    }
+}
+
 struct HostState: Codable, Identifiable, Equatable {
     let id: String
     let label: String
     let url: String
     let backend: String
     let jumpHost: String?
+    let jumpHops: [JumpHopState]
     let hasPassword: Bool
     let hasPrivateKey: Bool
     let status: String
@@ -283,8 +294,25 @@ struct HostState: Codable, Identifiable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, label, url, backend, status, error, sessions, blocks
         case jumpHost = "jump_host"
+        case jumpHops = "jump_hops"
         case hasPassword = "has_password"
         case hasPrivateKey = "has_private_key"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        url = try c.decode(String.self, forKey: .url)
+        backend = try c.decode(String.self, forKey: .backend)
+        jumpHost = try c.decodeIfPresent(String.self, forKey: .jumpHost)
+        jumpHops = (try? c.decodeIfPresent([JumpHopState].self, forKey: .jumpHops)) ?? []
+        hasPassword = (try? c.decodeIfPresent(Bool.self, forKey: .hasPassword)) ?? false
+        hasPrivateKey = (try? c.decodeIfPresent(Bool.self, forKey: .hasPrivateKey)) ?? false
+        status = try c.decode(String.self, forKey: .status)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        sessions = (try? c.decodeIfPresent([SessionState].self, forKey: .sessions)) ?? []
+        blocks = (try? c.decodeIfPresent([String: BlockMetaState].self, forKey: .blocks)) ?? [:]
     }
 }
 

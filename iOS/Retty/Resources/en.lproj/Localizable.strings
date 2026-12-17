@@ -42,6 +42,12 @@
 "host_form.url_placeholder" = "ssh://user@host or https://host:7297";
 "host_form.ssh_auth" = "SSH Authentication";
 "host_form.proxy_jump" = "ProxyJump (optional, e.g. user@bastion:22)";
+"host_form.jump_hops" = "SSH Jump Hops (multi-hop)";
+"host_form.add_hop" = "Add Hop";
+"host_form.jump_hops_empty" = "Direct connection — tap \"Add Hop\" to chain bastion hosts";
+"host_form.jump_host_placeholder" = "user@bastion[:port]";
+"host_form.jump_password_optional" = "Hop Password (optional)";
+"host_form.jump_password_saved" = "Hop Password (saved — leave blank to keep)";
 "host_form.ssh_password_saved" = "SSH Password (saved — leave blank to keep)";
 "host_form.ssh_password_optional" = "SSH Password (optional)";
 "host_form.ssh_key_pem" = "SSH Private Key PEM (Keychain-encrypted)";

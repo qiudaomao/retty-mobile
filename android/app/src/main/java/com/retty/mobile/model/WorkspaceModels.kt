@@ -153,12 +153,18 @@ data class SessionState(
     val glyphs: List<String>,
 )
 
+data class JumpHopState(
+    val host: String,
+    val hasPassword: Boolean,
+)
+
 data class HostState(
     val id: String,
     val label: String,
     val url: String,
     val backend: String, // "rex" or "herdr-core"
     val jumpHost: String?,
+    val jumpHops: List<JumpHopState> = emptyList(),
     val hasPassword: Boolean,
     val hasPrivateKey: Boolean,
     val status: String, // "online", "connecting", "offline"
@@ -292,12 +298,24 @@ data class WorkspaceSnapshot(
                         )
                     }
                 }
+                val jumpHopsArr = o.optJSONArray("jump_hops")
+                val jumpHops = if (jumpHopsArr != null) {
+                    (0 until jumpHopsArr.length()).mapNotNull { j ->
+                        val jo = jumpHopsArr.optJSONObject(j) ?: return@mapNotNull null
+                        val h = jo.optString("host").trim()
+                        if (h.isEmpty()) null
+                        else JumpHopState(host = h, hasPassword = jo.optBoolean("has_password", false))
+                    }
+                } else {
+                    emptyList()
+                }
                 HostState(
                     id = o.optString("id"),
                     label = o.optString("label"),
                     url = o.optString("url"),
                     backend = o.optString("backend", "rex"),
                     jumpHost = o.optNonNullString("jump_host"),
+                    jumpHops = jumpHops,
                     hasPassword = o.optBoolean("has_password", false),
                     hasPrivateKey = o.optBoolean("has_private_key", false),
                     status = o.optString("status", "offline"),

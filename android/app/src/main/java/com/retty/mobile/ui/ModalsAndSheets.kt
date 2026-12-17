@@ -1,11 +1,13 @@
 package com.retty.mobile.ui
 
+import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +25,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
@@ -30,6 +34,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,24 +47,51 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.retty.mobile.model.HostState
+import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.rgbColor
+
+private data class JumpHopRowDraft(
+    val id: Int,
+    val host: String,
+    val password: String,
+    val hasSavedPassword: Boolean = false,
+)
 
 @Composable
 fun HostConfigDialog(
     editing: HostState?,
+    state: UiState,
     viewModel: RettyViewModel,
     onDismiss: () -> Unit,
 ) {
+    val lang = state.appLanguage
+    val theme = state.theme
     var label by remember(editing) { mutableStateOf(editing?.label ?: "") }
     var url by remember(editing) { mutableStateOf(editing?.url ?: "ssh://") }
     var backend by remember(editing) { mutableStateOf(editing?.backend ?: "rex") }
-    var jumpHost by remember(editing) { mutableStateOf(editing?.jumpHost ?: "") }
+    var nextHopId by remember(editing) { mutableStateOf(100) }
+    var jumpHops by remember(editing) {
+        val initial = when {
+            editing != null && editing.jumpHops.isNotEmpty() -> editing.jumpHops.mapIndexed { i, h ->
+                JumpHopRowDraft(id = i + 1, host = h.host, password = "", hasSavedPassword = h.hasPassword)
+            }
+            editing != null && !editing.jumpHost.isNullOrBlank() -> editing.jumpHost
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .mapIndexed { i, h -> JumpHopRowDraft(id = i + 1, host = h, password = "", hasSavedPassword = false) }
+            else -> emptyList()
+        }
+        mutableStateOf(initial)
+    }
     var sshPassword by remember(editing) { mutableStateOf("") }
     var sshPrivateKey by remember(editing) {
         mutableStateOf(editing?.let { viewModel.getSavedKeyPem(it.id) } ?: "")
@@ -70,7 +102,9 @@ fun HostConfigDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (editing == null) "Add Host" else "Edit Host") },
+        title = {
+            Text(L10n.tr(if (editing == null) "hosts.add_host" else "hosts.edit_host", lang))
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -94,7 +128,7 @@ fun HostConfigDialog(
                 OutlinedTextField(
                     value = label,
                     onValueChange = { label = it },
-                    label = { Text("Name (optional)") },
+                    label = { Text(L10n.tr("host_form.name_optional", lang)) },
                     placeholder = { Text("Mac Studio") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -103,8 +137,8 @@ fun HostConfigDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Host URL") },
-                    placeholder = { Text("ssh://user@host or https://host:7297") },
+                    label = { Text(L10n.tr("host_form.host", lang)) },
+                    placeholder = { Text(L10n.tr("host_form.url_placeholder", lang)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -112,21 +146,143 @@ fun HostConfigDialog(
                 val isHttp = url.trim().startsWith("http://", ignoreCase = true) ||
                     url.trim().startsWith("https://", ignoreCase = true)
                 if (!isHttp) {
-                    OutlinedTextField(
-                        value = jumpHost,
-                        onValueChange = { jumpHost = it },
-                        label = { Text("ProxyJump (optional)") },
-                        placeholder = { Text("user@bastion:22") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    // Multi-line SSH Jump Hops section (matching macOS Retty desktop)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(rgbColor(theme.sidebarHover).copy(alpha = 0.5f))
+                            .border(0.75.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(10.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = L10n.tr("host_form.jump_hops", lang),
+                                color = rgbColor(theme.textDim),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(rgbColor(theme.paneBg))
+                                    .border(0.75.dp, rgbColor(theme.border), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        val id = nextHopId++
+                                        jumpHops = jumpHops + JumpHopRowDraft(id = id, host = "", password = "")
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RettyIcons.Plus(tint = rgbColor(theme.accent), size = 11.dp)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = L10n.tr("host_form.add_hop", lang),
+                                    color = rgbColor(theme.accent),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+
+                        if (jumpHops.isEmpty()) {
+                            Text(
+                                text = L10n.tr("host_form.jump_hops_empty", lang),
+                                color = rgbColor(theme.textFaint),
+                                fontSize = 11.sp,
+                            )
+                        } else {
+                            jumpHops.forEachIndexed { idx, hop ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(rgbColor(theme.accent).copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                color = rgbColor(theme.accent),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        OutlinedTextField(
+                                            value = hop.host,
+                                            onValueChange = { next ->
+                                                jumpHops = jumpHops.map {
+                                                    if (it.id == hop.id) it.copy(host = next) else it
+                                                }
+                                            },
+                                            placeholder = { Text(L10n.tr("host_form.jump_host_placeholder", lang), fontSize = 12.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    jumpHops = jumpHops.filterNot { it.id == hop.id }
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            RettyIcons.Close(tint = rgbColor(theme.error), size = 13.dp)
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = hop.password,
+                                        onValueChange = { next ->
+                                            jumpHops = jumpHops.map {
+                                                if (it.id == hop.id) it.copy(password = next) else it
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                L10n.tr(
+                                                    if (hop.hasSavedPassword) "host_form.jump_password_saved"
+                                                    else "host_form.jump_password_optional",
+                                                    lang,
+                                                ),
+                                                fontSize = 11.5.sp,
+                                            )
+                                        },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 26.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = sshPassword,
                         onValueChange = { sshPassword = it },
                         label = {
                             Text(
-                                if (editing?.hasPassword == true) "SSH Password (saved — leave blank to keep)"
-                                else "SSH Password (optional)"
+                                L10n.tr(
+                                    if (editing?.hasPassword == true) "host_form.ssh_password_saved"
+                                    else "host_form.ssh_password_optional",
+                                    lang,
+                                )
                             )
                         },
                         singleLine = true,
@@ -136,7 +292,7 @@ fun HostConfigDialog(
                     OutlinedTextField(
                         value = sshPrivateKey,
                         onValueChange = { sshPrivateKey = it },
-                        label = { Text("SSH Private Key PEM (Keystore-encrypted)") },
+                        label = { Text(L10n.tr("host_form.ssh_key_pem", lang)) },
                         placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
@@ -145,7 +301,7 @@ fun HostConfigDialog(
                         OutlinedTextField(
                             value = sshKeyPassphrase,
                             onValueChange = { sshKeyPassphrase = it },
-                            label = { Text("Key Passphrase (optional)") },
+                            label = { Text(L10n.tr("host_form.key_passphrase", lang)) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
@@ -164,7 +320,7 @@ fun HostConfigDialog(
                     ) {
                         RettyIcons.Trash(tint = Color(0xFFE05D5D), size = 15.dp)
                         Spacer(Modifier.width(6.dp))
-                        Text("Remove Host")
+                        Text(L10n.tr("hosts.remove_host", lang))
                     }
                 }
             }
@@ -178,18 +334,18 @@ fun HostConfigDialog(
                         label = label,
                         url = url,
                         backend = backend,
-                        jumpHost = jumpHost,
+                        jumpHops = jumpHops.map { JumpHopDraftInput(it.host, it.password) },
                         sshPassword = sshPassword.takeIf { it.isNotEmpty() },
                         sshPrivateKeyPem = sshPrivateKey,
                         sshKeyPassphrase = sshKeyPassphrase,
                     )
                 },
             ) {
-                Text("Save")
+                Text(L10n.tr("common.save", lang))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(L10n.tr("common.cancel", lang)) }
         },
     )
 }
@@ -203,6 +359,7 @@ fun WaitingAgentsSheet(
     onDismiss: () -> Unit,
 ) {
     val theme = state.theme
+    val lang = state.appLanguage
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = rgbColor(theme.sidebarBg),
@@ -213,15 +370,15 @@ fun WaitingAgentsSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(
-                text = "Waiting & Active Agents (${state.workspace.waitingItems.size})",
+                text = L10n.fmt("waiting.title_count", lang, state.workspace.waitingItems.size),
                 color = rgbColor(theme.text),
-                fontSize = 16.sp,
+                fontSize = 16.5.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(10.dp))
             if (state.workspace.waitingItems.isEmpty()) {
                 Text(
-                    text = "No active or waiting agent panes right now.",
+                    text = L10n.tr("waiting.empty", lang),
                     color = rgbColor(theme.textDim),
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 24.dp),
@@ -236,7 +393,7 @@ fun WaitingAgentsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(rgbColor(theme.sidebarHover))
                                 .clickable { viewModel.jumpToWaitingItem(item, isCompact) }
                                 .padding(10.dp),
@@ -247,13 +404,14 @@ fun WaitingAgentsSheet(
                                 theme = theme,
                                 size = 24.dp,
                                 statusColor = color,
+                                ringColor = rgbColor(theme.sidebarHover),
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.statusTitle ?: item.title,
                                     color = rgbColor(theme.text),
-                                    fontSize = 13.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -261,7 +419,7 @@ fun WaitingAgentsSheet(
                                 Text(
                                     text = "${item.hostLabel} · ${item.sessionLabel}",
                                     color = rgbColor(theme.textDim),
-                                    fontSize = 11.sp,
+                                    fontSize = 11.5.sp,
                                     maxLines = 1,
                                 )
                                 if (!item.statusMsg.isNullOrBlank()) {
@@ -275,7 +433,7 @@ fun WaitingAgentsSheet(
                                 }
                             }
                             Text(
-                                text = item.state.uppercase(),
+                                text = L10n.statusLabel(item.state, lang),
                                 color = color,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -297,6 +455,7 @@ fun SessionPanesBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val theme = state.theme
+    val lang = state.appLanguage
     val host = state.activeHost ?: return
     val session = state.activeSession ?: return
     val panes = session.orderedPanes
@@ -319,11 +478,11 @@ fun SessionPanesBottomSheet(
                     Text(
                         text = session.label,
                         color = rgbColor(theme.text),
-                        fontSize = 16.sp,
+                        fontSize = 16.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "${host.label} · ${session.windows.size} tabs · ${panes.size} panes",
+                        text = L10n.fmt("session_panes.summary", lang, host.label, session.windows.size, panes.size),
                         color = rgbColor(theme.textDim),
                         fontSize = 12.sp,
                     )
@@ -359,9 +518,10 @@ fun SessionPanesBottomSheet(
                 val grouped = panes.groupBy { it.windowId }
                 session.windows.forEachIndexed { wIdx, win ->
                     val winPanes = grouped[win.windowId].orEmpty()
+                    val headerLabel = win.label ?: winPanes.firstOrNull()?.windowTitle ?: win.windowId
                     item(key = "hdr_${win.windowId}") {
                         Text(
-                            text = "Tab ${wIdx + 1}: ${win.label ?: winPanes.firstOrNull()?.windowTitle ?: win.windowId}",
+                            text = L10n.fmt("session_panes.tab_header", lang, wIdx + 1, headerLabel),
                             color = rgbColor(theme.textDim),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -375,27 +535,28 @@ fun SessionPanesBottomSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(if (isFocused) rgbColor(theme.sidebarActive) else rgbColor(theme.sidebarHover))
                                 .clickable {
                                     viewModel.focusPane(p.hostId, p.sessionId, p.windowId, p.blockId, enterCompactPane = true)
                                     onDismiss()
                                 }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             ProgramGlyphCard(
                                 glyph = meta?.glyph ?: "terminal",
                                 theme = theme,
-                                size = 20.dp,
+                                size = 21.dp,
                                 statusColor = badge,
+                                ringColor = rgbColor(if (isFocused) theme.sidebarActive else theme.sidebarHover),
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(9.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = p.paneTitle,
                                     color = rgbColor(theme.text),
-                                    fontSize = 13.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -410,15 +571,10 @@ fun SessionPanesBottomSheet(
                                     )
                                 }
                             }
-                            Text(
-                                text = "${p.globalIndex + 1}/${p.totalPanes}",
-                                color = rgbColor(theme.textFaint),
-                                fontSize = 11.sp,
-                            )
                             Spacer(Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(24.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         viewModel.closePane(p.hostId, p.sessionId, p.blockId)
@@ -436,6 +592,13 @@ fun SessionPanesBottomSheet(
     }
 }
 
+/**
+ * Modern Grouped Settings Sheet matching iOS Retty 1:1:
+ * 1. Connections (at the TOP!)
+ * 2. Appearance (System/Light/Dark, Language, Visual Mini-Terminal Theme Cards, Corner Cutout, Working Glow)
+ * 3. Terminal (Smooth Scrolling, Fit Width on Phone, Keyboard Shortcuts, Live JetBrains Mono Font Preview + Slider)
+ * 4. About (Version 0.1.6, Engine libghostty-vt + russh)
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsBottomSheet(
@@ -444,8 +607,19 @@ fun SettingsBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val theme = state.theme
+    val lang = state.appLanguage
     val ws = state.workspace
+    val ctx = LocalContext.current
     var fontSlider by remember(ws.fontSize) { mutableFloatStateOf(ws.fontSize) }
+    var langMenuOpen by remember { mutableStateOf(false) }
+
+    val jetbrainsFont = remember {
+        runCatching {
+            FontFamily(Typeface.createFromAsset(ctx.assets, "fonts/JetBrainsMono-Regular.ttf"))
+        }.getOrDefault(FontFamily.Monospace)
+    }
+
+    val onlineHosts = ws.hosts.count { it.status == "online" }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -455,111 +629,515 @@ fun SettingsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "Settings",
+                text = L10n.tr("settings.title", lang),
                 color = rgbColor(theme.text),
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
             )
 
-            // Appearance mode
-            Text("Appearance", color = rgbColor(theme.textDim), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("auto" to "System", "dark" to "Dark", "light" to "Light").forEach { (id, label) ->
-                    FilterChip(
-                        selected = ws.appearance == id,
-                        onClick = { viewModel.setAppearance(id, ws.lightTheme, ws.darkTheme) },
-                        label = { Text(label) },
+            // 1. CONNECTIONS (Top section matching iOS!)
+            SettingsGroup(title = L10n.tr("settings.connections", lang), theme = theme) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RettyIcons.Globe(tint = rgbColor(theme.accent), size = 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = L10n.tr("settings.connected_hosts", lang),
+                        color = rgbColor(theme.text),
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = L10n.fmt("settings.online_count", lang, onlineHosts, ws.hosts.size),
+                        color = rgbColor(if (onlineHosts > 0) theme.online else theme.textDim),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                SettingsDivider(theme)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            viewModel.reconnectAllOnForeground()
+                            onDismiss()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RettyIcons.Refresh(tint = rgbColor(theme.accent), size = 15.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = L10n.tr("settings.reconnect_all", lang),
+                        color = rgbColor(theme.text),
+                        fontSize = 14.sp,
+                    )
+                }
+                SettingsDivider(theme)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            viewModel.openAddHostDialog()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RettyIcons.Plus(tint = rgbColor(theme.accent), size = 15.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = L10n.tr("settings.add_new_host", lang),
+                        color = rgbColor(theme.accent),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
 
-            // Theme swatches
-            Text("Theme Palette", color = rgbColor(theme.textDim), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            ws.themes.chunked(2).forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    pair.forEach { t ->
-                        val selected = (t.dark && ws.darkTheme == t.id) || (!t.dark && ws.lightTheme == t.id)
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(rgbColor(t.paneBg))
-                                .border(
-                                    width = if (selected) 1.5.dp else 0.75.dp,
-                                    color = if (selected) rgbColor(theme.accent) else rgbColor(t.border),
-                                    shape = RoundedCornerShape(8.dp),
-                                )
-                                .clickable {
-                                    if (t.dark) {
-                                        viewModel.setAppearance("dark", ws.lightTheme, t.id)
-                                    } else {
-                                        viewModel.setAppearance("light", t.id, ws.darkTheme)
-                                    }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(rgbColor(t.accent)),
+            // 2. APPEARANCE
+            SettingsGroup(title = L10n.tr("settings.appearance", lang), theme = theme) {
+                // Segmented System / Light / Dark
+                SegmentedOptionRow(
+                    options = listOf(
+                        "auto" to L10n.tr("settings.appearance_system", lang),
+                        "light" to L10n.tr("settings.appearance_light", lang),
+                        "dark" to L10n.tr("settings.appearance_dark", lang),
+                    ),
+                    selectedId = ws.appearance,
+                    theme = theme,
+                    onSelect = { id -> viewModel.setAppearance(id, ws.lightTheme, ws.darkTheme) },
+                    modifier = Modifier.padding(12.dp),
+                )
+                SettingsDivider(theme)
+
+                // Language Picker
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { langMenuOpen = true }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = L10n.tr("settings.language", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = lang.displayName(lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 13.5.sp,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        RettyIcons.ChevronRight(tint = rgbColor(theme.textFaint), size = 13.dp)
+                    }
+                    DropdownMenu(
+                        expanded = langMenuOpen,
+                        onDismissRequest = { langMenuOpen = false },
+                    ) {
+                        AppLanguage.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = option.displayName(lang),
+                                        fontWeight = if (option == lang) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    langMenuOpen = false
+                                    viewModel.setAppLanguage(option)
+                                },
                             )
-                            Spacer(Modifier.width(7.dp))
+                        }
+                    }
+                }
+                SettingsDivider(theme)
+
+                // Visual Mini-Terminal Theme Preview Grid
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = L10n.tr("settings.theme", lang),
+                        color = rgbColor(theme.textDim),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    ws.themes.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            pair.forEach { t ->
+                                val selected = (t.dark && ws.darkTheme == t.id) || (!t.dark && ws.lightTheme == t.id)
+                                ThemePreviewCard(
+                                    palette = t,
+                                    selected = selected,
+                                    accent = rgbColor(theme.accent),
+                                    onClick = {
+                                        if (t.dark) {
+                                            viewModel.setAppearance("dark", ws.lightTheme, t.id)
+                                        } else {
+                                            viewModel.setAppearance("light", t.id, ws.darkTheme)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+                SettingsDivider(theme)
+
+                // Pane Corner Icon Cutout Toggle
+                SettingsToggleRow(
+                    title = L10n.tr("settings.pane_cutout", lang),
+                    subtitle = L10n.tr("settings.pane_cutout_sub", lang),
+                    checked = state.paneIconCutout,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setPaneIconCutout(it) },
+                )
+                SettingsDivider(theme)
+
+                // Working Icon Glow Picker (Comet / Breathing / Off)
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column {
+                        Text(
+                            text = L10n.tr("settings.working_glow", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            text = L10n.tr("settings.working_glow_sub", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    SegmentedOptionRow(
+                        options = WorkingIconEffect.entries.map { it.id to it.label(lang) },
+                        selectedId = state.workingIconEffect.id,
+                        theme = theme,
+                        onSelect = { id -> viewModel.setWorkingIconEffect(WorkingIconEffect.fromId(id)) },
+                    )
+                }
+            }
+
+            // 3. TERMINAL
+            SettingsGroup(title = L10n.tr("settings.terminal", lang), theme = theme) {
+                SettingsToggleRow(
+                    title = L10n.tr("settings.smooth_scrolling", lang),
+                    subtitle = L10n.tr("settings.smooth_scrolling_sub", lang),
+                    checked = state.smoothScrolling,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setSmoothScrolling(it) },
+                )
+                SettingsDivider(theme)
+                SettingsToggleRow(
+                    title = L10n.tr("settings.fit_width", lang),
+                    subtitle = L10n.tr("settings.fit_width_sub", lang),
+                    checked = state.fitWidthOnPhone,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setFitWidthOnPhone(it) },
+                )
+                SettingsDivider(theme)
+                // Keyboard Shortcuts row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            viewModel.openShortcutsSheet(true)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RettyIcons.Command(tint = rgbColor(theme.accent), size = 15.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = L10n.tr("shortcuts.title", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            text = L10n.tr("shortcuts.settings_sub", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    RettyIcons.ChevronRight(tint = rgbColor(theme.textFaint), size = 13.dp)
+                }
+                SettingsDivider(theme)
+
+                // Live JetBrains Mono Font Preview + Slider
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = L10n.tr("settings.font_size", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${fontSlider.toInt()} sp",
+                            color = rgbColor(theme.accent),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(rgbColor(theme.paneBg))
+                            .border(0.75.dp, rgbColor(theme.border), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = t.name,
-                                color = rgbColor(t.text),
-                                fontSize = 12.sp,
+                                text = "zfu@mac ~/retty $ git status",
+                                color = rgbColor(theme.termFg),
+                                fontFamily = jetbrainsFont,
+                                fontSize = fontSlider.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "On branch main · libghostty-vt",
+                                color = rgbColor(theme.online),
+                                fontFamily = jetbrainsFont,
+                                fontSize = fontSlider.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    Slider(
+                        value = fontSlider,
+                        onValueChange = { fontSlider = it },
+                        onValueChangeFinished = { viewModel.setFontSize(fontSlider) },
+                        valueRange = 9f..24f,
+                    )
+                    Text(
+                        text = L10n.tr("settings.font_size_footer", lang),
+                        color = rgbColor(theme.textFaint),
+                        fontSize = 11.5.sp,
+                    )
                 }
             }
 
-            // Font size
-            Text(
-                text = "Terminal Font Size: ${fontSlider.toInt()} sp",
-                color = rgbColor(theme.textDim),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Slider(
-                value = fontSlider,
-                onValueChange = { fontSlider = it },
-                onValueChangeFinished = { viewModel.setFontSize(fontSlider) },
-                valueRange = 9f..24f,
-            )
-
-            // Connection actions
-            OutlinedButton(
-                onClick = {
-                    viewModel.reconnectAllOnForeground()
-                    onDismiss()
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                RettyIcons.Refresh(tint = rgbColor(theme.text), size = 14.5.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("Reconnect All Hosts")
+            // 4. ABOUT
+            SettingsGroup(title = L10n.tr("settings.about", lang), theme = theme) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = L10n.tr("settings.version", lang),
+                        color = rgbColor(theme.text),
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("0.1.6", color = rgbColor(theme.textDim), fontSize = 13.5.sp)
+                }
+                SettingsDivider(theme)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = L10n.tr("settings.terminal_engine", lang),
+                        color = rgbColor(theme.text),
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("libghostty-vt + russh", color = rgbColor(theme.textDim), fontSize = 13.sp)
+                }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(22.dp))
         }
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    title: String,
+    theme: ThemePalette,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val cardBg = if (theme.dark) rgbColor(theme.sidebarHover).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.90f)
+    val rim = if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = title.uppercase(),
+            color = rgbColor(theme.textFaint),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 6.dp),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(cardBg)
+                .border(0.75.dp, rim, RoundedCornerShape(14.dp)),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun SettingsDivider(theme: ThemePalette) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp)
+            .height(0.5.dp)
+            .background(if (theme.dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.07f)),
+    )
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    theme: ThemePalette,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, color = rgbColor(theme.text), fontSize = 14.sp)
+            Text(text = subtitle, color = rgbColor(theme.textDim), fontSize = 11.5.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SegmentedOptionRow(
+    options: List<Pair<String, String>>,
+    selectedId: String,
+    theme: ThemePalette,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val trackBg = if (theme.dark) rgbColor(theme.paneBg).copy(alpha = 0.7f) else rgbColor(theme.sidebarBg)
+    val pillBg = if (theme.dark) rgbColor(theme.sidebarActive) else Color.White
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(trackBg)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEach { (id, label) ->
+            val selected = id == selectedId
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selected) pillBg else Color.Transparent)
+                    .clickable { onSelect(id) }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) rgbColor(theme.text) else rgbColor(theme.textDim),
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemePreviewCard(
+    palette: ThemePalette,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(rgbColor(palette.paneBg))
+            .border(
+                width = if (selected) 1.75.dp else 0.75.dp,
+                color = if (selected) accent else rgbColor(palette.border),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(rgbColor(palette.error)))
+            Box(Modifier.size(6.dp).clip(CircleShape).background(rgbColor(palette.blocked)))
+            Box(Modifier.size(6.dp).clip(CircleShape).background(rgbColor(palette.online)))
+            Spacer(Modifier.weight(1f))
+            if (selected) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+            }
+        }
+        // Mini terminal preview lines
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(12.dp).height(3.dp).clip(CircleShape).background(rgbColor(palette.accent)))
+            Box(Modifier.width(34.dp).height(3.dp).clip(CircleShape).background(rgbColor(palette.termFg).copy(alpha = 0.75f)))
+        }
+        Box(Modifier.width(44.dp).height(3.dp).clip(CircleShape).background(rgbColor(palette.textDim).copy(alpha = 0.55f)))
+        Spacer(Modifier.height(1.dp))
+        Text(
+            text = palette.name,
+            color = rgbColor(palette.text),
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 fun RenameDialog(
     target: RenameTarget,
+    lang: AppLanguage,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -570,9 +1148,9 @@ fun RenameDialog(
     }
     var text by remember(target) { mutableStateOf(initial) }
     val title = when (target) {
-        is RenameTarget.Session -> "Rename Session"
-        is RenameTarget.Window -> "Rename Tab"
-        is RenameTarget.Block -> "Rename Pane"
+        is RenameTarget.Session -> L10n.tr("session.rename", lang)
+        is RenameTarget.Window -> L10n.tr("rename.tab", lang)
+        is RenameTarget.Block -> L10n.tr("rename.pane", lang)
     }
 
     AlertDialog(
@@ -587,10 +1165,10 @@ fun RenameDialog(
             )
         },
         confirmButton = {
-            Button(onClick = { onSubmit(text) }) { Text("Save") }
+            Button(onClick = { onSubmit(text) }) { Text(L10n.tr("common.save", lang)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(L10n.tr("common.cancel", lang)) }
         },
     )
 }

@@ -13,6 +13,7 @@ import android.text.InputType
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -25,6 +26,8 @@ import android.widget.OverScroller
 import com.retty.mobile.nativebridge.CellFlags
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.nativebridge.TerminalFrame
+import com.retty.mobile.ui.ActiveShortcutRegistry
+import com.retty.mobile.ui.L10n
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -35,7 +38,8 @@ import kotlin.math.roundToInt
 
 /**
  * Hardware-accelerated native Android View rendering `libghostty-vt` frames from `retty-core`.
- * Supports full CJK IME, hardware keyboard Kitty key encoding, scrollback inertia,
+ * Supports full CJK IME, hardware keyboard Kitty key encoding, smooth sub-pixel scrolling + inertia,
+ * double-tap Tab, hollow unfocused cursor, cursor-pinned vertical origin for split-pane/keyboard resize,
  * long-press selection, pinch-to-zoom font size, Kitty Graphics images, and Fit-Width / Desktop-Width modes.
  */
 class TerminalSurfaceView(context: Context) : View(context) {
@@ -43,6 +47,23 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var sessionId: String = ""
     var blockId: String = ""
     var isActivePane: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var resizeEvenWhenInactive: Boolean = false
+    var smoothScrolling: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                if (!value) {
+                    visualScrollOffsetY = 0f
+                    invalidate()
+                }
+            }
+        }
     var fitWidth: Boolean = true
         set(value) {
             if (field != value) {
@@ -67,6 +88,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private var cellHeight: Float = 40f
     private var baselineOffset: Float = 30f
     private var panX: Float = 0f
+    private var visualScrollOffsetY: Float = 0f
     private var selecting: Boolean = false
     private var lastSentCols = 0
     private var lastSentRows = 0
@@ -83,6 +105,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
     private val bgPaint = Paint()
     private val cursorPaint = Paint()
+    private val cursorOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+    }
     private val selPaint = Paint().apply { color = 0x555B9BF8 }
     private val searchMatchPaint = Paint().apply { color = 0x55E0AF68 }
     private val searchSelectedPaint = Paint().apply { color = 0xAAFE8019.toInt() }
@@ -126,7 +152,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 return true
             }
 
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 onFocusRequested?.invoke()
                 if (selecting) {
                     clearSelection()
@@ -139,6 +165,19 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     return true
                 }
                 requestFocusAndShowIme()
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                onFocusRequested?.invoke()
+                if (selecting) {
+                    clearSelection()
+                    return true
+                }
+                if (hostId.isNotEmpty() && blockId.isNotEmpty()) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    RettyNativeBridge.nativeSendKey(hostId, sessionId, blockId, "tab", 0, "\t")
+                }
                 return true
             }
 
@@ -187,20 +226,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     val (col, row) = pixelToCell(e2.x, e2.y)
                     lastScrollCol = col
                     lastScrollRow = row
-                    scrollAccumPx += distanceY
-                    val lines = (scrollAccumPx / cellHeight).toInt()
-                    if (lines != 0) {
-                        scrollAccumPx -= lines * cellHeight
-                        RettyNativeBridge.nativeScrollTerminal(
-                            hostId,
-                            sessionId,
-                            blockId,
-                            col,
-                            row,
-                            lines,
-                        )
-                        refreshFrame(force = true)
-                    }
+                    applyScrollDeltaPx(distanceY, col, row)
                     return true
                 }
                 return false
@@ -233,6 +259,38 @@ class TerminalSurfaceView(context: Context) : View(context) {
         updateFontMetrics()
     }
 
+    private fun applyScrollDeltaPx(dy: Float, col: Int, row: Int) {
+        scrollAccumPx += dy
+        val lines = (scrollAccumPx / cellHeight).toInt()
+        if (lines != 0) {
+            scrollAccumPx -= lines * cellHeight
+            RettyNativeBridge.nativeScrollTerminal(
+                hostId,
+                sessionId,
+                blockId,
+                col,
+                row,
+                lines,
+            )
+            refreshFrame(force = true)
+        }
+        if (smoothScrolling) {
+            val f = frame
+            val atBottom = f != null && f.viewportActive && scrollAccumPx > 0f
+            val atTop = f != null && f.scrollbackRows > 0 && f.viewportOffset == 0 && scrollAccumPx < 0f
+            if (atBottom || atTop) {
+                scrollAccumPx = 0f
+                visualScrollOffsetY = 0f
+            } else {
+                visualScrollOffsetY = (-scrollAccumPx).coerceIn(-cellHeight * 0.9f, cellHeight * 0.9f)
+            }
+            invalidate()
+        } else if (visualScrollOffsetY != 0f) {
+            visualScrollOffsetY = 0f
+            invalidate()
+        }
+    }
+
     fun bind(hostId: String, sessionId: String, blockId: String, active: Boolean) {
         val changed = this.hostId != hostId || this.blockId != blockId
         this.hostId = hostId
@@ -245,10 +303,12 @@ class TerminalSurfaceView(context: Context) : View(context) {
             lastSentCols = 0
             lastSentRows = 0
             panX = 0f
+            visualScrollOffsetY = 0f
+            scrollAccumPx = 0f
             selecting = false
             RettyNativeBridge.nativeEnsureTerminal(hostId, sessionId, blockId)
             refreshFrame(force = true)
-            if (active) scheduleResize(immediate = false)
+            if (active || resizeEvenWhenInactive) scheduleResize(immediate = false)
         } else if (becameActive) {
             scheduleResize(immediate = false)
             refreshFrame(force = true)
@@ -279,6 +339,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         cellHeight = max(12f, ceil((fm.descent - fm.ascent + fm.leading).coerceAtLeast(px * 1.24f)))
         baselineOffset = -fm.ascent + (cellHeight - (fm.descent - fm.ascent)) * 0.5f
         linePaint.strokeWidth = max(1.5f, px * 0.08f)
+        cursorOutlinePaint.strokeWidth = max(1.8f, px * 0.09f)
     }
 
     fun refreshFrame(force: Boolean = false) {
@@ -310,23 +371,25 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
 
     fun hideIme() {
+        clearFocus()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(windowToken, 0)
     }
 
     private fun scheduleResize(immediate: Boolean) {
         handler.removeCallbacks(resizeRunnable)
-        handler.postDelayed(resizeRunnable, if (immediate) 0L else 180L)
+        handler.postDelayed(resizeRunnable, if (immediate) 0L else 80L)
     }
 
     private fun performResizeIfNeeded() {
-        if (!isActivePane || !fitWidth || width <= 0 || height <= 0) return
+        if ((!isActivePane && !resizeEvenWhenInactive) || !fitWidth || width <= 0 || height <= 0) return
         if (hostId.isEmpty() || sessionId.isEmpty() || blockId.isEmpty()) return
         val usableW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val usableH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
         val cols = floor(usableW / cellWidth).toInt().coerceIn(24, 400)
-        val rows = floor(usableH / cellHeight).toInt().coerceIn(6, 200)
-        if (cols == lastSentCols && rows == lastSentRows) return
+        val rows = floor(usableH / cellHeight).toInt().coerceIn(4, 200)
+        val frameMatches = frame?.let { it.cols == cols && it.rows == rows } ?: false
+        if (cols == lastSentCols && rows == lastSentRows && frameMatches) return
         lastSentCols = cols
         lastSentRows = rows
         RettyNativeBridge.nativeResizeTerminal(
@@ -345,6 +408,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
             scheduleResize(immediate = false)
+            invalidate()
         }
     }
 
@@ -356,23 +420,20 @@ class TerminalSurfaceView(context: Context) : View(context) {
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) {
             val curY = scroller.currY
-            val dy = curY - lastFlingY
+            val dy = (curY - lastFlingY).toFloat()
             lastFlingY = curY
-            scrollAccumPx += dy
-            val lines = (scrollAccumPx / cellHeight).toInt()
-            if (lines != 0) {
-                scrollAccumPx -= lines * cellHeight
-                RettyNativeBridge.nativeScrollTerminal(
-                    hostId,
-                    sessionId,
-                    blockId,
-                    lastScrollCol,
-                    lastScrollRow,
-                    lines,
-                )
-                refreshFrame(force = true)
-            }
+            applyScrollDeltaPx(dy, lastScrollCol, lastScrollRow)
             postInvalidateOnAnimation()
+        } else if (visualScrollOffsetY != 0f) {
+            // Gently settle fractional sub-pixel offset back to 0 when fling ends
+            visualScrollOffsetY *= 0.65f
+            if (abs(visualScrollOffsetY) < 0.5f) {
+                visualScrollOffsetY = 0f
+                scrollAccumPx = 0f
+            } else {
+                postInvalidateOnAnimation()
+            }
+            invalidate()
         }
     }
 
@@ -384,7 +445,13 @@ class TerminalSurfaceView(context: Context) : View(context) {
         }
         val handled = gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            scrollAccumPx = 0f
+            if (scroller.isFinished) {
+                scrollAccumPx = 0f
+                if (visualScrollOffsetY != 0f) {
+                    visualScrollOffsetY = 0f
+                    invalidate()
+                }
+            }
             if (!selecting) {
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
@@ -392,10 +459,25 @@ class TerminalSurfaceView(context: Context) : View(context) {
         return handled || super.onTouchEvent(event)
     }
 
+    private fun effectiveVerticalOriginY(f: TerminalFrame): Float {
+        var oy = paddingTop.toFloat() + if (smoothScrolling) visualScrollOffsetY else 0f
+        // When a remote pane is taller than our visible viewport (e.g., mid split-drag or keyboard popup),
+        // pin the active cursor row inside the visible area so the prompt is never clipped below the bottom.
+        if (f.viewportActive && f.cursorY >= 0 && height > 0) {
+            val usableBottom = (height - paddingBottom).toFloat()
+            val cursorBottom = paddingTop + (f.cursorY + 1) * cellHeight
+            if (cursorBottom > usableBottom) {
+                oy -= (cursorBottom - usableBottom)
+            }
+        }
+        return oy
+    }
+
     private fun pixelToCell(x: Float, y: Float): Pair<Int, Int> {
         val f = frame ?: return 0 to 0
+        val oy = effectiveVerticalOriginY(f)
         val col = floor((x - paddingLeft + panX) / cellWidth).toInt().coerceIn(0, (f.cols - 1).coerceAtLeast(0))
-        val row = floor((y - paddingTop) / cellHeight).toInt().coerceIn(0, (f.rows - 1).coerceAtLeast(0))
+        val row = floor((y - oy) / cellHeight).toInt().coerceIn(0, (f.rows - 1).coerceAtLeast(0))
         return col to row
     }
 
@@ -431,6 +513,9 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (hostId.isEmpty() || blockId.isEmpty()) return super.onKeyDown(keyCode, event)
+        // Let app-level bound shortcuts pass through cleanly
+        if (ActiveShortcutRegistry.isBound(event)) return false
+
         var mods = 0
         if (event.isShiftPressed) mods = mods or 1
         if (event.isCtrlPressed || ctrlArmed) mods = mods or 2
@@ -557,7 +642,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
         val ox = paddingLeft - panX
-        val oy = paddingTop.toFloat()
+        val oy = effectiveVerticalOriginY(f)
 
         // Layer 0: Kitty images below cell backgrounds
         drawKittyLayer(canvas, f, 0, ox, oy)
@@ -566,12 +651,11 @@ class TerminalSurfaceView(context: Context) : View(context) {
         val rows = f.rows
         val totalCells = f.cellOffsets.size
 
-        // Pass 1: Custom cell backgrounds & inverse backgrounds (coalesced by row & pixel-snapped
-        // to eliminate 1px subpixel horizontal/vertical seams on dark TUIs over light themes).
+        // Pass 1: Custom cell backgrounds & inverse backgrounds (coalesced by row & pixel-snapped)
         bgPaint.isAntiAlias = false
         for (r in 0 until rows) {
-            val rowTop = oy + r * cellHeight
-            val rowBottom = oy + (r + 1) * cellHeight
+            val rowTop = floor(oy + r * cellHeight)
+            val rowBottom = ceil(oy + (r + 1) * cellHeight)
             if (rowBottom < 0f || rowTop > height) continue
             val rowStart = r * cols
             var c = 0
@@ -713,7 +797,6 @@ class TerminalSurfaceView(context: Context) : View(context) {
                         if (nTxt.length != 1) break
                         val ch = nTxt[0]
                         if (ch == ' ') {
-                            // Include spaces inside a run only if there's no underline/strikethrough mismatch
                             if ((nFlags and (CellFlags.UNDERLINE or CellFlags.STRIKETHROUGH)) != (flags and (CellFlags.UNDERLINE or CellFlags.STRIKETHROUGH))) break
                             runBuilder.append(' ')
                             nextC++
@@ -762,25 +845,32 @@ class TerminalSurfaceView(context: Context) : View(context) {
         // Layer 2: Kitty images above text
         drawKittyLayer(canvas, f, 2, ox, oy)
 
-        // Pass 5: Cursor
+        // Pass 5: Cursor (hollow/empty block when pane is unfocused, matching macOS & iOS Retty)
         if (f.cursorVisible && f.viewportActive && f.cursorY in 0 until rows && f.cursorX in 0 until cols) {
             val cx = ox + f.cursorX * cellWidth
             val cy = oy + f.cursorY * cellHeight
             val cArgb = 0xFF000000.toInt() or (f.cursorRgb and 0x00FFFFFF)
-            cursorPaint.color = cArgb
-            when (f.cursorStyle) {
-                2 -> { // bar
-                    rectF.set(cx, cy, cx + max(3f, cellWidth * 0.14f), cy + cellHeight)
-                    canvas.drawRect(rectF, cursorPaint)
-                }
-                3 -> { // underline
-                    rectF.set(cx, cy + cellHeight - max(3f, cellHeight * 0.12f), cx + cellWidth, cy + cellHeight)
-                    canvas.drawRect(rectF, cursorPaint)
-                }
-                else -> { // block
-                    cursorPaint.color = (cArgb and 0x00FFFFFF) or 0xAA000000.toInt()
-                    rectF.set(cx, cy, cx + cellWidth, cy + cellHeight)
-                    canvas.drawRect(rectF, cursorPaint)
+            if (!isActivePane) {
+                cursorOutlinePaint.color = (cArgb and 0x00FFFFFF) or 0xCC000000.toInt()
+                val halfStroke = cursorOutlinePaint.strokeWidth * 0.5f
+                rectF.set(cx + halfStroke, cy + halfStroke, cx + cellWidth - halfStroke, cy + cellHeight - halfStroke)
+                canvas.drawRect(rectF, cursorOutlinePaint)
+            } else {
+                cursorPaint.color = cArgb
+                when (f.cursorStyle) {
+                    2 -> { // bar
+                        rectF.set(cx, cy, cx + max(3f, cellWidth * 0.14f), cy + cellHeight)
+                        canvas.drawRect(rectF, cursorPaint)
+                    }
+                    3 -> { // underline
+                        rectF.set(cx, cy + cellHeight - max(3f, cellHeight * 0.12f), cx + cellWidth, cy + cellHeight)
+                        canvas.drawRect(rectF, cursorPaint)
+                    }
+                    else -> { // solid block
+                        cursorPaint.color = (cArgb and 0x00FFFFFF) or 0xAA000000.toInt()
+                        rectF.set(cx, cy, cx + cellWidth, cy + cellHeight)
+                        canvas.drawRect(rectF, cursorPaint)
+                    }
                 }
             }
         }
@@ -788,9 +878,9 @@ class TerminalSurfaceView(context: Context) : View(context) {
         // Subtle status hint when terminal stream is not yet live
         if (f.statusCode != 1 && f.utf8.isEmpty()) {
             val statusMsg = when (f.statusCode) {
-                0 -> "Connecting terminal stream..."
-                2 -> "Reconnecting terminal stream..."
-                else -> "Terminal stream offline"
+                0 -> L10n.tr("stream.connecting")
+                2 -> L10n.tr("stream.reconnecting")
+                else -> L10n.tr("stream.offline")
             }
             textPaint.color = (defaultFgArgb and 0x00FFFFFF) or 0x88000000.toInt()
             textPaint.typeface = typefaceRegular

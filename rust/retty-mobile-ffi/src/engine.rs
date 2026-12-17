@@ -3,7 +3,7 @@
 use crate::frame_pack::{pack_frame, pack_kitty_rgba};
 use crate::snapshot::build_workspace_dto;
 use anyhow::{anyhow, Result};
-use retty_core::config::{AppConfig, HostBackend, HostConfig};
+use retty_core::config::{normalize_jump_hops, AppConfig, HostBackend, HostConfig, JumpHopConfig};
 use retty_core::ssh::HostSshKey;
 use retty_core::state::host::{encode_bracketed_paste, Backend, HostCommand};
 use retty_core::theme::Theme;
@@ -22,6 +22,13 @@ pub struct MobileEngine {
 static ENGINE: OnceLock<Arc<MobileEngine>> = OnceLock::new();
 
 #[derive(Deserialize)]
+pub struct JumpHopInput {
+    pub host: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MobileCommand {
     AddHost {
@@ -29,6 +36,8 @@ pub enum MobileCommand {
         url: String,
         backend: String,
         jump_host: Option<String>,
+        #[serde(default)]
+        jump_hops: Option<Vec<JumpHopInput>>,
         ssh_password: Option<String>,
         ssh_private_key: Option<String>,
         ssh_key_passphrase: Option<String>,
@@ -39,6 +48,8 @@ pub enum MobileCommand {
         url: String,
         backend: String,
         jump_host: Option<String>,
+        #[serde(default)]
+        jump_hops: Option<Vec<JumpHopInput>>,
         ssh_password: Option<String>,
         ssh_private_key: Option<String>,
         ssh_key_passphrase: Option<String>,
@@ -274,11 +285,22 @@ impl MobileEngine {
                 url,
                 backend,
                 jump_host,
+                jump_hops,
                 ssh_password,
                 ssh_private_key,
                 ssh_key_passphrase,
             } => {
                 let mut host = HostConfig::new_full(label, url, parse_backend(&backend), jump_host);
+                if let Some(raw_hops) = jump_hops {
+                    let pairs: Vec<(String, String)> = raw_hops
+                        .into_iter()
+                        .map(|h| (h.host, h.password.unwrap_or_default()))
+                        .collect();
+                    let normalized = normalize_jump_hops(&pairs)
+                        .map_err(|e| anyhow!(e))?;
+                    host.jump_hops = normalized;
+                    host.jump_host = host.effective_jump_host_string();
+                }
                 host.ssh_password = ssh_password.filter(|p| !p.is_empty());
                 let host_id = host.id.clone();
                 if let Some(pem) = ssh_private_key.filter(|p| !p.trim().is_empty()) {
@@ -304,19 +326,53 @@ impl MobileEngine {
                 url,
                 backend,
                 jump_host,
+                jump_hops,
                 ssh_password,
                 ssh_private_key,
                 ssh_key_passphrase,
             } => {
+                let (prev_pw, prev_hops): (Option<String>, Vec<JumpHopConfig>) = self
+                    .config
+                    .lock()
+                    .ok()
+                    .and_then(|c| {
+                        c.hosts
+                            .iter()
+                            .find(|h| h.id == host_id)
+                            .map(|h| (h.ssh_password.clone(), h.effective_jump_hops()))
+                    })
+                    .unwrap_or((None, Vec::new()));
+
                 let mut updated =
                     HostConfig::new_full(label, url, parse_backend(&backend), jump_host);
                 updated.id = host_id.clone();
-                let prev_pw = self.config.lock().ok().and_then(|c| {
-                    c.hosts
-                        .iter()
-                        .find(|h| h.id == host_id)
-                        .and_then(|h| h.ssh_password.clone())
-                });
+                if let Some(raw_hops) = jump_hops {
+                    let pairs: Vec<(String, String)> = raw_hops
+                        .into_iter()
+                        .map(|h| (h.host, h.password.unwrap_or_default()))
+                        .collect();
+                    let mut normalized = normalize_jump_hops(&pairs)
+                        .map_err(|e| anyhow!(e))?;
+                    // Preserve saved password for any hop whose password field was left blank
+                    for hop in &mut normalized {
+                        if hop.password.as_deref().is_none_or(|p| p.is_empty()) {
+                            if let Some(prev) = prev_hops.iter().find(|p| p.host == hop.host) {
+                                hop.password = prev.password.clone();
+                            }
+                        }
+                    }
+                    updated.jump_hops = normalized;
+                    updated.jump_host = updated.effective_jump_host_string();
+                } else {
+                    // Legacy caller didn't pass `jump_hops`; preserve saved hop passwords if hosts match
+                    for hop in &mut updated.jump_hops {
+                        if hop.password.as_deref().is_none_or(|p| p.is_empty()) {
+                            if let Some(prev) = prev_hops.iter().find(|p| p.host == hop.host) {
+                                hop.password = prev.password.clone();
+                            }
+                        }
+                    }
+                }
                 updated.ssh_password = ssh_password.filter(|p| !p.is_empty()).or(prev_pw);
                 if let Some(pem) = ssh_private_key {
                     let key = if pem.trim().is_empty() {

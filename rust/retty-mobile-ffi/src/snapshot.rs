@@ -106,12 +106,19 @@ pub struct SessionDto {
 }
 
 #[derive(Serialize)]
+pub struct JumpHopDto {
+    pub host: String,
+    pub has_password: bool,
+}
+
+#[derive(Serialize)]
 pub struct HostDto {
     pub id: String,
     pub label: String,
     pub url: String,
     pub backend: &'static str,
     pub jump_host: Option<String>,
+    pub jump_hops: Vec<JumpHopDto>,
     pub has_password: bool,
     pub has_private_key: bool,
     pub status: &'static str,
@@ -386,12 +393,23 @@ pub fn build_workspace_dto(cfg: &AppConfig, snaps: &[HostSnapshot]) -> MobileWor
         let transport_url = snap.config.transport_url();
         let has_private_key = retty_core::ssh::lookup_host_private_key(&transport_url).is_some();
 
+        let jump_hops: Vec<JumpHopDto> = snap
+            .config
+            .effective_jump_hops()
+            .into_iter()
+            .map(|h| JumpHopDto {
+                host: h.host,
+                has_password: h.password.as_deref().is_some_and(|p| !p.is_empty()),
+            })
+            .collect();
+
         hosts.push(HostDto {
             id: snap.config.id.clone(),
             label: snap.config.label.clone(),
             url: snap.config.url.clone(),
             backend,
-            jump_host: snap.config.jump_host.clone(),
+            jump_host: snap.config.effective_jump_host_string(),
+            jump_hops,
             has_password: snap
                 .config
                 .ssh_password

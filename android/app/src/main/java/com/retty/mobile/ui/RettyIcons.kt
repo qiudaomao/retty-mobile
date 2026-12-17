@@ -428,4 +428,106 @@ object RettyIcons {
             drawPath(p, c, style = stroke)
         }
     }
+
+    @Composable
+    fun ChevronLeft(tint: Color, size: Dp = 15.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.6f, modifier) { s, stroke, c ->
+            val p = Path().apply {
+                moveTo(10.0f * s, 3.8f * s)
+                lineTo(5.8f * s, 8.0f * s)
+                lineTo(10.0f * s, 12.2f * s)
+            }
+            drawPath(p, c, style = stroke)
+        }
+    }
+
+    @Composable
+    fun Command(tint: Color, size: Dp = 15.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.35f, modifier) { s, stroke, c ->
+            // ⌘ looped square
+            drawRoundRect(c, Offset(5.8f * s, 5.8f * s), Size(4.4f * s, 4.4f * s), CornerRadius(0.6f * s, 0.6f * s), style = stroke)
+            drawRoundRect(c, Offset(2.4f * s, 2.4f * s), Size(3.4f * s, 3.4f * s), CornerRadius(1.7f * s, 1.7f * s), style = stroke)
+            drawRoundRect(c, Offset(10.2f * s, 2.4f * s), Size(3.4f * s, 3.4f * s), CornerRadius(1.7f * s, 1.7f * s), style = stroke)
+            drawRoundRect(c, Offset(2.4f * s, 10.2f * s), Size(3.4f * s, 3.4f * s), CornerRadius(1.7f * s, 1.7f * s), style = stroke)
+            drawRoundRect(c, Offset(10.2f * s, 10.2f * s), Size(3.4f * s, 3.4f * s), CornerRadius(1.7f * s, 1.7f * s), style = stroke)
+        }
+    }
+
+    @Composable
+    fun Copy(tint: Color, size: Dp = 14.5.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.35f, modifier) { s, stroke, c ->
+            drawRoundRect(c, Offset(5.5f * s, 5.5f * s), Size(8.0f * s, 8.0f * s), CornerRadius(1.6f * s, 1.6f * s), style = stroke)
+            val back = Path().apply {
+                moveTo(10.5f * s, 5.5f * s)
+                lineTo(10.5f * s, 3.5f * s)
+                arcTo(Rect(8.9f * s, 2.5f * s, 10.5f * s, 4.1f * s), 0f, -90f, false)
+                lineTo(3.5f * s, 2.5f * s)
+                arcTo(Rect(2.5f * s, 2.5f * s, 4.1f * s, 4.1f * s), 270f, -90f, false)
+                lineTo(2.5f * s, 9.5f * s)
+                arcTo(Rect(2.5f * s, 8.9f * s, 4.1f * s, 10.5f * s), 180f, -90f, false)
+                lineTo(5.5f * s, 10.5f * s)
+            }
+            drawPath(back, c, style = stroke)
+        }
+    }
+
+    @Composable
+    fun Eraser(tint: Color, size: Dp = 14.5.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.35f, modifier) { s, stroke, c ->
+            val p = Path().apply {
+                moveTo(2.5f * s, 10.2f * s)
+                lineTo(8.8f * s, 3.8f * s)
+                lineTo(13.2f * s, 8.2f * s)
+                lineTo(8.4f * s, 13.0f * s)
+                lineTo(5.0f * s, 13.0f * s)
+                close()
+            }
+            drawPath(p, c, style = stroke)
+            drawLine(c, Offset(8.4f * s, 13.0f * s), Offset(13.5f * s, 13.0f * s), stroke.width, StrokeCap.Round)
+        }
+    }
+
+    @Composable
+    fun KeyboardHide(tint: Color, size: Dp = 16.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.35f, modifier) { s, stroke, c ->
+            drawRoundRect(
+                color = c,
+                topLeft = Offset(1.8f * s, 2.4f * s),
+                size = Size(12.4f * s, 7.2f * s),
+                cornerRadius = CornerRadius(1.5f * s, 1.5f * s),
+                style = stroke,
+            )
+            // Tiny key dots
+            drawLine(c, Offset(4.2f * s, 4.9f * s), Offset(4.8f * s, 4.9f * s), stroke.width, StrokeCap.Round)
+            drawLine(c, Offset(7.7f * s, 4.9f * s), Offset(8.3f * s, 4.9f * s), stroke.width, StrokeCap.Round)
+            drawLine(c, Offset(11.2f * s, 4.9f * s), Offset(11.8f * s, 4.9f * s), stroke.width, StrokeCap.Round)
+            drawLine(c, Offset(5.2f * s, 7.3f * s), Offset(10.8f * s, 7.3f * s), stroke.width, StrokeCap.Round)
+            // Down chevron
+            val chev = Path().apply {
+                moveTo(5.6f * s, 11.7f * s)
+                lineTo(8.0f * s, 14.0f * s)
+                lineTo(10.4f * s, 11.7f * s)
+            }
+            drawPath(chev, c, style = stroke)
+        }
+    }
+
+    @Composable
+    fun FourWayArrows(tint: Color, size: Dp = 15.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.35f, modifier) { s, stroke, c ->
+            drawLine(c, Offset(8f * s, 2.2f * s), Offset(8f * s, 13.8f * s), stroke.width, StrokeCap.Round)
+            drawLine(c, Offset(2.2f * s, 8f * s), Offset(13.8f * s, 8f * s), stroke.width, StrokeCap.Round)
+            val heads = Path().apply {
+                // Up
+                moveTo(6.1f * s, 4.1f * s); lineTo(8f * s, 2.2f * s); lineTo(9.9f * s, 4.1f * s)
+                // Down
+                moveTo(6.1f * s, 11.9f * s); lineTo(8f * s, 13.8f * s); lineTo(9.9f * s, 11.9f * s)
+                // Left
+                moveTo(4.1f * s, 6.1f * s); lineTo(2.2f * s, 8f * s); lineTo(4.1f * s, 9.9f * s)
+                // Right
+                moveTo(11.9f * s, 6.1f * s); lineTo(13.8f * s, 8f * s); lineTo(11.9f * s, 9.9f * s)
+            }
+            drawPath(heads, c, style = stroke)
+        }
+    }
 }

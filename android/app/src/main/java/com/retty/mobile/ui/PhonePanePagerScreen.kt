@@ -5,26 +5,33 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -35,7 +42,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,26 +54,42 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.retty.mobile.model.HostState
+import com.retty.mobile.model.LayoutNodeState
 import com.retty.mobile.model.OrderedPaneRef
+import com.retty.mobile.model.SessionState
 import com.retty.mobile.model.ThemePalette
+import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.rgbColor
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.terminal.TerminalSurfaceView
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
- * Compact / Phone Level 2 Screen:
- * Full-screen single Pane view backed by `HorizontalPager` over ALL panes of ALL tabs
- * in the active session (`orderedPanes`). Swipe left/right smoothly crosses tab boundaries.
+ * Compact / Phone Level 2 Screen matching iPhone Retty:
+ * - Compact translucent header: [< Back]  [Process Icon + superscript status dot + glow] Title/Subtitle  [Search]
+ *   (No FIT/PAN button, no 1/N text)
+ * - Full-screen swipeable HorizontalPager across ALL panes of ALL tabs (`orderedPanes`)
+ * - Bottom visual `SessionLayoutIndicatorBar` drawing real miniature split-pane wireframes
+ *   with violet tint for running AI agents, top-left agent status dots, and tap-to-jump
+ * - Modernized symbol Keyboard Accessory Bar with merged 4-way drag/hold Arrow Joystick
+ *   and pinned-right Hide Keyboard button.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -72,10 +99,14 @@ fun PhonePanePagerScreen(
     modifier: Modifier = Modifier,
 ) {
     val theme = state.theme
+    val lang = state.appLanguage
     val host = state.activeHost
     val session = state.activeSession
     val panes = state.activeOrderedPanes
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val activeSurfaceRef = remember { arrayOfNulls<TerminalSurfaceView>(1) }
 
     BackHandler {
         if (state.searchOpen) {
@@ -93,7 +124,7 @@ fun PhonePanePagerScreen(
         pageCount = { panes.size.coerceAtLeast(1) },
     )
 
-    // Sync pager when user jumps to a pane from Session Panes Sheet or Waiting Sheet
+    // Sync pager when user jumps via SessionLayoutIndicatorBar, SessionPanesSheet, or WaitingSheet
     LaunchedEffect(state.focusedBlockId, panes) {
         val target = panes.indexOfFirst { it.blockId == state.focusedBlockId }
         if (target >= 0 && target != pagerState.currentPage) {
@@ -110,7 +141,6 @@ fun PhonePanePagerScreen(
                 if (pane.blockId != state.focusedBlockId) {
                     viewModel.focusPane(pane.hostId, pane.sessionId, pane.windowId, pane.blockId)
                 }
-                // Warm adjacent panes for zero-latency swipe
                 for (delta in -1..1) {
                     val adj = panes.getOrNull(page + delta) ?: continue
                     RettyNativeBridge.nativeEnsureTerminal(adj.hostId, adj.sessionId, adj.blockId)
@@ -119,6 +149,10 @@ fun PhonePanePagerScreen(
     }
 
     val currentPane = panes.getOrNull(pagerState.currentPage)
+    val currentMeta = currentPane?.let { host?.blocks?.get(it.blockId) }
+    val currentGlyph = currentMeta?.glyph ?: "terminal"
+    val currentBadge = statusBadgeColor(currentPane?.statusState, currentPane?.unseen == true, theme)
+    val currentWorking = currentPane?.statusState == "working"
 
     Column(
         modifier = modifier
@@ -128,106 +162,95 @@ fun PhonePanePagerScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Compact Top Bar
+        // Compact Phone Top Bar (matching iPhone Retty: Back circle | Icon+Title/Subtitle | Search circle)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(rgbColor(theme.tabbarBg))
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .background(rgbColor(theme.paneBg))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
+            FrostedGlassCircleButton(
+                theme = theme,
+                size = 34.dp,
                 onClick = { viewModel.backToSidebar() },
-                modifier = Modifier.size(34.dp),
             ) {
-                RettyIcons.Sidebar(
-                    tint = rgbColor(theme.text),
-                    size = 16.dp,
-                )
+                RettyIcons.ChevronLeft(tint = rgbColor(theme.text), size = 16.dp)
             }
 
-            // Center tappable Tab · Pane pill (opens grouped Tab/Pane switcher & actions sheet)
+            Spacer(Modifier.width(8.dp))
+
+            // Center tappable pane header: running process icon + superscript status dot + glow on left of title
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(rgbColor(theme.tabActiveBg))
-                    .border(0.5.dp, rgbColor(theme.border), RoundedCornerShape(10.dp))
                     .clickable { viewModel.openSessionPanesSheet(true) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val blockMeta = currentPane?.let { host?.blocks?.get(it.blockId) }
-                val badge = statusBadgeColor(currentPane?.statusState, currentPane?.unseen == true, theme)
-                if (badge != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(badge),
+                Box(
+                    modifier = Modifier.size(26.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (currentWorking && state.workingIconEffect != WorkingIconEffect.OFF) {
+                        val glowRgb = programAccentRgb(currentGlyph, theme.dark, theme.working)
+                        WorkingIconGlow(
+                            effect = state.workingIconEffect,
+                            colorRgb = glowRgb,
+                            isDark = theme.dark,
+                            size = 26.dp,
+                        )
+                    }
+                    ProgramGlyphCard(
+                        glyph = currentGlyph,
+                        theme = theme,
+                        size = 21.dp,
+                        statusColor = currentBadge,
+                        ringColor = rgbColor(theme.paneBg),
                     )
-                    Spacer(Modifier.width(6.dp))
                 }
+
+                Spacer(Modifier.width(8.dp))
+
                 Column(modifier = Modifier.weight(1f)) {
+                    val title = currentPane?.let {
+                        val winPart = it.windowTitle.takeIf { wt -> wt.isNotBlank() && wt != it.paneTitle }
+                        if (winPart != null) "$winPart · ${it.paneTitle}" else it.paneTitle
+                    } ?: (session?.label ?: L10n.tr("common.terminal", lang))
+
                     Text(
-                        text = currentPane?.let { "${it.windowTitle} · ${it.paneTitle}" }
-                            ?: (session?.label ?: "Terminal"),
+                        text = title,
                         color = rgbColor(theme.text),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val sub = blockMeta?.gitBranch?.let { "⎇ $it  ${currentPane.pwd.orEmpty()}" }
+                    val sub = currentMeta?.gitBranch?.let { "⎇ $it  ${currentPane.pwd.orEmpty()}" }
                         ?: currentPane?.pwd
                         ?: (host?.label ?: "")
                     if (sub.isNotBlank()) {
                         Text(
                             text = sub,
                             color = rgbColor(theme.textDim),
-                            fontSize = 10.sp,
+                            fontSize = 10.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                if (panes.isNotEmpty()) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "${pagerState.currentPage + 1}/${panes.size}",
-                        color = rgbColor(theme.accent),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                RettyIcons.ChevronDown(
-                    tint = rgbColor(theme.textFaint),
-                    size = 13.dp,
-                )
             }
 
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(8.dp))
 
-            // Fit Width vs Desktop Width toggle
-            Text(
-                text = if (state.fitWidthOnPhone) "FIT" else "PAN",
-                color = if (state.fitWidthOnPhone) rgbColor(theme.textDim) else rgbColor(theme.accent),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(rgbColor(theme.sidebarHover))
-                    .clickable { viewModel.toggleFitWidth() }
-                    .padding(horizontal = 7.dp, vertical = 6.dp),
-            )
-
-            IconButton(
+            FrostedGlassCircleButton(
+                theme = theme,
+                size = 34.dp,
                 onClick = { viewModel.setSearchOpen(!state.searchOpen) },
-                modifier = Modifier.size(32.dp),
             ) {
                 RettyIcons.Search(
-                    tint = if (state.searchOpen) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                    tint = if (state.searchOpen) rgbColor(theme.accent) else rgbColor(theme.text),
                     size = 15.dp,
                 )
             }
@@ -250,12 +273,16 @@ fun PhonePanePagerScreen(
                     cursorBrush = SolidColor(rgbColor(theme.accent)),
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(rgbColor(theme.paneBg))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
                     decorationBox = { inner ->
                         if (state.searchQuery.isEmpty()) {
-                            Text("Find in terminal scrollback...", color = rgbColor(theme.textFaint), fontSize = 13.sp)
+                            Text(
+                                L10n.tr("pane.find_placeholder", lang),
+                                color = rgbColor(theme.textFaint),
+                                fontSize = 13.sp,
+                            )
                         }
                         inner()
                     },
@@ -281,7 +308,11 @@ fun PhonePanePagerScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = if (host?.status == "online") "No open panes in this session" else "Connecting to ${host?.label ?: "host"}...",
+                            text = if (host?.status == "online") {
+                                L10n.tr("pane.empty_in_session", lang)
+                            } else {
+                                L10n.fmt("pane.connecting_host", lang, host?.label ?: "host")
+                            },
                             color = rgbColor(theme.textDim),
                             fontSize = 14.sp,
                         )
@@ -289,15 +320,20 @@ fun PhonePanePagerScreen(
                             Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(rgbColor(theme.accent))
                                     .clickable { viewModel.newTab(host.id, session.sessionId, null) }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 RettyIcons.Plus(tint = Color.White, size = 14.dp)
-                                Spacer(Modifier.width(4.dp))
-                                Text("New Tab", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    L10n.tr("cmd.new_tab", lang),
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
                             }
                         }
                     }
@@ -310,9 +346,12 @@ fun PhonePanePagerScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
                     val pane = panes[page]
+                    val active = page == pagerState.settledPage
                     LiveTerminalSurface(
                         pane = pane,
-                        isActive = page == pagerState.settledPage,
+                        isActive = active,
+                        resizeEvenWhenInactive = false,
+                        smoothScrolling = state.smoothScrolling,
                         fitWidth = state.fitWidthOnPhone,
                         fontSizeSp = state.workspace.fontSize,
                         ctrlArmed = state.ctrlArmed,
@@ -325,16 +364,33 @@ fun PhonePanePagerScreen(
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }
                         },
+                        onViewReady = { v ->
+                            if (active) activeSurfaceRef[0] = v
+                        },
                     )
                 }
             }
         }
 
-        // Sticky Terminal Accessory Bar above the software keyboard
+        // Bottom Visual Wireframe Session Layout Indicator Bar ([ ] [][] [ ])
+        if (host != null && session != null && panes.isNotEmpty()) {
+            SessionLayoutIndicatorBar(
+                host = host,
+                session = session,
+                focusedBlockId = currentPane?.blockId ?: state.focusedBlockId,
+                theme = theme,
+                onSelectBlock = { windowId, blockId ->
+                    viewModel.focusPane(host.id, session.sessionId, windowId, blockId, enterCompactPane = true)
+                },
+            )
+        }
+
+        // Modernized Symbol Keyboard Accessory Bar with merged 4-way Arrow Joystick & pinned-right Hide Keyboard
         if (currentPane != null) {
             TerminalAccessoryBar(
                 pane = currentPane,
                 theme = theme,
+                lang = lang,
                 ctrlArmed = state.ctrlArmed,
                 altArmed = state.altArmed,
                 selectionActive = state.selectionActive,
@@ -374,6 +430,208 @@ fun PhonePanePagerScreen(
                 onClear = {
                     viewModel.clearPane(currentPane.hostId, currentPane.sessionId, currentPane.blockId)
                 },
+                onHideKeyboard = {
+                    activeSurfaceRef[0]?.hideIme()
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Miniature split-pane wireframe strip directly above the keyboard accessory bar (matching iPhone Retty):
+ * Each tab renders its actual split layout (`[ ] [][] [ ]`), highlighting the focused pane in accent
+ * (or violet when running an AI coding agent) and drawing top-left agent status dots.
+ */
+@Composable
+private fun SessionLayoutIndicatorBar(
+    host: HostState,
+    session: SessionState,
+    focusedBlockId: String?,
+    theme: ThemePalette,
+    onSelectBlock: (windowId: String, blockId: String) -> Unit,
+) {
+    val scroll = rememberScrollState()
+    val windows = session.windows
+    if (windows.isEmpty()) return
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rgbColor(theme.paneBg))
+            .padding(vertical = 6.dp),
+    ) {
+        val containerW = maxWidth
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll),
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(min = containerW)
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                windows.forEach { win ->
+                    TabWireframeThumbnail(
+                        host = host,
+                        window = win,
+                        focusedBlockId = focusedBlockId,
+                        theme = theme,
+                        onSelectBlock = { bid -> onSelectBlock(win.windowId, bid) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabWireframeThumbnail(
+    host: HostState,
+    window: WindowViewState,
+    focusedBlockId: String?,
+    theme: ThemePalette,
+    onSelectBlock: (String) -> Unit,
+) {
+    val tiledLayer = window.layers.firstOrNull { it.kind != "floating" }
+    val floatingLayers = window.layers.filter { it.kind == "floating" }
+    val layout = tiledLayer?.layout
+    val fallbackBlock = tiledLayer?.blocks?.firstOrNull()?.blockId
+        ?: floatingLayers.firstOrNull()?.blocks?.firstOrNull()?.blockId
+
+    Box(
+        modifier = Modifier
+            .size(width = 40.dp, height = 24.dp),
+    ) {
+        if (layout != null) {
+            WireframeNode(
+                node = layout,
+                host = host,
+                focusedBlockId = focusedBlockId,
+                theme = theme,
+                onSelectBlock = onSelectBlock,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (fallbackBlock != null) {
+            WireframePaneCell(
+                blockId = fallbackBlock,
+                host = host,
+                focused = fallbackBlock == focusedBlockId,
+                theme = theme,
+                onClick = { onSelectBlock(fallbackBlock) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Floating pane overlay miniature if present
+        floatingLayers.firstOrNull()?.blocks?.firstOrNull()?.blockId?.let { fBid ->
+            if (layout != null || fallbackBlock != fBid) {
+                WireframePaneCell(
+                    blockId = fBid,
+                    host = host,
+                    focused = fBid == focusedBlockId,
+                    theme = theme,
+                    onClick = { onSelectBlock(fBid) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                        .size(width = 16.dp, height = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WireframeNode(
+    node: LayoutNodeState,
+    host: HostState,
+    focusedBlockId: String?,
+    theme: ThemePalette,
+    onSelectBlock: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val split = node.split
+    if (split == null) {
+        val bid = node.blockId ?: return
+        WireframePaneCell(
+            blockId = bid,
+            host = host,
+            focused = bid == focusedBlockId,
+            theme = theme,
+            onClick = { onSelectBlock(bid) },
+            modifier = modifier,
+        )
+        return
+    }
+    val w1 = split.ratio.toFloat().coerceIn(0.2f, 0.8f)
+    val w2 = (1f - w1).coerceAtLeast(0.2f)
+    if (split.direction == "horizontal") {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            WireframeNode(split.before, host, focusedBlockId, theme, onSelectBlock, Modifier.weight(w1).fillMaxHeight())
+            WireframeNode(split.after, host, focusedBlockId, theme, onSelectBlock, Modifier.weight(w2).fillMaxHeight())
+        }
+    } else {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            WireframeNode(split.before, host, focusedBlockId, theme, onSelectBlock, Modifier.weight(w1).fillMaxWidth())
+            WireframeNode(split.after, host, focusedBlockId, theme, onSelectBlock, Modifier.weight(w2).fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun WireframePaneCell(
+    blockId: String,
+    host: HostState,
+    focused: Boolean,
+    theme: ThemePalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val meta = host.blocks[blockId]
+    val isAgent = isAgentGlyph(meta?.glyph ?: "")
+    val statusDot = statusBadgeColor(meta?.statusState, meta?.unseen == true, theme)
+
+    val agentTint = Color(0xFF9E77ED)
+    val fill = when {
+        focused && isAgent -> agentTint.copy(alpha = 0.88f)
+        focused -> rgbColor(theme.accent).copy(alpha = 0.88f)
+        isAgent -> agentTint.copy(alpha = if (theme.dark) 0.28f else 0.22f)
+        else -> if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
+    }
+    val stroke = when {
+        focused && isAgent -> agentTint
+        focused -> rgbColor(theme.accent)
+        isAgent -> agentTint.copy(alpha = 0.65f)
+        else -> if (theme.dark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.22f)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(fill)
+            .border(if (focused) 1.2.dp else 0.8.dp, stroke, RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick),
+    ) {
+        if (statusDot != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(2.dp)
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(statusDot),
             )
         }
     }
@@ -383,6 +641,8 @@ fun PhonePanePagerScreen(
 fun LiveTerminalSurface(
     pane: OrderedPaneRef,
     isActive: Boolean,
+    resizeEvenWhenInactive: Boolean = false,
+    smoothScrolling: Boolean = true,
     fitWidth: Boolean,
     fontSizeSp: Float,
     ctrlArmed: Boolean,
@@ -392,6 +652,7 @@ fun LiveTerminalSurface(
     onFontSizeChanged: (Float) -> Unit,
     onOpenUrl: (String) -> Unit,
     onFocusRequested: (() -> Unit)? = null,
+    onViewReady: ((TerminalSurfaceView) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val viewHolder = remember { arrayOfNulls<TerminalSurfaceView>(1) }
@@ -404,7 +665,6 @@ fun LiveTerminalSurface(
                 }
             }
         }
-        // Lightweight periodic sync fallback in case an initial dirty signal raced with view creation
         while (true) {
             delay(250)
             viewHolder[0]?.refreshFrame(force = false)
@@ -415,12 +675,16 @@ fun LiveTerminalSurface(
         modifier = modifier.fillMaxSize().clipToBounds(),
         factory = { ctx ->
             TerminalSurfaceView(ctx).also { v ->
-                v.setPadding(12, 8, 12, 8)
+                v.setPadding(12, 6, 12, 6)
                 viewHolder[0] = v
+                onViewReady?.invoke(v)
             }
         },
         update = { v ->
             viewHolder[0] = v
+            onViewReady?.invoke(v)
+            v.resizeEvenWhenInactive = resizeEvenWhenInactive
+            v.smoothScrolling = smoothScrolling
             v.fitWidth = fitWidth
             v.ctrlArmed = ctrlArmed
             v.altArmed = altArmed
@@ -435,10 +699,16 @@ fun LiveTerminalSurface(
     )
 }
 
+/**
+ * Symbol Keyboard Accessory Bar matching iOS Retty:
+ * Left scrollable symbol keys + merged 4-way drag/hold Arrow Joystick,
+ * with Hide Keyboard pinned flush to the right edge.
+ */
 @Composable
 private fun TerminalAccessoryBar(
     pane: OrderedPaneRef,
     theme: ThemePalette,
+    lang: AppLanguage,
     ctrlArmed: Boolean,
     altArmed: Boolean,
     selectionActive: Boolean,
@@ -448,47 +718,175 @@ private fun TerminalAccessoryBar(
     onCopySelection: () -> Unit,
     onPaste: () -> Unit,
     onClear: () -> Unit,
+    onHideKeyboard: () -> Unit,
 ) {
     val scroll = rememberScrollState()
+    val barBg = rgbColor(theme.sidebarBg)
+    val dividerColor = if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(rgbColor(theme.sidebarBg))
-            .border(0.5.dp, rgbColor(theme.border))
-            .horizontalScroll(scroll)
+            .background(barBg)
+            .border(0.5.dp, dividerColor)
             .padding(horizontal = 6.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (selectionActive) {
-            AccessoryKeyChip("Copy", theme, active = true, onClick = onCopySelection)
+        // Scrollable symbol chips
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(scroll),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selectionActive) {
+                AccessoryTextChip(
+                    label = L10n.tr("pane.copy_selection", lang),
+                    theme = theme,
+                    active = true,
+                    onClick = onCopySelection,
+                )
+            }
+            AccessoryTextChip("⎋", theme) { onSendKey("escape", 0) }
+            AccessoryTextChip("⇥", theme) { onSendKey("tab", 0) }
+            AccessoryTextChip("⌃", theme, active = ctrlArmed, onClick = onToggleCtrl)
+            AccessoryTextChip("⌥", theme, active = altArmed, onClick = onToggleAlt)
+
+            // Merged 4-way drag & hold Arrow Joystick
+            ArrowJoystickChip(
+                theme = theme,
+                onArrow = { dir -> onSendKey(dir, 0) },
+            )
+
+            AccessoryIconChip(theme = theme, onClick = onPaste) { tint ->
+                RettyIcons.Copy(tint = tint, size = 15.dp)
+            }
+            AccessoryTextChip("^C", theme) { onSendKey("c", 2) }
+            AccessoryTextChip("^D", theme) { onSendKey("d", 2) }
+            AccessoryIconChip(theme = theme, onClick = onClear) { tint ->
+                RettyIcons.Eraser(tint = tint, size = 15.dp)
+            }
+            AccessoryTextChip("/", theme) {
+                RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "/")
+            }
+            AccessoryTextChip("-", theme) {
+                RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "-")
+            }
+            AccessoryTextChip("|", theme) {
+                RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "|")
+            }
         }
-        AccessoryKeyChip("Esc", theme) { onSendKey("escape", 0) }
-        AccessoryKeyChip("Tab", theme) { onSendKey("tab", 0) }
-        AccessoryKeyChip("Ctrl", theme, active = ctrlArmed, onClick = onToggleCtrl)
-        AccessoryKeyChip("Alt", theme, active = altArmed, onClick = onToggleAlt)
-        AccessoryKeyChip("←", theme) { onSendKey("left", 0) }
-        AccessoryKeyChip("↓", theme) { onSendKey("down", 0) }
-        AccessoryKeyChip("↑", theme) { onSendKey("up", 0) }
-        AccessoryKeyChip("→", theme) { onSendKey("right", 0) }
-        AccessoryKeyChip("^C", theme) { onSendKey("c", 2) }
-        AccessoryKeyChip("^D", theme) { onSendKey("d", 2) }
-        AccessoryKeyChip("^L", theme) { onClear() }
-        AccessoryKeyChip("Paste", theme, onClick = onPaste)
-        AccessoryKeyChip("/", theme) {
-            RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "/")
+
+        Spacer(Modifier.width(6.dp))
+
+        // Subtle separator + Pinned-right Hide Keyboard button
+        Box(
+            modifier = Modifier
+                .width(0.75.dp)
+                .height(22.dp)
+                .background(dividerColor),
+        )
+        Spacer(Modifier.width(6.dp))
+        AccessoryIconChip(theme = theme, onClick = onHideKeyboard) { tint ->
+            RettyIcons.KeyboardHide(tint = tint, size = 16.dp)
         }
-        AccessoryKeyChip("-", theme) {
-            RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "-")
+    }
+}
+
+/**
+ * Merged 4-way Arrow Joystick button: press & drag in any cardinal direction to trigger
+ * Up/Down/Left/Right, and keep holding to repeat continuously at 85ms intervals!
+ */
+@Composable
+private fun ArrowJoystickChip(
+    theme: ThemePalette,
+    onArrow: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    var activeDir by remember { mutableStateOf<String?>(null) }
+
+    val bg = if (activeDir != null) rgbColor(theme.accent) else rgbColor(theme.sidebarHover)
+    val fg = if (activeDir != null) Color.White else rgbColor(theme.text)
+    val rim = if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .width(42.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(0.5.dp, rim, RoundedCornerShape(8.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val start = down.position
+                    var currentDir: String? = null
+                    var repeatJob: Job? = null
+
+                    fun setDir(dir: String?) {
+                        if (dir == currentDir) return
+                        currentDir = dir
+                        activeDir = dir
+                        repeatJob?.cancel()
+                        repeatJob = null
+                        if (dir != null) {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onArrow(dir)
+                            repeatJob = scope.launch {
+                                delay(260L)
+                                while (isActive) {
+                                    onArrow(dir)
+                                    delay(85L)
+                                }
+                            }
+                        }
+                    }
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dx = change.position.x - start.x
+                            val dy = change.position.y - start.y
+                            val threshold = 18f
+                            if (abs(dx) > threshold || abs(dy) > threshold) {
+                                change.consume()
+                                val dir = if (abs(dx) >= abs(dy)) {
+                                    if (dx > 0f) "right" else "left"
+                                } else {
+                                    if (dy > 0f) "down" else "up"
+                                }
+                                setDir(dir)
+                            }
+                        }
+                    } finally {
+                        repeatJob?.cancel()
+                        activeDir = null
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val label = when (activeDir) {
+            "up" -> "↑"
+            "down" -> "↓"
+            "left" -> "←"
+            "right" -> "→"
+            else -> null
         }
-        AccessoryKeyChip("|", theme) {
-            RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "|")
+        if (label != null) {
+            Text(text = label, color = fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        } else {
+            RettyIcons.FourWayArrows(tint = fg, size = 15.5.dp)
         }
     }
 }
 
 @Composable
-private fun AccessoryKeyChip(
+private fun AccessoryTextChip(
     label: String,
     theme: ThemePalette,
     active: Boolean = false,
@@ -496,20 +894,44 @@ private fun AccessoryKeyChip(
 ) {
     val bg = if (active) rgbColor(theme.accent) else rgbColor(theme.sidebarHover)
     val fg = if (active) Color.White else rgbColor(theme.text)
+    val rim = if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .height(34.dp)
+            .widthIn(min = 36.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .border(0.5.dp, rgbColor(theme.border), RoundedCornerShape(6.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .border(0.5.dp, rim, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = fg,
-            fontSize = 12.sp,
+            fontSize = 13.5.sp,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+@Composable
+private fun AccessoryIconChip(
+    theme: ThemePalette,
+    onClick: () -> Unit,
+    icon: @Composable (tint: Color) -> Unit,
+) {
+    val rim = if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .width(38.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(rgbColor(theme.sidebarHover))
+            .border(0.5.dp, rim, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        icon(rgbColor(theme.text))
     }
 }

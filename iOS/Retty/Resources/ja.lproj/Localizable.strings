@@ -42,6 +42,12 @@
 "host_form.url_placeholder" = "ssh://user@host または https://host:7297";
 "host_form.ssh_auth" = "SSH 認証";
 "host_form.proxy_jump" = "ProxyJump（任意、例: user@bastion:22）";
+"host_form.jump_hops" = "SSH ジャンプホスト（マルチホップ）";
+"host_form.add_hop" = "ホップを追加";
+"host_form.jump_hops_empty" = "直接接続 —「ホップを追加」で踏み台サーバーを順に追加できます";
+"host_form.jump_host_placeholder" = "user@bastion[:port]";
+"host_form.jump_password_optional" = "ホップパスワード（任意）";
+"host_form.jump_password_saved" = "ホップパスワード（保存済み・空欄で維持）";
 "host_form.ssh_password_saved" = "SSH パスワード（保存済み・空欄で維持）";
 "host_form.ssh_password_optional" = "SSH パスワード（任意）";
 "host_form.ssh_key_pem" = "SSH 秘密鍵 PEM（キーチェーン暗号化）";

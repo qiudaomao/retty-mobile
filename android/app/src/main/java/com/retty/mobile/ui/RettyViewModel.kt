@@ -1,6 +1,10 @@
 package com.retty.mobile.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,17 +18,29 @@ import com.retty.mobile.model.WorkspaceSnapshot
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.security.SshKeyStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 enum class CompactLevel {
     SIDEBAR,
     PANE_PAGER,
 }
+
+data class SavedSelectionState(
+    val hostId: String?,
+    val hostUrl: String?,
+    val sessionId: String?,
+    val windowId: String?,
+    val blockId: String?,
+    val inCompactPane: Boolean,
+)
 
 data class UiState(
     val workspace: WorkspaceSnapshot = WorkspaceSnapshot(),
@@ -33,20 +49,29 @@ data class UiState(
     val selectedSessionId: String? = null,
     val selectedWindowId: String? = null,
     val focusedBlockId: String? = null,
+    val lastFocusedBlockByWindow: Map<String, String> = emptyMap(),
     val compactLevel: CompactLevel = CompactLevel.SIDEBAR,
     val sidebarVisibleOnTablet: Boolean = true,
     val sidebarFilter: String = "",
     val collapsedHosts: Set<String> = emptySet(),
+    val smoothScrolling: Boolean = true,
     val fitWidthOnPhone: Boolean = true,
+    val paneIconCutout: Boolean = true,
+    val workingIconEffect: WorkingIconEffect = WorkingIconEffect.COMET,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val customShortcuts: Map<RettyAction, List<ShortcutBinding>> = emptyMap(),
+    val hostErrorTimedOut: Set<String> = emptySet(),
     val ctrlArmed: Boolean = false,
     val altArmed: Boolean = false,
     val selectionActive: Boolean = false,
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
+    val actionMenuOpen: Boolean = false,
     val showHostDialog: Boolean = false,
     val editingHost: HostState? = null,
     val showWaitingSheet: Boolean = false,
     val showSettingsSheet: Boolean = false,
+    val showShortcutsSheet: Boolean = false,
     val showSessionPanesSheet: Boolean = false,
     val renameTarget: RenameTarget? = null,
     val toastMessage: String? = null,
@@ -75,7 +100,15 @@ data class UiState(
 
     val activeOrderedPanes: List<OrderedPaneRef>
         get() = activeSession?.orderedPanes.orEmpty()
+
+    fun shortcutsFor(action: RettyAction): List<ShortcutBinding> =
+        customShortcuts[action] ?: action.defaultShortcuts
 }
+
+data class JumpHopDraftInput(
+    val host: String,
+    val password: String = "",
+)
 
 sealed class RenameTarget {
     data class Session(val hostId: String, val sessionId: String, val current: String) : RenameTarget()
@@ -85,14 +118,20 @@ sealed class RenameTarget {
 
 class RettyViewModel(app: Application) : AndroidViewModel(app) {
     private val keyStore = SshKeyStore(app)
-    private val _ui = MutableStateFlow(
-        UiState(systemDark = isSystemDark(app))
-    )
+    private val prefs: SharedPreferences = app.getSharedPreferences("retty_prefs", Context.MODE_PRIVATE)
+    private val hostTimeoutJobs = mutableMapOf<String, Job>()
+    private var pendingRestore: SavedSelectionState? = loadSavedSelection()
+    private var backgroundEnteredAtMs: Long? = null
+
+    private val _ui = MutableStateFlow(loadInitialUiState(app))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     init {
-        val sysDark = isSystemDark(app)
-        RettyNativeBridge.nativeInit(app.filesDir.absolutePath, sysDark)
+        val initial = _ui.value
+        L10n.currentLanguage = initial.appLanguage
+        ActiveShortcutRegistry.update(initial.customShortcuts)
+
+        RettyNativeBridge.nativeInit(app.filesDir.absolutePath, initial.systemDark)
         refreshWorkspace(hydrateKeys = true)
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -100,6 +139,61 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 refreshWorkspace(hydrateKeys = false)
             }
         }
+    }
+
+    private fun loadInitialUiState(app: Application): UiState {
+        val sysDark = isSystemDark(app)
+        val lang = AppLanguage.fromCode(prefs.getString(KEY_LANGUAGE, null))
+        val glow = WorkingIconEffect.fromId(prefs.getString(KEY_WORKING_GLOW, null))
+        val customShortcuts = loadCustomShortcuts()
+        return UiState(
+            systemDark = sysDark,
+            smoothScrolling = prefs.getBoolean(KEY_SMOOTH_SCROLL, true),
+            fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
+            paneIconCutout = prefs.getBoolean(KEY_PANE_CUTOUT, true),
+            workingIconEffect = glow,
+            appLanguage = lang,
+            customShortcuts = customShortcuts,
+        )
+    }
+
+    private fun loadCustomShortcuts(): Map<RettyAction, List<ShortcutBinding>> {
+        val out = mutableMapOf<RettyAction, List<ShortcutBinding>>()
+        for (action in RettyAction.entries) {
+            val raw = prefs.getString("$KEY_SHORTCUT_PREFIX${action.id}", null)
+            if (raw != null) {
+                ShortcutBinding.parseList(raw)?.let { out[action] = it }
+            }
+        }
+        return out
+    }
+
+    private fun loadSavedSelection(): SavedSelectionState? {
+        val hostId = prefs.getString(KEY_LAST_HOST_ID, null)
+        val hostUrl = prefs.getString(KEY_LAST_HOST_URL, null)
+        val sessionId = prefs.getString(KEY_LAST_SESSION_ID, null)
+        if (hostId.isNullOrBlank() && hostUrl.isNullOrBlank() && sessionId.isNullOrBlank()) return null
+        return SavedSelectionState(
+            hostId = hostId,
+            hostUrl = hostUrl,
+            sessionId = sessionId,
+            windowId = prefs.getString(KEY_LAST_WINDOW_ID, null),
+            blockId = prefs.getString(KEY_LAST_BLOCK_ID, null),
+            inCompactPane = prefs.getBoolean(KEY_LAST_IN_PANE, false),
+        )
+    }
+
+    private fun persistSelection(state: UiState) {
+        if (pendingRestore != null) return
+        val host = state.workspace.hosts.firstOrNull { it.id == state.selectedHostId }
+        prefs.edit()
+            .putString(KEY_LAST_HOST_ID, state.selectedHostId)
+            .putString(KEY_LAST_HOST_URL, host?.url)
+            .putString(KEY_LAST_SESSION_ID, state.selectedSessionId)
+            .putString(KEY_LAST_WINDOW_ID, state.selectedWindowId)
+            .putString(KEY_LAST_BLOCK_ID, state.focusedBlockId)
+            .putBoolean(KEY_LAST_IN_PANE, state.compactLevel == CompactLevel.PANE_PAGER)
+            .apply()
     }
 
     private fun isSystemDark(app: Application): Boolean {
@@ -117,7 +211,50 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         if (hydrateKeys) {
             keyStore.hydrateAll(snap.hosts.map { it.id })
         }
+        reconcileHostErrorTimers(snap.hosts)
+
         _ui.update { cur ->
+            val restore = pendingRestore
+            if (restore != null) {
+                val restoredHost = snap.hosts.firstOrNull { it.id == restore.hostId }
+                    ?: restore.hostUrl?.let { u -> snap.hosts.firstOrNull { it.url == u } }
+                if (restoredHost != null && restoredHost.sessions.isNotEmpty()) {
+                    val restoredSession = restoredHost.sessions.firstOrNull { it.sessionId == restore.sessionId }
+                        ?: restoredHost.sessions.firstOrNull()
+                    val restoredWindow = restoredSession?.windows?.firstOrNull { it.windowId == restore.windowId }
+                        ?: restoredSession?.windows?.firstOrNull { it.windowId == restoredSession.activeWindowId }
+                        ?: restoredSession?.windows?.firstOrNull()
+                    val restoredBlock = restoredSession?.orderedPanes?.firstOrNull { it.blockId == restore.blockId }?.blockId
+                        ?: restoredWindow?.focusedBlockId
+                        ?: restoredSession?.orderedPanes?.firstOrNull()?.blockId
+                    pendingRestore = null
+                    val nextFocusMap = cur.lastFocusedBlockByWindow.toMutableMap()
+                    if (restoredWindow != null && restoredBlock != null) {
+                        nextFocusMap[restoredWindow.windowId] = restoredBlock
+                    }
+                    return@update cur.copy(
+                        workspace = snap,
+                        selectedHostId = restoredHost.id,
+                        selectedSessionId = restoredSession?.sessionId,
+                        selectedWindowId = restoredWindow?.windowId,
+                        focusedBlockId = restoredBlock,
+                        lastFocusedBlockByWindow = nextFocusMap,
+                        compactLevel = if (restore.inCompactPane && restoredSession != null) {
+                            CompactLevel.PANE_PAGER
+                        } else {
+                            cur.compactLevel
+                        },
+                    )
+                }
+                // Keep waiting while saved host is still connecting
+                if (restoredHost != null && restoredHost.status != "online") {
+                    return@update cur.copy(
+                        workspace = snap,
+                        selectedHostId = restoredHost.id,
+                    )
+                }
+            }
+
             val host = snap.hosts.firstOrNull { it.id == cur.selectedHostId } ?: snap.hosts.firstOrNull()
             val session = host?.sessions?.firstOrNull { it.sessionId == cur.selectedSessionId }
                 ?: host?.sessions?.firstOrNull()
@@ -125,16 +262,66 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 ?: session?.windows?.firstOrNull { it.windowId == session.activeWindowId }
                 ?: session?.windows?.firstOrNull()
             val blockId = session?.orderedPanes?.firstOrNull { it.blockId == cur.focusedBlockId }?.blockId
+                ?: window?.let { cur.lastFocusedBlockByWindow[it.windowId] }
+                    ?.takeIf { saved -> session?.orderedPanes?.any { it.blockId == saved } == true }
                 ?: window?.focusedBlockId
                 ?: session?.orderedPanes?.firstOrNull()?.blockId
+            val nextFocusMap = cur.lastFocusedBlockByWindow.toMutableMap()
+            if (window != null && blockId != null) {
+                nextFocusMap[window.windowId] = blockId
+            }
             cur.copy(
                 workspace = snap,
                 selectedHostId = host?.id,
                 selectedSessionId = session?.sessionId,
                 selectedWindowId = window?.windowId,
                 focusedBlockId = blockId,
+                lastFocusedBlockByWindow = nextFocusMap,
             )
         }
+    }
+
+    /**
+     * Breathing yellow indicator with an 8-second grace window before surfacing red error state.
+     */
+    private fun reconcileHostErrorTimers(hosts: List<HostState>) {
+        val currentIds = hosts.map { it.id }.toSet()
+        // Cancel timers for removed hosts
+        val removed = hostTimeoutJobs.keys.filter { it !in currentIds }
+        for (id in removed) {
+            hostTimeoutJobs.remove(id)?.cancel()
+        }
+        if (removed.isNotEmpty()) {
+            _ui.update { it.copy(hostErrorTimedOut = it.hostErrorTimedOut - removed.toSet()) }
+        }
+
+        for (host in hosts) {
+            if (host.status == "online") {
+                hostTimeoutJobs.remove(host.id)?.cancel()
+                if (host.id in _ui.value.hostErrorTimedOut) {
+                    _ui.update { it.copy(hostErrorTimedOut = it.hostErrorTimedOut - host.id) }
+                }
+            } else {
+                // Start 8s grace timer if not already running and not yet timed out
+                if (host.id !in _ui.value.hostErrorTimedOut && !hostTimeoutJobs.containsKey(host.id)) {
+                    hostTimeoutJobs[host.id] = viewModelScope.launch {
+                        delay(ERROR_GRACE_MS)
+                        hostTimeoutJobs.remove(host.id)
+                        val latest = _ui.value.workspace.hosts.firstOrNull { it.id == host.id }
+                        if (latest != null && latest.status != "online") {
+                            _ui.update { it.copy(hostErrorTimedOut = it.hostErrorTimedOut + host.id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resetHostErrorGrace(hostIds: Collection<String>) {
+        for (id in hostIds) {
+            hostTimeoutJobs.remove(id)?.cancel()
+        }
+        _ui.update { it.copy(hostErrorTimedOut = it.hostErrorTimedOut - hostIds.toSet()) }
     }
 
     private fun dispatch(payload: JSONObject, onSuccess: ((String) -> Unit)? = null) {
@@ -162,7 +349,106 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleTabletSidebar() = _ui.update { it.copy(sidebarVisibleOnTablet = !it.sidebarVisibleOnTablet) }
 
-    fun toggleFitWidth() = _ui.update { it.copy(fitWidthOnPhone = !it.fitWidthOnPhone) }
+    // Preferences
+    fun setSmoothScrolling(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SMOOTH_SCROLL, enabled).apply()
+        _ui.update { it.copy(smoothScrolling = enabled) }
+    }
+
+    fun setFitWidthOnPhone(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FIT_WIDTH, enabled).apply()
+        _ui.update { it.copy(fitWidthOnPhone = enabled) }
+    }
+
+    fun toggleFitWidth() = setFitWidthOnPhone(!_ui.value.fitWidthOnPhone)
+
+    fun setPaneIconCutout(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PANE_CUTOUT, enabled).apply()
+        _ui.update { it.copy(paneIconCutout = enabled) }
+    }
+
+    fun setWorkingIconEffect(effect: WorkingIconEffect) {
+        prefs.edit().putString(KEY_WORKING_GLOW, effect.id).apply()
+        _ui.update { it.copy(workingIconEffect = effect) }
+    }
+
+    fun setAppLanguage(lang: AppLanguage) {
+        L10n.currentLanguage = lang
+        prefs.edit().putString(KEY_LANGUAGE, lang.code).apply()
+        _ui.update { it.copy(appLanguage = lang) }
+    }
+
+    // Multi-shortcut customization with conflict resolution
+    fun setShortcut(action: RettyAction, binding: ShortcutBinding, replaceIndex: Int?) {
+        _ui.update { cur ->
+            val nextMap = cur.customShortcuts.toMutableMap()
+            // Remove conflicting binding from any other action
+            for (other in RettyAction.entries) {
+                if (other == action) continue
+                val existing = nextMap[other] ?: other.defaultShortcuts
+                if (existing.contains(binding)) {
+                    val cleaned = existing.filter { it != binding }
+                    nextMap[other] = cleaned
+                    prefs.edit().putString("$KEY_SHORTCUT_PREFIX${other.id}", ShortcutBinding.serializeList(cleaned)).apply()
+                }
+            }
+            val currentList = (nextMap[action] ?: action.defaultShortcuts).toMutableList()
+            if (replaceIndex != null && replaceIndex in currentList.indices) {
+                currentList[replaceIndex] = binding
+            } else if (!currentList.contains(binding)) {
+                currentList.add(binding)
+            }
+            val dedup = currentList.distinct()
+            if (dedup == action.defaultShortcuts) {
+                nextMap.remove(action)
+                prefs.edit().remove("$KEY_SHORTCUT_PREFIX${action.id}").apply()
+            } else {
+                nextMap[action] = dedup
+                prefs.edit().putString("$KEY_SHORTCUT_PREFIX${action.id}", ShortcutBinding.serializeList(dedup)).apply()
+            }
+            ActiveShortcutRegistry.update(nextMap)
+            cur.copy(customShortcuts = nextMap)
+        }
+    }
+
+    fun removeShortcut(action: RettyAction, index: Int) {
+        _ui.update { cur ->
+            val nextMap = cur.customShortcuts.toMutableMap()
+            val list = (nextMap[action] ?: action.defaultShortcuts).toMutableList()
+            if (index in list.indices) {
+                list.removeAt(index)
+            }
+            if (list == action.defaultShortcuts) {
+                nextMap.remove(action)
+                prefs.edit().remove("$KEY_SHORTCUT_PREFIX${action.id}").apply()
+            } else {
+                nextMap[action] = list
+                prefs.edit().putString("$KEY_SHORTCUT_PREFIX${action.id}", ShortcutBinding.serializeList(list)).apply()
+            }
+            ActiveShortcutRegistry.update(nextMap)
+            cur.copy(customShortcuts = nextMap)
+        }
+    }
+
+    fun resetShortcuts(action: RettyAction) {
+        _ui.update { cur ->
+            val nextMap = cur.customShortcuts.toMutableMap()
+            nextMap.remove(action)
+            prefs.edit().remove("$KEY_SHORTCUT_PREFIX${action.id}").apply()
+            ActiveShortcutRegistry.update(nextMap)
+            cur.copy(customShortcuts = nextMap)
+        }
+    }
+
+    fun resetAllShortcuts() {
+        val editor = prefs.edit()
+        for (action in RettyAction.entries) {
+            editor.remove("$KEY_SHORTCUT_PREFIX${action.id}")
+        }
+        editor.apply()
+        ActiveShortcutRegistry.update(emptyMap())
+        _ui.update { it.copy(customShortcuts = emptyMap()) }
+    }
 
     fun toggleCtrlArmed() = _ui.update { it.copy(ctrlArmed = !it.ctrlArmed) }
     fun toggleAltArmed() = _ui.update { it.copy(altArmed = !it.altArmed) }
@@ -170,46 +456,68 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun setSelectionActive(active: Boolean) = _ui.update { it.copy(selectionActive = active) }
 
     fun openSession(hostId: String, sessionId: String, enterCompactPane: Boolean) {
+        pendingRestore = null
         _ui.update { cur ->
             val host = cur.workspace.hosts.firstOrNull { it.id == hostId }
             val session = host?.sessions?.firstOrNull { it.sessionId == sessionId }
             val window = session?.windows?.firstOrNull { it.windowId == session.activeWindowId }
                 ?: session?.windows?.firstOrNull()
-            val blockId = window?.focusedBlockId ?: session?.orderedPanes?.firstOrNull()?.blockId
+            val blockId = window?.let { cur.lastFocusedBlockByWindow[it.windowId] }
+                ?.takeIf { saved -> session?.orderedPanes?.any { it.blockId == saved } == true }
+                ?: window?.focusedBlockId
+                ?: session?.orderedPanes?.firstOrNull()?.blockId
+            val nextFocusMap = cur.lastFocusedBlockByWindow.toMutableMap()
+            if (window != null && blockId != null) {
+                nextFocusMap[window.windowId] = blockId
+            }
             cur.copy(
                 selectedHostId = hostId,
                 selectedSessionId = sessionId,
                 selectedWindowId = window?.windowId,
                 focusedBlockId = blockId,
+                lastFocusedBlockByWindow = nextFocusMap,
                 compactLevel = if (enterCompactPane) CompactLevel.PANE_PAGER else cur.compactLevel,
                 searchOpen = false,
                 selectionActive = false,
             )
         }
+        persistSelection(_ui.value)
         val b = _ui.value.focusedBlockId
         if (b != null) {
             markSeen(hostId, b)
         }
     }
 
-    fun backToSidebar() = _ui.update {
-        it.copy(compactLevel = CompactLevel.SIDEBAR, searchOpen = false, selectionActive = false)
+    fun backToSidebar() {
+        pendingRestore = null
+        _ui.update {
+            it.copy(compactLevel = CompactLevel.SIDEBAR, searchOpen = false, selectionActive = false)
+        }
+        persistSelection(_ui.value)
     }
 
     fun selectWindow(hostId: String, sessionId: String, windowId: String) {
+        pendingRestore = null
         _ui.update { cur ->
             val host = cur.workspace.hosts.firstOrNull { it.id == hostId }
             val session = host?.sessions?.firstOrNull { it.sessionId == sessionId }
             val win = session?.windows?.firstOrNull { it.windowId == windowId }
-            val blockId = win?.focusedBlockId
-                ?: session?.orderedPanes?.firstOrNull { it.windowId == windowId }?.blockId
+            val panesInWin = session?.orderedPanes?.filter { it.windowId == windowId }.orEmpty()
+            val blockId = cur.lastFocusedBlockByWindow[windowId]
+                ?.takeIf { saved -> panesInWin.any { it.blockId == saved } }
+                ?: win?.focusedBlockId
+                ?: panesInWin.firstOrNull()?.blockId
+            val nextFocusMap = cur.lastFocusedBlockByWindow.toMutableMap()
+            if (blockId != null) nextFocusMap[windowId] = blockId
             cur.copy(
                 selectedHostId = hostId,
                 selectedSessionId = sessionId,
                 selectedWindowId = windowId,
                 focusedBlockId = blockId,
+                lastFocusedBlockByWindow = nextFocusMap,
             )
         }
+        persistSelection(_ui.value)
         dispatch(
             JSONObject()
                 .put("type", "focus_window")
@@ -220,15 +528,20 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun focusPane(hostId: String, sessionId: String, windowId: String, blockId: String, enterCompactPane: Boolean = false) {
+        pendingRestore = null
         _ui.update { cur ->
+            val nextFocusMap = cur.lastFocusedBlockByWindow.toMutableMap()
+            nextFocusMap[windowId] = blockId
             cur.copy(
                 selectedHostId = hostId,
                 selectedSessionId = sessionId,
                 selectedWindowId = windowId,
                 focusedBlockId = blockId,
+                lastFocusedBlockByWindow = nextFocusMap,
                 compactLevel = if (enterCompactPane) CompactLevel.PANE_PAGER else cur.compactLevel,
             )
         }
+        persistSelection(_ui.value)
         markSeen(hostId, blockId)
         dispatch(
             JSONObject()
@@ -253,6 +566,151 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    // Background / Foreground lifecycle with smart reconnect grace
+    fun onBackground() {
+        backgroundEnteredAtMs = System.currentTimeMillis()
+        persistSelection(_ui.value)
+    }
+
+    fun onForeground() {
+        val leftAt = backgroundEnteredAtMs
+        backgroundEnteredAtMs = null
+        val elapsed = if (leftAt != null) System.currentTimeMillis() - leftAt else Long.MAX_VALUE
+        val hosts = _ui.value.workspace.hosts
+        if (elapsed < QUICK_SWITCH_GRACE_MS) {
+            // Preserve healthy online connections; only reconnect dropped hosts
+            val dropped = hosts.filter { it.status != "online" }
+            if (dropped.isNotEmpty()) {
+                resetHostErrorGrace(dropped.map { it.id })
+                dropped.forEach { reconnectHost(it.id) }
+            }
+        } else {
+            reconnectAllOnForeground()
+        }
+    }
+
+    // Action Menu & keyboard shortcut runner
+    fun setActionMenuOpen(open: Boolean) = _ui.update { it.copy(actionMenuOpen = open) }
+    fun openShortcutsSheet(show: Boolean) = _ui.update { it.copy(showShortcutsSheet = show) }
+
+    fun selectTabNumber(oneBasedIndex: Int) {
+        val cur = _ui.value
+        val host = cur.activeHost ?: return
+        val session = cur.activeSession ?: return
+        val win = session.windows.getOrNull(oneBasedIndex - 1) ?: return
+        selectWindow(host.id, session.sessionId, win.windowId)
+    }
+
+    fun cycleTab(delta: Int) {
+        val cur = _ui.value
+        val host = cur.activeHost ?: return
+        val session = cur.activeSession ?: return
+        if (session.windows.size <= 1) return
+        val idx = session.windows.indexOfFirst { it.windowId == cur.activeWindow?.windowId }.coerceAtLeast(0)
+        val next = (idx + delta + session.windows.size) % session.windows.size
+        selectWindow(host.id, session.sessionId, session.windows[next].windowId)
+    }
+
+    fun cyclePane(delta: Int) {
+        val cur = _ui.value
+        val panes = cur.activeOrderedPanes
+        if (panes.size <= 1) return
+        val idx = panes.indexOfFirst { it.blockId == cur.focusedBlockId }.coerceAtLeast(0)
+        val next = panes[(idx + delta + panes.size) % panes.size]
+        focusPane(next.hostId, next.sessionId, next.windowId, next.blockId)
+    }
+
+    fun toggleFloatFocusedPane() {
+        val cur = _ui.value
+        val host = cur.activeHost ?: return
+        val session = cur.activeSession ?: return
+        val win = cur.activeWindow ?: return
+        val bid = cur.focusedBlockId ?: return
+        val isFloating = win.layers.any { it.kind == "floating" && it.blocks.any { b -> b.blockId == bid } }
+        val anchorTiled = win.layers.firstOrNull { it.kind != "floating" }?.blocks?.firstOrNull()?.blockId
+        if (isFloating) {
+            unfloatPane(host.id, session.sessionId, bid, anchorTiled)
+        } else {
+            floatPane(host.id, session.sessionId, win.windowId, bid)
+        }
+    }
+
+    fun copyCurrentPath() {
+        val cur = _ui.value
+        val host = cur.activeHost ?: return
+        val bid = cur.focusedBlockId ?: return
+        val meta = host.blocks[bid] ?: return
+        val path = meta.rawPwd ?: meta.pwd ?: return
+        val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Path", path))
+        _ui.update { it.copy(toastMessage = path) }
+    }
+
+    fun stepFontSize(delta: Float) {
+        val next = (_ui.value.workspace.fontSize + delta).coerceIn(9f, 26f)
+        setFontSize(next)
+    }
+
+    fun resetFontSize() = setFontSize(13f)
+
+    fun runAction(action: RettyAction) {
+        val cur = _ui.value
+        val host = cur.activeHost
+        val session = cur.activeSession
+        val win = cur.activeWindow
+        val bid = cur.focusedBlockId
+        when (action) {
+            RettyAction.OPEN_ACTION_MENU -> setActionMenuOpen(!cur.actionMenuOpen)
+            RettyAction.SHOW_WAITING -> openWaitingSheet(!cur.showWaitingSheet)
+            RettyAction.TOGGLE_SIDEBAR -> toggleTabletSidebar()
+            RettyAction.NEW_TAB -> if (host != null && session != null) newTab(host.id, session.sessionId, bid)
+            RettyAction.NEW_FLOATING_PANE -> if (host != null && session != null) {
+                newFloatingPane(host.id, session.sessionId, win?.windowId, bid)
+            }
+            RettyAction.TOGGLE_FLOAT_PANE -> toggleFloatFocusedPane()
+            RettyAction.SPLIT_RIGHT -> if (host != null && session != null && bid != null) {
+                splitPane(host.id, session.sessionId, bid, "horizontal")
+            }
+            RettyAction.SPLIT_DOWN -> if (host != null && session != null && bid != null) {
+                splitPane(host.id, session.sessionId, bid, "vertical")
+            }
+            RettyAction.ZOOM_PANE -> if (host != null && session != null && bid != null) {
+                zoomPane(host.id, session.sessionId, bid)
+            }
+            RettyAction.FIND_IN_TERMINAL -> setSearchOpen(!cur.searchOpen)
+            RettyAction.COPY_CURRENT_PATH -> copyCurrentPath()
+            RettyAction.CLEAR_TERMINAL -> if (host != null && session != null && bid != null) {
+                clearPane(host.id, session.sessionId, bid)
+            }
+            RettyAction.CLOSE_PANE -> if (host != null && session != null && bid != null) {
+                closePane(host.id, session.sessionId, bid)
+            }
+            RettyAction.CLOSE_TAB -> if (host != null && session != null && win != null) {
+                closeWindow(host.id, session.sessionId, win.windowId)
+            }
+            RettyAction.NEXT_PANE -> cyclePane(1)
+            RettyAction.PREV_PANE -> cyclePane(-1)
+            RettyAction.NEXT_TAB -> cycleTab(1)
+            RettyAction.PREV_TAB -> cycleTab(-1)
+            RettyAction.NEW_SESSION -> if (host != null) newSession(host.id)
+            RettyAction.RENAME_SESSION -> if (host != null && session != null) {
+                setRenameTarget(RenameTarget.Session(host.id, session.sessionId, session.label))
+            }
+            RettyAction.RENAME_TAB -> if (host != null && session != null && win != null) {
+                setRenameTarget(RenameTarget.Window(host.id, session.sessionId, win.windowId, win.label ?: ""))
+            }
+            RettyAction.RENAME_PANE -> if (host != null && session != null && bid != null) {
+                setRenameTarget(RenameTarget.Block(host.id, session.sessionId, bid, host.blocks[bid]?.title ?: ""))
+            }
+            RettyAction.ADD_HOST -> openAddHostDialog()
+            RettyAction.RECONNECT_ALL -> reconnectAllOnForeground()
+            RettyAction.FONT_INCREASE -> stepFontSize(1f)
+            RettyAction.FONT_DECREASE -> stepFontSize(-1f)
+            RettyAction.FONT_RESET -> resetFontSize()
+            RettyAction.OPEN_SETTINGS -> openSettingsSheet(!cur.showSettingsSheet)
+        }
+    }
+
     // Host CRUD & SSH KeyStore
     fun openAddHostDialog() = _ui.update { it.copy(showHostDialog = true, editingHost = null) }
     fun openEditHostDialog(host: HostState) = _ui.update { it.copy(showHostDialog = true, editingHost = host) }
@@ -266,22 +724,36 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         label: String,
         url: String,
         backend: String,
-        jumpHost: String?,
+        jumpHops: List<JumpHopDraftInput>,
         sshPassword: String?,
         sshPrivateKeyPem: String?,
         sshKeyPassphrase: String?,
     ) {
+        val cleanHops = jumpHops
+            .map { JumpHopDraftInput(it.host.trim(), it.password) }
+            .filter { it.host.isNotEmpty() }
+        val hopsJson = JSONArray().apply {
+            cleanHops.forEach { hop ->
+                val jo = JSONObject().put("host", hop.host)
+                if (hop.password.isNotEmpty()) jo.put("password", hop.password)
+                put(jo)
+            }
+        }
+        val joinedJump = cleanHops.joinToString(",") { it.host }.takeIf { it.isNotEmpty() }
+
         val obj = JSONObject()
             .put("type", if (editingId == null) "add_host" else "update_host")
             .put("label", label.trim())
             .put("url", url.trim())
             .put("backend", backend)
-            .put("jump_host", jumpHost?.trim()?.takeIf { it.isNotEmpty() })
+            .put("jump_host", joinedJump)
+            .put("jump_hops", hopsJson)
             .put("ssh_password", sshPassword?.takeIf { it.isNotEmpty() })
             .put("ssh_private_key", sshPrivateKeyPem?.takeIf { it.isNotBlank() })
             .put("ssh_key_passphrase", sshKeyPassphrase?.takeIf { it.isNotEmpty() })
         if (editingId != null) {
             obj.put("host_id", editingId)
+            resetHostErrorGrace(listOf(editingId))
         }
         closeHostDialog()
         dispatch(obj) { newId ->
@@ -294,14 +766,17 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeHost(hostId: String) {
         keyStore.removeKey(hostId)
+        resetHostErrorGrace(listOf(hostId))
         dispatch(JSONObject().put("type", "remove_host").put("host_id", hostId))
     }
 
     fun reconnectHost(hostId: String) {
+        resetHostErrorGrace(listOf(hostId))
         dispatch(JSONObject().put("type", "reconnect").put("host_id", hostId))
     }
 
     fun reconnectAllOnForeground() {
+        resetHostErrorGrace(_ui.value.workspace.hosts.map { it.id })
         dispatch(JSONObject().put("type", "reconnect_all"))
     }
 
@@ -499,5 +974,24 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         val h = _ui.value.selectedHostId ?: return
         val b = _ui.value.focusedBlockId ?: return
         RettyNativeBridge.nativeSearchStep(h, b, next)
+    }
+
+    companion object {
+        private const val ERROR_GRACE_MS = 8_000L
+        private const val QUICK_SWITCH_GRACE_MS = 25_000L
+
+        private const val KEY_SMOOTH_SCROLL = "smooth_scrolling"
+        private const val KEY_FIT_WIDTH = "fit_width_on_phone"
+        private const val KEY_PANE_CUTOUT = "pane_icon_cutout"
+        private const val KEY_WORKING_GLOW = "working_icon_effect"
+        private const val KEY_LANGUAGE = "app_language"
+        private const val KEY_SHORTCUT_PREFIX = "shortcut_"
+
+        private const val KEY_LAST_HOST_ID = "last_host_id"
+        private const val KEY_LAST_HOST_URL = "last_host_url"
+        private const val KEY_LAST_SESSION_ID = "last_session_id"
+        private const val KEY_LAST_WINDOW_ID = "last_window_id"
+        private const val KEY_LAST_BLOCK_ID = "last_block_id"
+        private const val KEY_LAST_IN_PANE = "last_in_compact_pane"
     }
 }

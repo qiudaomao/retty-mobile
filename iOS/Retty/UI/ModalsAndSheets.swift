@@ -1,5 +1,12 @@
 import SwiftUI
 
+struct JumpHopDraft: Identifiable, Equatable {
+    let id = UUID()
+    var host: String
+    var password: String
+    var hasSavedPassword: Bool = false
+}
+
 struct HostConfigSheet: View {
     let editing: HostState?
     @ObservedObject var vm: RettyViewModel
@@ -8,7 +15,7 @@ struct HostConfigSheet: View {
     @State private var label: String = ""
     @State private var url: String = "ssh://"
     @State private var backend: String = "rex"
-    @State private var jumpHost: String = ""
+    @State private var jumpHops: [JumpHopDraft] = []
     @State private var sshPassword: String = ""
     @State private var sshPrivateKey: String = ""
     @State private var sshKeyPassphrase: String = ""
@@ -20,6 +27,7 @@ struct HostConfigSheet: View {
 
     var body: some View {
         let lang = vm.appLanguage
+        let theme = vm.theme
         NavigationStack {
             Form {
                 Section(L10n.tr("host_form.backend", lang: lang)) {
@@ -40,11 +48,60 @@ struct HostConfigSheet: View {
                 }
 
                 if !isHttp {
-                    Section(L10n.tr("host_form.ssh_auth", lang: lang)) {
-                        TextField(L10n.tr("host_form.proxy_jump", lang: lang), text: $jumpHost)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                    // Multi-line SSH Jump Hops section (matching macOS Retty desktop)
+                    Section {
+                        if jumpHops.isEmpty {
+                            Text(L10n.tr("host_form.jump_hops_empty", lang: lang))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(Array(jumpHops.enumerated()), id: \.element.id) { idx, _ in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Text("\(idx + 1)")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(Color(rgb: theme.accent))
+                                            .frame(width: 20, height: 20)
+                                            .background(Circle().fill(Color(rgb: theme.accent).opacity(0.16)))
 
+                                        TextField(
+                                            L10n.tr("host_form.jump_host_placeholder", lang: lang),
+                                            text: $jumpHops[idx].host
+                                        )
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+
+                                        Button {
+                                            jumpHops.remove(at: idx)
+                                        } label: {
+                                            Image(systemName: "minus.circle.fill")
+                                                .foregroundStyle(Color(rgb: theme.error))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+
+                                    SecureField(
+                                        jumpHops[idx].hasSavedPassword
+                                            ? L10n.tr("host_form.jump_password_saved", lang: lang)
+                                            : L10n.tr("host_form.jump_password_optional", lang: lang),
+                                        text: $jumpHops[idx].password
+                                    )
+                                    .padding(.leading, 28)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+
+                        Button {
+                            jumpHops.append(JumpHopDraft(host: "", password: "", hasSavedPassword: false))
+                        } label: {
+                            Label(L10n.tr("host_form.add_hop", lang: lang), systemImage: "plus.circle")
+                        }
+                    } header: {
+                        Text(L10n.tr("host_form.jump_hops", lang: lang))
+                    }
+
+                    Section(L10n.tr("host_form.ssh_auth", lang: lang)) {
                         SecureField(
                             editing?.hasPassword == true
                                 ? L10n.tr("host_form.ssh_password_saved", lang: lang)
@@ -86,12 +143,15 @@ struct HostConfigSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.tr("common.save", lang: lang)) {
+                        let hopInputs = jumpHops
+                            .map { (host: $0.host.trimmingCharacters(in: .whitespacesAndNewlines), password: $0.password) }
+                            .filter { !$0.host.isEmpty }
                         vm.saveHost(
                             editingId: editing?.id,
                             label: label,
                             url: url,
                             backend: backend,
-                            jumpHost: jumpHost,
+                            jumpHops: hopInputs,
                             sshPassword: sshPassword.isEmpty ? nil : sshPassword,
                             sshPrivateKeyPem: sshPrivateKey,
                             sshKeyPassphrase: sshKeyPassphrase
@@ -106,7 +166,19 @@ struct HostConfigSheet: View {
                     label = editing.label
                     url = editing.url
                     backend = editing.backend
-                    jumpHost = editing.jumpHost ?? ""
+                    if !editing.jumpHops.isEmpty {
+                        jumpHops = editing.jumpHops.map {
+                            JumpHopDraft(host: $0.host, password: "", hasSavedPassword: $0.hasPassword)
+                        }
+                    } else if let jh = editing.jumpHost, !jh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        jumpHops = jh
+                            .split(separator: ",")
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                            .map { JumpHopDraft(host: $0, password: "", hasSavedPassword: false) }
+                    } else {
+                        jumpHops = []
+                    }
                     sshPrivateKey = KeychainStore.shared.getKeyPem(hostId: editing.id, url: editing.url) ?? ""
                     sshKeyPassphrase = KeychainStore.shared.getPassphrase(hostId: editing.id, url: editing.url) ?? ""
                 }

@@ -42,6 +42,12 @@
 "host_form.url_placeholder" = "ssh://user@host 또는 https://host:7297";
 "host_form.ssh_auth" = "SSH 인증";
 "host_form.proxy_jump" = "ProxyJump (선택 사항, 예: user@bastion:22)";
+"host_form.jump_hops" = "SSH 점프 호스트 (멀티 홉)";
+"host_form.add_hop" = "홉 추가";
+"host_form.jump_hops_empty" = "직접 연결 — '홉 추가'를 눌러 배스천 호스트를 순서대로 연결하세요";
+"host_form.jump_host_placeholder" = "user@bastion[:port]";
+"host_form.jump_password_optional" = "홉 비밀번호 (선택 사항)";
+"host_form.jump_password_saved" = "홉 비밀번호 (저장됨 — 유지하려면 비워 두세요)";
 "host_form.ssh_password_saved" = "SSH 비밀번호 (저장됨 — 유지하려면 비워 두세요)";
 "host_form.ssh_password_optional" = "SSH 비밀번호 (선택 사항)";
 "host_form.ssh_key_pem" = "SSH 개인 키 PEM (키체인 암호화)";

@@ -27,11 +27,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
@@ -39,11 +43,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -58,12 +66,13 @@ import com.retty.mobile.model.rgbColor
 import kotlin.math.roundToInt
 
 /**
- * Wide / Tablet / Unfolded Foldable Screen (>= 700dp):
- * Exact 3-level layout matching macOS Retty:
- *   Level 1: Collapsible Left Sidebar (Hosts -> Sessions, Eye & Settings in sidebar only)
- *   Level 2: Top Horizontal Capsule Tab Bar + right-side [Add Tab] & [Add Floating Pane] buttons
- *   Level 3: Tiled Recursive Split Panes (with draggable dividers) + Floating Panes
- *            Pane header: left (Glyph + Title + CWD), right-aligned (Branch + Split R/D + Float + Zoom + Close)
+ * Wide / Tablet / Unfolded Foldable Screen (>= 700dp) matching macOS & iPadOS Retty:
+ *   - Seamless unified background (NO split lines between sidebar & panel or tab bar & panes)
+ *   - Level 1: Collapsible Left Sidebar with frosted glass header & bottom controls
+ *   - Level 2: Dynamic shrinking Capsule Tab Bar (216dp max -> 108dp min before horizontal scroll,
+ *     preserving rounded capsule ends on both left & right even when overflowing), active-pane tab title
+ *   - Level 3: Recursive Split Panes with macOS Retty top-left Notched Corner Icon Cutout +
+ *     brand-colored WorkingIconGlow (Comet/Breathing) + `resizeEvenWhenInactive = true`
  */
 @Composable
 fun TabletWorkspaceScreen(
@@ -72,6 +81,7 @@ fun TabletWorkspaceScreen(
     modifier: Modifier = Modifier,
 ) {
     val theme = state.theme
+    val lang = state.appLanguage
     val host = state.activeHost
     val session = state.activeSession
     val activeWindow = state.activeWindow
@@ -84,32 +94,26 @@ fun TabletWorkspaceScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Level 1: Collapsible macOS-style Left Sidebar
+        // Level 1: Collapsible macOS-style Left Sidebar (NO split line!)
         if (state.sidebarVisibleOnTablet) {
             SidebarPane(
                 state = state,
                 viewModel = viewModel,
                 isCompact = false,
                 modifier = Modifier
-                    .width(264.dp)
+                    .width(268.dp)
                     .fillMaxHeight(),
-            )
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .fillMaxHeight()
-                    .background(rgbColor(theme.border)),
             )
         }
 
-        // Right Workspace: Level 2 (Tab Bar) + Level 3 (Split Panes)
+        // Right Workspace: Level 2 (Tab Bar) + optional Search Bar + Level 3 (Split Panes)
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
                 .background(rgbColor(theme.workspaceBg)),
         ) {
-            // Level 2: Horizontal Capsule Tab Bar matching macOS Retty
+            // Level 2: Dynamic Shrinking Horizontal Capsule Tab Bar (NO bottom split line!)
             TabletTabBar(
                 state = state,
                 host = host,
@@ -118,27 +122,63 @@ fun TabletWorkspaceScreen(
                 viewModel = viewModel,
             )
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(rgbColor(theme.borderSubtle)),
-            )
+            // Optional inline scrollback search bar on tablet (Ctrl/Cmd+F or Action Menu)
+            if (state.searchOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(rgbColor(theme.sidebarHover))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RettyIcons.Search(tint = rgbColor(theme.textFaint), size = 14.dp)
+                    Spacer(Modifier.width(8.dp))
+                    BasicTextField(
+                        value = state.searchQuery,
+                        onValueChange = { viewModel.updateSearchQuery(it) },
+                        singleLine = true,
+                        textStyle = TextStyle(color = rgbColor(theme.text), fontSize = 13.sp),
+                        cursorBrush = SolidColor(rgbColor(theme.accent)),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (state.searchQuery.isEmpty()) {
+                                Text(
+                                    L10n.tr("pane.find_placeholder", lang),
+                                    color = rgbColor(theme.textFaint),
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                    IconButton(onClick = { viewModel.stepSearch(false) }, modifier = Modifier.size(28.dp)) {
+                        RettyIcons.ArrowUp(tint = rgbColor(theme.text), size = 13.5.dp)
+                    }
+                    IconButton(onClick = { viewModel.stepSearch(true) }, modifier = Modifier.size(28.dp)) {
+                        RettyIcons.ArrowDown(tint = rgbColor(theme.text), size = 13.5.dp)
+                    }
+                    IconButton(onClick = { viewModel.setSearchOpen(false) }, modifier = Modifier.size(28.dp)) {
+                        RettyIcons.Close(tint = rgbColor(theme.textDim), size = 12.5.dp)
+                    }
+                }
+            }
 
             // Level 3: Tiled & Floating Split Panes
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(6.dp),
+                    .padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
             ) {
                 if (host == null || session == null || activeWindow == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = if (state.workspace.hosts.isEmpty()) {
-                                "Add a Rex or herdr-core host from the sidebar"
+                                L10n.tr("tablet.empty_no_hosts", lang)
                             } else {
-                                "Select or create a session"
+                                L10n.tr("tablet.empty_select_session", lang)
                             },
                             color = rgbColor(theme.textDim),
                             fontSize = 14.sp,
@@ -216,7 +256,7 @@ fun TabletWorkspaceScreen(
                                     modifier = Modifier
                                         .offset { IntOffset(x, y) }
                                         .size(w, h)
-                                        .shadow(10.dp, RoundedCornerShape(10.dp)),
+                                        .shadow(12.dp, RoundedCornerShape(12.dp)),
                                 )
                             }
                         }
@@ -236,149 +276,196 @@ private fun TabletTabBar(
     viewModel: RettyViewModel,
 ) {
     val theme = state.theme
+    val lang = state.appLanguage
     val tabScroll = rememberScrollState()
+    val density = LocalDensity.current
 
-    // Exact macOS Retty unified capsule track styling
     val trackBg = if (theme.dark) {
         rgbColor(theme.paneBg).copy(alpha = 0.66f)
     } else {
-        rgbColor(theme.sidebarHover).copy(alpha = 0.7f)
+        rgbColor(theme.sidebarHover).copy(alpha = 0.72f)
     }
     val trackBorder = if (theme.dark) {
-        Color.White.copy(alpha = 0.09f)
+        Color.White.copy(alpha = 0.10f)
     } else {
         rgbColor(theme.border).copy(alpha = 0.45f)
     }
-    val activePillBg = if (theme.dark) rgbColor(theme.sidebarActive) else rgbColor(theme.tabActiveBg)
+    val activePillBg = if (theme.dark) rgbColor(theme.sidebarActive) else Color.White
     val activePillBorder = if (theme.dark) {
-        Color.White.copy(alpha = 0.11f)
+        Color.White.copy(alpha = 0.12f)
     } else {
-        rgbColor(theme.border).copy(alpha = 0.65f)
+        rgbColor(theme.border).copy(alpha = 0.55f)
     }
     val sepColor = if (theme.dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.12f)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .background(rgbColor(theme.tabbarBg))
+            .height(48.dp)
+            .background(rgbColor(theme.workspaceBg))
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Show Sidebar toggle in Tab Bar ONLY when sidebar is hidden (exact macOS Retty behavior)
+        // When sidebar is hidden, show frosted glass (⌘) and (Sidebar) buttons on the left
         if (!state.sidebarVisibleOnTablet) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .clickable { viewModel.toggleTabletSidebar() },
-                contentAlignment = Alignment.Center,
+            FrostedGlassCircleButton(
+                theme = theme,
+                size = 32.dp,
+                onClick = { viewModel.setActionMenuOpen(true) },
             ) {
-                RettyIcons.Sidebar(tint = rgbColor(theme.textDim), size = 15.dp)
+                RettyIcons.Command(tint = rgbColor(theme.textDim), size = 14.dp)
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            FrostedGlassCircleButton(
+                theme = theme,
+                size = 32.dp,
+                onClick = { viewModel.toggleTabletSidebar() },
+            ) {
+                RettyIcons.Sidebar(tint = rgbColor(theme.textDim), size = 14.5.dp)
+            }
+            Spacer(Modifier.width(10.dp))
         }
 
-        // Scrollable unified capsule track containing tabs
-        Box(
+        // Dynamic shrinking Capsule Tab Bar:
+        // Hugs tabs up to 216dp/tab -> shrinks uniformly down to 108dp/tab -> scrolls horizontally
+        // inside a Capsule-clipped container so BOTH left & right pill caps stay intact even when overflowing!
+        BoxWithConstraints(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (host != null && session != null && session.windows.isNotEmpty()) {
-                Row(
+            val availableW = maxWidth
+            val windows = session?.windows.orEmpty()
+            if (host != null && session != null && windows.isNotEmpty()) {
+                val count = windows.size
+                val innerPadding = 6.dp
+                val maxTabW = 216.dp
+                val minTabW = 108.dp
+                val idealW = ((availableW - innerPadding) / count.coerceAtLeast(1))
+                val tabWidth = idealW.coerceIn(minTabW, maxTabW)
+                val capsuleWidth = (tabWidth * count + innerPadding).coerceAtMost(availableW)
+
+                // Auto-scroll active tab into view when switching tabs
+                val activeIdx = windows.indexOfFirst { it.windowId == activeWindow?.windowId }.coerceAtLeast(0)
+                LaunchedEffect(activeIdx, tabWidth) {
+                    val targetPx = with(density) { (tabWidth * activeIdx).toPx() }.roundToInt()
+                    if (tabScroll.maxValue > 0) {
+                        tabScroll.animateScrollTo(targetPx.coerceIn(0, tabScroll.maxValue))
+                    }
+                }
+
+                Box(
                     modifier = Modifier
+                        .width(capsuleWidth)
                         .height(34.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(CircleShape)
                         .background(trackBg)
-                        .border(0.75.dp, trackBorder, RoundedCornerShape(999.dp))
-                        .padding(2.5.dp)
-                        .horizontalScroll(tabScroll),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .border(0.75.dp, trackBorder, CircleShape)
+                        .padding(2.5.dp),
                 ) {
-                    session.windows.forEachIndexed { idx, win ->
-                        val selected = win.windowId == activeWindow?.windowId
-                        val prevSelected = idx > 0 && session.windows[idx - 1].windowId == activeWindow?.windowId
-                        if (idx > 0 && !selected && !prevSelected) {
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(14.dp)
-                                    .background(sepColor),
-                            )
-                        }
-
-                        val panesInWin = session.orderedPanes.filter { it.windowId == win.windowId }
-                        val repPane = panesInWin.firstOrNull { it.blockId == state.focusedBlockId }
-                            ?: panesInWin.firstOrNull()
-                        val tabTitle = win.label?.takeIf { it.isNotBlank() }
-                            ?: repPane?.windowTitle
-                            ?: "Tab ${idx + 1}"
-                        // Horizontal stack of up to 4 pane glyphs (primary/focused pane first)
-                        val tabGlyphs = buildList {
-                            if (repPane != null) {
-                                add(host.blocks[repPane.blockId]?.glyph ?: "terminal")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .horizontalScroll(tabScroll),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        windows.forEachIndexed { idx, win ->
+                            val selected = win.windowId == activeWindow?.windowId
+                            val prevSelected = idx > 0 && windows[idx - 1].windowId == activeWindow?.windowId
+                            if (idx > 0 && !selected && !prevSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(14.dp)
+                                        .background(sepColor),
+                                )
                             }
-                            for (p in panesInWin) {
-                                if (p.blockId != repPane?.blockId) {
-                                    add(host.blocks[p.blockId]?.glyph ?: "terminal")
+
+                            val panesInWin = session.orderedPanes.filter { it.windowId == win.windowId }
+                            val activeBlockIdForWin = state.lastFocusedBlockByWindow[win.windowId]
+                                ?: if (selected) state.focusedBlockId else win.focusedBlockId
+                            val repPane = panesInWin.firstOrNull { it.blockId == activeBlockIdForWin }
+                                ?: panesInWin.firstOrNull { it.blockId == win.focusedBlockId }
+                                ?: panesInWin.firstOrNull()
+
+                            // Tab title follows the active focused pane (ignoring generic "Window N" auto labels)
+                            val customWinLabel = win.label?.trim()
+                                ?.takeIf { it.isNotEmpty() && !it.startsWith("Window ", ignoreCase = true) }
+                            val repMeta = repPane?.let { host.blocks[it.blockId] }
+                            val tabTitle = repMeta?.title?.takeIf { it.isNotBlank() }
+                                ?: repPane?.paneTitle?.takeIf { it.isNotBlank() }
+                                ?: customWinLabel
+                                ?: L10n.fmt("common.tab_index", lang, idx + 1)
+
+                            val tabGlyphs = buildList {
+                                if (repPane != null) {
+                                    add(host.blocks[repPane.blockId]?.glyph ?: "terminal")
                                 }
-                            }
-                        }.ifEmpty { listOf("terminal") }
-                        val tabRingColor = if (selected) activePillBg else rgbColor(if (theme.dark) theme.paneBg else theme.sidebarHover)
-                        val badge = panesInWin
-                            .mapNotNull { statusBadgeColor(it.statusState, it.unseen, theme) }
-                            .firstOrNull()
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(999.dp))
-                                .then(
-                                    if (selected) {
-                                        Modifier
-                                            .background(activePillBg)
-                                            .border(0.75.dp, activePillBorder, RoundedCornerShape(999.dp))
-                                    } else {
-                                        Modifier
+                                for (p in panesInWin) {
+                                    if (p.blockId != repPane?.blockId) {
+                                        add(host.blocks[p.blockId]?.glyph ?: "terminal")
                                     }
-                                )
-                                .clickable { viewModel.selectWindow(host.id, session.sessionId, win.windowId) }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            HorizontalStackedTabGlyphs(
-                                glyphs = tabGlyphs,
-                                theme = theme,
-                                ringColor = tabRingColor,
-                                tileSize = 17.dp,
-                                statusColor = badge,
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = tabTitle,
-                                color = if (selected) rgbColor(theme.text) else rgbColor(theme.textDim),
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (panesInWin.size > 1) {
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "${panesInWin.size}",
-                                    color = rgbColor(theme.textFaint),
-                                    fontSize = 10.sp,
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Box(
+                                }
+                            }.ifEmpty { listOf("terminal") }
+
+                            val tabRingColor = if (selected) activePillBg else rgbColor(if (theme.dark) theme.paneBg else theme.sidebarHover)
+                            val badge = panesInWin
+                                .mapNotNull { statusBadgeColor(it.statusState, it.unseen, theme) }
+                                .firstOrNull()
+
+                            Row(
                                 modifier = Modifier
-                                    .size(18.dp)
+                                    .width(tabWidth)
+                                    .fillMaxHeight()
                                     .clip(CircleShape)
-                                    .clickable { viewModel.closeWindow(host.id, session.sessionId, win.windowId) },
-                                contentAlignment = Alignment.Center,
+                                    .then(
+                                        if (selected) {
+                                            Modifier
+                                                .background(activePillBg)
+                                                .border(0.75.dp, activePillBorder, CircleShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clickable { viewModel.selectWindow(host.id, session.sessionId, win.windowId) }
+                                    .padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                RettyIcons.Close(tint = rgbColor(theme.textFaint), size = 11.dp)
+                                HorizontalStackedTabGlyphs(
+                                    glyphs = tabGlyphs,
+                                    theme = theme,
+                                    ringColor = tabRingColor,
+                                    tileSize = 16.5.dp,
+                                    statusColor = badge,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = tabTitle,
+                                    color = if (selected) rgbColor(theme.text) else rgbColor(theme.textDim),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (panesInWin.size > 1) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "${panesInWin.size}",
+                                        color = rgbColor(theme.textFaint),
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .clickable { viewModel.closeWindow(host.id, session.sessionId, win.windowId) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    RettyIcons.Close(tint = rgbColor(theme.textFaint), size = 10.5.dp)
+                                }
                             }
                         }
                     }
@@ -386,32 +473,28 @@ private fun TabletTabBar(
             }
         }
 
-        // Far-right macOS Retty Tab Bar buttons: [Add Tab (+)] and [Add Floating Pane]
+        // Far-right Frosted Glass Tab Bar Buttons: [Add Tab (+)] and [Add Floating Pane]
         if (host != null && session != null) {
             Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable { viewModel.newTab(host.id, session.sessionId, state.focusedBlockId) },
-                contentAlignment = Alignment.Center,
+            FrostedGlassCircleButton(
+                theme = theme,
+                size = 32.dp,
+                onClick = { viewModel.newTab(host.id, session.sessionId, state.focusedBlockId) },
             ) {
                 RettyIcons.Plus(tint = rgbColor(theme.textDim), size = 14.5.dp)
             }
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        viewModel.newFloatingPane(
-                            host.id,
-                            session.sessionId,
-                            activeWindow?.windowId,
-                            state.focusedBlockId,
-                        )
-                    },
-                contentAlignment = Alignment.Center,
+            Spacer(Modifier.width(6.dp))
+            FrostedGlassCircleButton(
+                theme = theme,
+                size = 32.dp,
+                onClick = {
+                    viewModel.newFloatingPane(
+                        host.id,
+                        session.sessionId,
+                        activeWindow?.windowId,
+                        state.focusedBlockId,
+                    )
+                },
             ) {
                 RettyIcons.NewFloat(tint = rgbColor(theme.textDim), size = 14.5.dp)
             }
@@ -503,9 +586,9 @@ private fun RecursiveSplitTree(
                     Box(
                         modifier = Modifier
                             .width(2.dp)
-                            .height(28.dp)
+                            .height(26.dp)
                             .clip(RoundedCornerShape(1.dp))
-                            .background(rgbColor(theme.border)),
+                            .background(rgbColor(theme.border).copy(alpha = 0.7f)),
                     )
                 }
                 RecursiveSplitTree(
@@ -535,9 +618,9 @@ private fun RecursiveSplitTree(
                     Box(
                         modifier = Modifier
                             .height(2.dp)
-                            .width(28.dp)
+                            .width(26.dp)
                             .clip(RoundedCornerShape(1.dp))
-                            .background(rgbColor(theme.border)),
+                            .background(rgbColor(theme.border).copy(alpha = 0.7f)),
                     )
                 }
                 RecursiveSplitTree(
@@ -570,8 +653,13 @@ private fun TabletPaneCard(
 ) {
     val theme = state.theme
     val context = LocalContext.current
+    val density = LocalDensity.current
     val focused = state.focusedBlockId == blockId
     val meta = host.blocks[blockId]
+    val glyph = meta?.glyph ?: "terminal"
+    val isWorking = meta?.statusState == "working"
+    val cutoutEnabled = state.paneIconCutout
+
     val paneRef = session.orderedPanes.firstOrNull { it.blockId == blockId }
         ?: OrderedPaneRef(
             hostId = host.id,
@@ -593,148 +681,223 @@ private fun TabletPaneCard(
             totalPanes = 1,
         )
 
-    val borderCol = rgbColor(theme.border)
+    val borderCol = if (theme.dark) {
+        Color.White.copy(alpha = 0.09f)
+    } else {
+        rgbColor(theme.border).copy(alpha = 0.65f)
+    }
     val badgeColor = statusBadgeColor(meta?.statusState, meta?.unseen == true, theme)
+    val notchedShape = rememberNotchedPaneShape(PaneCutoutMetrics.cornerRadius)
+    val cardShape = if (cutoutEnabled) notchedShape else RoundedCornerShape(PaneCutoutMetrics.cornerRadius)
 
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(rgbColor(theme.paneBg))
-            .border(0.75.dp, borderCol, RoundedCornerShape(10.dp)),
-    ) {
-        // Exact macOS Retty Pane Header:
-        // Left (weight 1f): [Glyph] [Title] [CWD]
-        // Far-right (flush right): [Git Branch Badge] [Split Right] [Split Down] [Float/Dock] [Zoom] [Close]
-        Row(
+    Box(modifier = modifier) {
+        // Main pane card (either notched around top-left corner icon or regular rounded rect)
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp)
-                .background(rgbColor(theme.paneHeaderBg))
-                .clickable { viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId) }
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Left group fills all remaining width so right-side icons ALWAYS align flush to the right edge!
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ProgramGlyphCard(
-                    glyph = meta?.glyph ?: "terminal",
-                    theme = theme,
-                    size = 18.dp,
-                    statusColor = badgeColor,
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = paneRef.paneTitle,
-                    color = if (focused) rgbColor(theme.text) else rgbColor(theme.textDim),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val pwd = meta?.pwd
-                if (!pwd.isNullOrBlank()) {
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = pwd,
-                        color = rgbColor(theme.textDim).copy(alpha = 0.78f),
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clickable {
-                                val raw = meta.rawPwd ?: pwd
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("Path", raw))
-                            },
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(8.dp))
-
-            // Right-aligned group: Git branch badge + Split Right + Split Down + Float/Dock + Zoom + Close
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val branch = meta?.gitBranch
-                if (!branch.isNullOrBlank()) {
-                    val badgeBg = if (theme.dark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(badgeBg)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RettyIcons.GitBranch(tint = rgbColor(theme.textDim), size = 11.5.dp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (meta.gitWorktreeCount > 1) "$branch (${meta.gitWorktreeCount})" else branch,
-                            color = rgbColor(theme.textDim),
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                .fillMaxSize()
+                .clip(cardShape)
+                .background(rgbColor(theme.paneBg))
+                .drawWithContent {
+                    drawContent()
+                    val strokeW = 0.85.dp.toPx()
+                    if (cutoutEnabled) {
+                        val p = buildNotchedPanePath(size, density, PaneCutoutMetrics.cornerRadius, insetPx = strokeW * 0.5f)
+                        drawPath(p, color = borderCol, style = Stroke(width = strokeW))
+                    } else {
+                        val cr = PaneCutoutMetrics.cornerRadius.toPx()
+                        drawRoundRect(
+                            color = borderCol,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
+                            style = Stroke(width = strokeW),
                         )
                     }
-                    Spacer(Modifier.width(4.dp))
+                },
+        ) {
+            // Exact macOS Retty Pane Header:
+            // When cutoutEnabled: 30dp height indented 41dp on the left to clear the floating 22dp corner icon
+            // When !cutoutEnabled: 32dp height with inline 20dp icon on the left
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (cutoutEnabled) PaneCutoutMetrics.headerHeight else 32.dp)
+                    .background(rgbColor(theme.paneHeaderBg))
+                    .clickable { viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId) }
+                    .padding(
+                        start = if (cutoutEnabled) 41.dp else 8.dp,
+                        end = 8.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!cutoutEnabled) {
+                        Box(
+                            modifier = Modifier.size(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isWorking && state.workingIconEffect != WorkingIconEffect.OFF) {
+                                WorkingIconGlow(
+                                    effect = state.workingIconEffect,
+                                    colorRgb = programAccentRgb(glyph, theme.dark, theme.working),
+                                    isDark = theme.dark,
+                                    size = 24.dp,
+                                )
+                            }
+                            ProgramGlyphCard(
+                                glyph = glyph,
+                                theme = theme,
+                                size = 19.dp,
+                                statusColor = badgeColor,
+                                ringColor = rgbColor(theme.paneHeaderBg),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+
+                    Text(
+                        text = paneRef.paneTitle,
+                        color = if (focused) rgbColor(theme.text) else rgbColor(theme.textDim),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val pwd = meta?.pwd
+                    if (!pwd.isNullOrBlank()) {
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = pwd,
+                            color = rgbColor(theme.textDim).copy(alpha = 0.78f),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable {
+                                    val raw = meta.rawPwd ?: pwd
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Path", raw))
+                                },
+                        )
+                    }
                 }
 
-                PaneHeaderIconBtn(onClick = { viewModel.splitPane(host.id, session.sessionId, blockId, "horizontal") }) {
-                    RettyIcons.SplitRight(tint = rgbColor(theme.textDim), size = 14.dp)
-                }
-                PaneHeaderIconBtn(onClick = { viewModel.splitPane(host.id, session.sessionId, blockId, "vertical") }) {
-                    RettyIcons.SplitDown(tint = rgbColor(theme.textDim), size = 14.dp)
-                }
-                PaneHeaderIconBtn(onClick = {
-                    if (isFloating) {
-                        viewModel.unfloatPane(host.id, session.sessionId, blockId, anchorTiledBlockId)
-                    } else {
-                        viewModel.floatPane(host.id, session.sessionId, window.windowId, blockId)
+                Spacer(Modifier.width(8.dp))
+
+                // Right-aligned group: Git branch badge + Split Right + Split Down + Float/Dock + Zoom + Close
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val branch = meta?.gitBranch
+                    if (!branch.isNullOrBlank()) {
+                        val badgeBg = if (theme.dark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(badgeBg)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RettyIcons.GitBranch(tint = rgbColor(theme.textDim), size = 11.dp)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (meta.gitWorktreeCount > 1) "$branch (${meta.gitWorktreeCount})" else branch,
+                                color = rgbColor(theme.textDim),
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 110.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
                     }
-                }) {
-                    RettyIcons.FloatToggle(isFloating = isFloating, tint = rgbColor(theme.textDim), size = 14.dp)
-                }
-                PaneHeaderIconBtn(onClick = { viewModel.zoomPane(host.id, session.sessionId, blockId) }) {
-                    RettyIcons.Zoom(
-                        zoomed = isZoomed,
-                        tint = if (isZoomed) rgbColor(theme.accent) else rgbColor(theme.textDim),
-                        size = 13.5.dp,
-                    )
-                }
-                PaneHeaderIconBtn(onClick = { viewModel.closePane(host.id, session.sessionId, blockId) }) {
-                    RettyIcons.Close(tint = rgbColor(theme.textDim), size = 12.5.dp)
+
+                    PaneHeaderIconBtn(onClick = { viewModel.splitPane(host.id, session.sessionId, blockId, "horizontal") }) {
+                        RettyIcons.SplitRight(tint = rgbColor(theme.textDim), size = 14.dp)
+                    }
+                    PaneHeaderIconBtn(onClick = { viewModel.splitPane(host.id, session.sessionId, blockId, "vertical") }) {
+                        RettyIcons.SplitDown(tint = rgbColor(theme.textDim), size = 14.dp)
+                    }
+                    PaneHeaderIconBtn(onClick = {
+                        if (isFloating) {
+                            viewModel.unfloatPane(host.id, session.sessionId, blockId, anchorTiledBlockId)
+                        } else {
+                            viewModel.floatPane(host.id, session.sessionId, window.windowId, blockId)
+                        }
+                    }) {
+                        RettyIcons.FloatToggle(isFloating = isFloating, tint = rgbColor(theme.textDim), size = 14.dp)
+                    }
+                    PaneHeaderIconBtn(onClick = { viewModel.zoomPane(host.id, session.sessionId, blockId) }) {
+                        RettyIcons.Zoom(
+                            zoomed = isZoomed,
+                            tint = if (isZoomed) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                            size = 13.5.dp,
+                        )
+                    }
+                    PaneHeaderIconBtn(onClick = { viewModel.closePane(host.id, session.sessionId, blockId) }) {
+                        RettyIcons.Close(tint = rgbColor(theme.textDim), size = 12.5.dp)
+                    }
                 }
             }
+
+            // Terminal surface with `resizeEvenWhenInactive = true` so split-drag & keyboard popup
+            // immediately resize ALL visible sibling split panes!
+            LiveTerminalSurface(
+                pane = paneRef,
+                isActive = focused,
+                resizeEvenWhenInactive = true,
+                smoothScrolling = state.smoothScrolling,
+                fitWidth = true,
+                fontSizeSp = state.workspace.fontSize,
+                ctrlArmed = state.ctrlArmed,
+                altArmed = state.altArmed,
+                onConsumeStickyMods = { viewModel.clearStickyMods() },
+                onSelectionModeChanged = { viewModel.setSelectionActive(it) },
+                onFontSizeChanged = { viewModel.setFontSize(it) },
+                onOpenUrl = { url ->
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                },
+                onFocusRequested = {
+                    if (!focused) {
+                        viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
+                    }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
         }
 
-        // Terminal surface
-        LiveTerminalSurface(
-            pane = paneRef,
-            isActive = focused,
-            fitWidth = true,
-            fontSizeSp = state.workspace.fontSize,
-            ctrlArmed = state.ctrlArmed,
-            altArmed = state.altArmed,
-            onConsumeStickyMods = { viewModel.clearStickyMods() },
-            onSelectionModeChanged = { viewModel.setSelectionActive(it) },
-            onFontSizeChanged = { viewModel.setFontSize(it) },
-            onOpenUrl = { url ->
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        // Floating top-left 22×22 corner icon nestled in the notched cutout + optional brand-colored WorkingIconGlow
+        if (cutoutEnabled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size(28.dp)
+                    .clickable { viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isWorking && state.workingIconEffect != WorkingIconEffect.OFF) {
+                    WorkingIconGlow(
+                        effect = state.workingIconEffect,
+                        colorRgb = programAccentRgb(glyph, theme.dark, theme.working),
+                        isDark = theme.dark,
+                        size = 28.dp,
+                    )
                 }
-            },
-            onFocusRequested = {
-                if (!focused) {
-                    viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
-                }
-            },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
+                ProgramGlyphCard(
+                    glyph = glyph,
+                    theme = theme,
+                    size = PaneCutoutMetrics.cornerIconSize,
+                    statusColor = badgeColor,
+                    ringColor = rgbColor(theme.workspaceBg),
+                )
+            }
+        }
     }
 }
 

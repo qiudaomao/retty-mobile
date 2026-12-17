@@ -2,15 +2,24 @@ package com.retty.mobile.ui
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -141,6 +151,148 @@ private fun glyphProgramTier(glyph: String): Int = when (glyph.lowercase()) {
     "mistral", "prime-agent" -> 2
     "terminal", "zsh", "bash", "fish", "nushell", "pwsh", "cmd", "rex", "" -> 0
     else -> 1
+}
+
+fun isAgentGlyph(glyph: String): Boolean = glyphProgramTier(glyph) == 2
+
+/**
+ * Luminous brand accent color used for WorkingIconGlow (matches macOS/iOS Retty `programAccentColor`).
+ */
+fun programAccentRgb(glyph: String, dark: Boolean, fallbackRgb: Int): Int {
+    val style = glyphCardStyle(glyph)
+    val bg = style.bg ?: return fallbackRgb
+    // Neutral/black/white glyph cards fall back to the theme's luminous working color
+    val r = (bg shr 16) and 0xFF
+    val g = (bg shr 8) and 0xFF
+    val b = bg and 0xFF
+    val maxC = maxOf(r, g, b)
+    val minC = minOf(r, g, b)
+    val isNeutral = (maxC - minC) < 22 || maxC < 45 || minC > 225
+    return if (isNeutral) fallbackRgb else bg
+}
+
+private object DinoAssetCache {
+    @Volatile
+    private var bmp: ImageBitmap? = null
+    @Volatile
+    private var loaded = false
+
+    fun get(context: Context): ImageBitmap? {
+        if (loaded) return bmp
+        synchronized(this) {
+            if (!loaded) {
+                bmp = runCatching {
+                    context.assets.open("retty_dino.png").use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
+                }.getOrNull()
+                loaded = true
+            }
+        }
+        return bmp
+    }
+}
+
+/**
+ * Official Retty Triceratops head brand mark (`retty_dino.png`).
+ */
+@Composable
+fun RettyDinoIcon(
+    size: Dp = 24.dp,
+    modifier: Modifier = Modifier,
+) {
+    val ctx = LocalContext.current
+    val bmp = remember { DinoAssetCache.get(ctx) }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = "Retty",
+            contentScale = ContentScale.Fit,
+            modifier = modifier.size(size),
+        )
+    }
+}
+
+/**
+ * Frosted glass-like translucent circle button matching iOS Liquid Glass styling on Android.
+ */
+@Composable
+fun FrostedGlassCircleButton(
+    theme: ThemePalette,
+    onClick: () -> Unit,
+    size: Dp = 36.dp,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val fill = if (theme.dark) {
+        rgbColor(theme.sidebarHover).copy(alpha = 0.86f)
+    } else {
+        Color.White.copy(alpha = 0.88f)
+    }
+    val rim = if (theme.dark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = 0.08f)
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(if (theme.dark) 4.dp else 5.dp, CircleShape, clip = false)
+            .clip(CircleShape)
+            .background(fill)
+            .border(0.75.dp, rim, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
+}
+
+/**
+ * Breathing yellow reconnect status dot -> turns red ONLY after 8s timeout (`errorTimedOut`).
+ */
+@Composable
+fun HostStatusDot(
+    status: String,
+    errorTimedOut: Boolean,
+    theme: ThemePalette,
+    size: Dp = 7.dp,
+    modifier: Modifier = Modifier,
+) {
+    when {
+        status == "online" -> {
+            Box(
+                modifier = modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(rgbColor(theme.online)),
+            )
+        }
+        errorTimedOut -> {
+            Box(
+                modifier = modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(rgbColor(theme.error)),
+            )
+        }
+        else -> {
+            val transition = rememberInfiniteTransition(label = "hostBreathe")
+            val pulse by transition.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 950, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "hostBreatheAlpha",
+            )
+            val yellow = Color(0xFFF2C94C)
+            Box(
+                modifier = modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(yellow.copy(alpha = pulse)),
+            )
+        }
+    }
 }
 
 fun statusBadgeColor(state: String?, unseen: Boolean, theme: ThemePalette): Color? = when (state) {

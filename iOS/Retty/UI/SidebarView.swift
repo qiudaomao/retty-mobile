@@ -388,6 +388,10 @@ private struct PhoneSessionRow: View {
 
                 Spacer(minLength: 6)
 
+                if sessionHasWorkingPane(host: host, session: session) {
+                    SessionWorkingDots(color: Color(rgb: theme.working))
+                }
+
                 Text("\(paneCount)")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Color(rgb: theme.textDim))
@@ -410,6 +414,32 @@ private struct PhoneSessionRow: View {
         .contextMenu {
             Button(L10n.tr("session.rename", lang: lang), action: onRename)
             Button(L10n.tr("session.close", lang: lang), role: .destructive, action: onClose)
+        }
+    }
+}
+
+private func sessionHasWorkingPane(host: HostState, session: SessionState) -> Bool {
+    if session.topStatusState == "working" { return true }
+    return session.orderedPanes.contains { p in
+        p.statusState == "working" || host.blocks[p.blockId]?.statusState == "working"
+    }
+}
+
+/// Exact macOS Retty sidebar pulsing `"···"` indicator (`sidebar.rs:31-36 & 526-538`)
+/// shown whenever any pane/tab in the session has an active working agent.
+private struct SessionWorkingDots: View {
+    let color: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let elapsed = timeline.date.timeIntervalSinceReferenceDate
+            let delta = (elapsed.truncatingRemainder(dividingBy: 1.2)) / 1.2
+            let alpha = 0.35 + 0.65 * abs(sin(delta * .pi * 2.0))
+            Text("···")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(color)
+                .opacity(alpha)
+                .frame(minWidth: 18)
         }
     }
 }
@@ -818,6 +848,10 @@ private struct SessionRow: View {
                 }
 
                 Spacer(minLength: 4)
+
+                if sessionHasWorkingPane(host: host, session: session) {
+                    SessionWorkingDots(color: Color(rgb: theme.working))
+                }
 
                 Text("\(paneCount)")
                     .font(.system(size: 11))
