@@ -72,11 +72,14 @@ data class UiState(
     val lastFocusedBlockByWindow: Map<String, String> = emptyMap(),
     val compactLevel: CompactLevel = CompactLevel.SIDEBAR,
     val sidebarVisibleOnTablet: Boolean = true,
+    val sessionSwitcherOpen: Boolean = false,
     val sidebarFilter: String = "",
     val collapsedHosts: Set<String> = emptySet(),
     val smoothScrolling: Boolean = true,
+    val copyOnSelect: Boolean = true,
     val fitWidthOnPhone: Boolean = true,
     val paneIconCutout: Boolean = true,
+    val verticalTabs: Boolean = false,
     val workingIconEffect: WorkingIconEffect = WorkingIconEffect.COMET,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val customShortcuts: Map<RettyAction, List<ShortcutBinding>> = emptyMap(),
@@ -227,8 +230,10 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         return UiState(
             systemDark = sysDark,
             smoothScrolling = prefs.getBoolean(KEY_SMOOTH_SCROLL, true),
+            copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
             fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
             paneIconCutout = prefs.getBoolean(KEY_PANE_CUTOUT, true),
+            verticalTabs = prefs.getBoolean(KEY_VERTICAL_TABS, false),
             workingIconEffect = glow,
             appLanguage = lang,
             customShortcuts = customShortcuts,
@@ -435,6 +440,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearToast() = _ui.update { it.copy(toastMessage = null) }
+    fun showToast(msg: String) = _ui.update { it.copy(toastMessage = msg) }
 
     fun setSidebarFilter(q: String) = _ui.update { it.copy(sidebarFilter = q) }
 
@@ -443,12 +449,25 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         cur.copy(collapsedHosts = next)
     }
 
-    fun toggleTabletSidebar() = _ui.update { it.copy(sidebarVisibleOnTablet = !it.sidebarVisibleOnTablet) }
+    fun toggleTabletSidebar() = _ui.update { cur ->
+        val nextVisible = !cur.sidebarVisibleOnTablet
+        cur.copy(
+            sidebarVisibleOnTablet = nextVisible,
+            sessionSwitcherOpen = if (nextVisible) false else cur.sessionSwitcherOpen,
+        )
+    }
+
+    fun setSessionSwitcherOpen(open: Boolean) = _ui.update { it.copy(sessionSwitcherOpen = open) }
 
     // Preferences
     fun setSmoothScrolling(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SMOOTH_SCROLL, enabled).apply()
         _ui.update { it.copy(smoothScrolling = enabled) }
+    }
+
+    fun setCopyOnSelect(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COPY_ON_SELECT, enabled).apply()
+        _ui.update { it.copy(copyOnSelect = enabled) }
     }
 
     fun setFitWidthOnPhone(enabled: Boolean) {
@@ -461,6 +480,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun setPaneIconCutout(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_PANE_CUTOUT, enabled).apply()
         _ui.update { it.copy(paneIconCutout = enabled) }
+    }
+
+    fun setVerticalTabs(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VERTICAL_TABS, enabled).apply()
+        _ui.update { it.copy(verticalTabs = enabled) }
     }
 
     fun setWorkingIconEffect(effect: WorkingIconEffect) {
@@ -592,7 +616,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         persistSelection(_ui.value)
     }
 
-    fun selectWindow(hostId: String, sessionId: String, windowId: String) {
+    fun selectWindow(hostId: String, sessionId: String, windowId: String, enterCompactPane: Boolean = false) {
         pendingRestore = null
         _ui.update { cur ->
             val host = cur.workspace.hosts.firstOrNull { it.id == hostId }
@@ -611,6 +635,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 selectedWindowId = windowId,
                 focusedBlockId = blockId,
                 lastFocusedBlockByWindow = nextFocusMap,
+                compactLevel = if (enterCompactPane) CompactLevel.PANE_PAGER else cur.compactLevel,
             )
         }
         persistSelection(_ui.value)
@@ -1653,8 +1678,10 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val QUICK_SWITCH_GRACE_MS = 25_000L
 
         private const val KEY_SMOOTH_SCROLL = "smooth_scrolling"
+        private const val KEY_COPY_ON_SELECT = "copy_on_select"
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"
         private const val KEY_PANE_CUTOUT = "pane_icon_cutout"
+        private const val KEY_VERTICAL_TABS = "vertical_tabs"
         private const val KEY_WORKING_GLOW = "working_icon_effect"
         private const val KEY_LANGUAGE = "app_language"
         private const val KEY_SHORTCUT_PREFIX = "shortcut_"

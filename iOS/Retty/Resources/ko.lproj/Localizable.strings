@@ -86,6 +86,10 @@
 "settings.theme" = "테마";
 "settings.language" = "언어";
 "settings.language_system" = "시스템";
+"settings.tab_layout" = "탭 레이아웃";
+"settings.tab_layout_sub" = "사이드바에 세로 탭을 표시하고 상단 가로 탭 바를 숨깁니다";
+"settings.tab_layout_horizontal" = "가로 탭";
+"settings.tab_layout_vertical" = "세로 탭";
 "settings.pane_cutout" = "창 모서리 아이콘 컷아웃";
 "settings.pane_cutout_sub" = "창 테두리가 왼쪽 상단 아이콘을 따라 부드럽게 감쌉니다";
 "settings.working_glow" = "작업 중 아이콘 광채";
@@ -93,9 +97,19 @@
 "settings.glow_comet" = "코멧";
 "settings.glow_breathe" = "브리딩";
 "settings.glow_off" = "끄기";
+"switcher.title" = "세션 전환";
+"switcher.title_with_tabs" = "세션 및 탭";
+"switcher.filter_placeholder" = "호스트, 세션 필터...";
+"switcher.filter_with_tabs" = "호스트, 세션, 탭 필터...";
+"switcher.sidebar" = "사이드바";
+"switcher.no_matches" = "일치하는 세션이 없습니다";
+"tab.close" = "탭 닫기";
 "settings.terminal" = "터미널";
 "settings.smooth_scrolling" = "부드러운 스크롤";
 "settings.smooth_scrolling_sub" = "서브픽셀 스크롤 및 관성";
+"settings.copy_on_select" = "선택 시 자동 복사";
+"settings.copy_on_select_sub" = "터미널 텍스트 선택 완료 시 클립보드에 자동 복사";
+"pane.copied" = "복사됨";
 "settings.fit_width" = "모바일 너비 맞춤";
 "settings.fit_width_sub" = "화면 너비에 맞춰 원격 열 자동 조정";
 "settings.font_size" = "글꼴 크기";
@@ -171,3 +185,4 @@
 "preview.open_browser" = "열기";
 "preview.invalid_url" = "잘못된 링크 주소";
 "preview.open_failed" = "링크를 열 수 없습니다";
+"pane.uploading_image" = "이미지 업로드 중…";

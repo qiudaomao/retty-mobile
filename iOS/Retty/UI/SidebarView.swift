@@ -6,6 +6,15 @@ import SwiftUI
 /// - Apple Mail-style floating Liquid Glass bottom bar (floating Glass Search pill + Glass Settings circle button).
 struct PhoneSessionsView: View {
     @ObservedObject var vm: RettyViewModel
+    @State private var collapsedSessions: Set<String> = []
+
+    private func toggleSessionCollapsed(_ key: String) {
+        if collapsedSessions.contains(key) {
+            collapsedSessions.remove(key)
+        } else {
+            collapsedSessions.insert(key)
+        }
+    }
 
     var body: some View {
         let theme = vm.theme
@@ -63,9 +72,12 @@ struct PhoneSessionsView: View {
                             }
                         }()
 
-                        Section {
-                            if !collapsed {
-                                if host.status != "online",
+                        if vm.verticalTabs {
+                            // Official Rex-style flat vertical tabs:
+                            // Host header -> flat text Session header (+ / v) -> inset-grouped rounded card of flat tabs
+                            Section {
+                                if !collapsed,
+                                   host.status != "online",
                                    vm.hostErrorTimedOut.contains(host.id),
                                    let err = host.error, !err.isEmpty {
                                     Text(err)
@@ -74,58 +86,175 @@ struct PhoneSessionsView: View {
                                         .listRowBackground(Color(rgb: theme.error, alpha: 0.10))
                                         .listRowSeparator(.hidden)
                                 }
+                            } header: {
+                                PhoneHostHeaderRow(
+                                    host: host,
+                                    collapsed: collapsed,
+                                    errorTimedOut: vm.hostErrorTimedOut.contains(host.id),
+                                    theme: theme,
+                                    onToggle: { vm.toggleHostCollapsed(host.id) },
+                                    onNewSession: { vm.newSession(hostId: host.id) },
+                                    onReconnect: { vm.reconnectHost(host.id) },
+                                    onEdit: { vm.openEditHostDialog(host) }
+                                )
+                                .textCase(nil)
+                                .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 2, trailing: 6))
+                            }
 
+                            if !collapsed {
                                 ForEach(filteredSessions) { session in
-                                    let isSelected = vm.selectedHostId == host.id && vm.selectedSessionId == session.sessionId
-                                    PhoneSessionRow(
-                                        host: host,
-                                        session: session,
-                                        focusedBlockId: vm.focusedBlockId,
-                                        selected: isSelected,
-                                        theme: theme,
-                                        lang: lang,
-                                        onTap: {
-                                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: true)
-                                        },
-                                        onRename: {
-                                            vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
-                                        },
-                                        onClose: {
-                                            vm.closeSession(hostId: host.id, sessionId: session.sessionId)
-                                        }
-                                    )
-                                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                                    .listRowBackground(Color(rgb: theme.sidebarBg))
-                                    .listRowSeparatorTint(Color(rgb: theme.borderSubtle))
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        Button(role: .destructive) {
-                                            vm.closeSession(hostId: host.id, sessionId: session.sessionId)
-                                        } label: {
-                                            Label(L10n.tr("common.delete", lang: lang), systemImage: "trash")
-                                        }
+                                    let sessKey = "\(host.id)::\(session.sessionId)"
+                                    let isSessCollapsed = collapsedSessions.contains(sessKey) && query.isEmpty
+                                    Section {
+                                        if !isSessCollapsed {
+                                            if session.windows.isEmpty {
+                                                Button {
+                                                    vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: true)
+                                                } label: {
+                                                    HStack(spacing: 10) {
+                                                        RettyIcons.plus(color: Color(rgb: theme.textDim), size: 15)
+                                                        Text(L10n.tr("cmd.new_tab", lang: lang))
+                                                            .font(.system(size: 15))
+                                                            .foregroundStyle(Color(rgb: theme.textDim))
+                                                        Spacer()
+                                                    }
+                                                    .padding(.horizontal, 14)
+                                                    .padding(.vertical, 11)
+                                                    .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                                .listRowBackground(theme.dark ? Color.white.opacity(0.055) : Color(rgb: theme.sidebarBg))
+                                                .listRowSeparator(.hidden)
+                                            } else {
+                                                ForEach(Array(session.windows.enumerated()), id: \.element.windowId) { wIdx, win in
+                                                    PhoneVerticalTabRow(
+                                                        host: host,
+                                                        session: session,
+                                                        window: win,
+                                                        tabIndex: wIdx,
+                                                        vm: vm
+                                                    )
+                                                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                                    .listRowBackground(theme.dark ? Color.white.opacity(0.055) : Color(rgb: theme.sidebarBg))
+                                                    .listRowSeparatorTint(Color(rgb: theme.borderSubtle))
+                                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                                        Button(role: .destructive) {
+                                                            vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
+                                                        } label: {
+                                                            Label(L10n.tr("tab.close", lang: lang), systemImage: "trash")
+                                                        }
 
-                                        Button {
-                                            vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
-                                        } label: {
-                                            Label(L10n.tr("common.rename", lang: lang), systemImage: "pencil")
+                                                        Button {
+                                                            let raw = win.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                                            let current = raw.hasPrefix("Window ") ? "" : raw
+                                                            vm.renameTarget = .window(
+                                                                hostId: host.id,
+                                                                sessionId: session.sessionId,
+                                                                windowId: win.windowId,
+                                                                current: current
+                                                            )
+                                                        } label: {
+                                                            Label(L10n.tr("common.rename", lang: lang), systemImage: "pencil")
+                                                        }
+                                                        .tint(Color(rgb: theme.accent))
+                                                    }
+                                                }
+                                            }
                                         }
-                                        .tint(Color(rgb: theme.accent))
+                                    } header: {
+                                        FlatSessionSectionHeader(
+                                            host: host,
+                                            session: session,
+                                            collapsed: isSessCollapsed,
+                                            isCompact: true,
+                                            theme: theme,
+                                            lang: lang,
+                                            onToggleCollapse: {
+                                                withAnimation(.easeOut(duration: 0.16)) {
+                                                    toggleSessionCollapsed(sessKey)
+                                                }
+                                            },
+                                            onNewTab: {
+                                                vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: nil)
+                                            },
+                                            onRename: {
+                                                vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
+                                            },
+                                            onClose: {
+                                                vm.closeSession(hostId: host.id, sessionId: session.sessionId)
+                                            }
+                                        )
+                                        .textCase(nil)
+                                        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 4, trailing: 14))
                                     }
                                 }
                             }
-                        } header: {
-                            PhoneHostHeaderRow(
-                                host: host,
-                                collapsed: collapsed,
-                                errorTimedOut: vm.hostErrorTimedOut.contains(host.id),
-                                theme: theme,
-                                onToggle: { vm.toggleHostCollapsed(host.id) },
-                                onNewSession: { vm.newSession(hostId: host.id) },
-                                onReconnect: { vm.reconnectHost(host.id) },
-                                onEdit: { vm.openEditHostDialog(host) }
-                            )
-                            .textCase(nil)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 4, trailing: 4))
+                        } else {
+                            Section {
+                                if !collapsed {
+                                    if host.status != "online",
+                                       vm.hostErrorTimedOut.contains(host.id),
+                                       let err = host.error, !err.isEmpty {
+                                        Text(err)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Color(rgb: theme.error))
+                                            .listRowBackground(Color(rgb: theme.error, alpha: 0.10))
+                                            .listRowSeparator(.hidden)
+                                    }
+
+                                    ForEach(filteredSessions) { session in
+                                        let isSelected = vm.selectedHostId == host.id && vm.selectedSessionId == session.sessionId
+                                        PhoneSessionRow(
+                                            host: host,
+                                            session: session,
+                                            focusedBlockId: vm.focusedBlockId,
+                                            selected: isSelected,
+                                            theme: theme,
+                                            lang: lang,
+                                            onTap: {
+                                                vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: true)
+                                            },
+                                            onRename: {
+                                                vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
+                                            },
+                                            onClose: {
+                                                vm.closeSession(hostId: host.id, sessionId: session.sessionId)
+                                            }
+                                        )
+                                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                        .listRowBackground(theme.dark ? Color.white.opacity(0.055) : Color(rgb: theme.sidebarBg))
+                                        .listRowSeparatorTint(Color(rgb: theme.borderSubtle))
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                            Button(role: .destructive) {
+                                                vm.closeSession(hostId: host.id, sessionId: session.sessionId)
+                                            } label: {
+                                                Label(L10n.tr("common.delete", lang: lang), systemImage: "trash")
+                                            }
+
+                                            Button {
+                                                vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
+                                            } label: {
+                                                Label(L10n.tr("common.rename", lang: lang), systemImage: "pencil")
+                                            }
+                                            .tint(Color(rgb: theme.accent))
+                                        }
+                                    }
+                                }
+                            } header: {
+                                PhoneHostHeaderRow(
+                                    host: host,
+                                    collapsed: collapsed,
+                                    errorTimedOut: vm.hostErrorTimedOut.contains(host.id),
+                                    theme: theme,
+                                    onToggle: { vm.toggleHostCollapsed(host.id) },
+                                    onNewSession: { vm.newSession(hostId: host.id) },
+                                    onReconnect: { vm.reconnectHost(host.id) },
+                                    onEdit: { vm.openEditHostDialog(host) }
+                                )
+                                .textCase(nil)
+                                .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 4, trailing: 6))
+                            }
                         }
                     }
                 }
@@ -229,7 +358,7 @@ struct PhoneSessionsView: View {
 
 /// Host connection indicator dot: solid green when online, smoothly breathing yellow while
 /// connecting/reconnecting during the disconnect grace window, and steady yellow after timeout.
-private struct HostStatusDot: View {
+struct HostStatusDot: View {
     let status: String
     let errorTimedOut: Bool
     let theme: ThemePalette
@@ -275,21 +404,24 @@ private struct PhoneHostHeaderRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button(action: onToggle) {
-                HStack(spacing: 8) {
-                    ZStack(alignment: .bottomTrailing) {
-                        RettyIcons.globe(
-                            color: host.status == "online" ? Color(rgb: theme.textDim) : Color(rgb: theme.textFaint),
-                            size: 17
-                        )
-                        HostStatusDot(
-                            status: host.status,
-                            errorTimedOut: errorTimedOut,
-                            theme: theme,
-                            size: 7
-                        )
-                        .offset(x: 1.5, y: 1.5)
+                HStack(spacing: 12) {
+                    ZStack {
+                        ZStack(alignment: .bottomTrailing) {
+                            RettyIcons.globe(
+                                color: host.status == "online" ? Color(rgb: theme.textDim) : Color(rgb: theme.textFaint),
+                                size: 17
+                            )
+                            HostStatusDot(
+                                status: host.status,
+                                errorTimedOut: errorTimedOut,
+                                theme: theme,
+                                size: 7
+                            )
+                            .offset(x: 1.5, y: 1.5)
+                        }
+                        .frame(width: 22, height: 22)
                     }
-                    .frame(width: 24, height: 24)
+                    .frame(width: 34, height: 24)
 
                     Text(host.label)
                         .font(.system(size: 14.5, weight: .semibold))
@@ -340,7 +472,6 @@ private struct PhoneHostHeaderRow: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 4)
     }
 }
 
@@ -349,9 +480,11 @@ private struct PhoneSessionRow: View {
     let session: SessionState
     let focusedBlockId: String?
     let selected: Bool
+    var showNewTabButton: Bool = false
     let theme: ThemePalette
     let lang: AppLanguage
     let onTap: () -> Void
+    var onNewTab: (() -> Void)? = nil
     let onRename: () -> Void
     let onClose: () -> Void
 
@@ -366,51 +499,65 @@ private struct PhoneSessionRow: View {
             ?? session.orderedPanes.first?.pwd
             ?? L10n.fmt("common.tabs_panes_count", lang: lang, session.windows.count, paneCount)
 
-        Button(action: onTap) {
-            HStack(spacing: 12) {
-                VerticalStackedSessionGlyphs(
-                    entries: stackEntries,
-                    theme: theme,
-                    statusColor: badgeColor,
-                    slotWidth: 34
-                )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(session.label)
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Color(rgb: theme.textDim))
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-
-                if sessionHasWorkingPane(host: host, session: session) {
-                    SessionWorkingDots(color: Color(rgb: theme.working))
-                }
-
-                Text("\(paneCount)")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color(rgb: theme.textDim))
-                    .padding(.horizontal, 7.5)
-                    .padding(.vertical, 2.5)
-                    .background(
-                        Capsule()
-                            .fill(Color(rgb: theme.sidebarHover))
+        HStack(spacing: 10) {
+            Button(action: onTap) {
+                HStack(spacing: 12) {
+                    VerticalStackedSessionGlyphs(
+                        entries: stackEntries,
+                        theme: theme,
+                        statusColor: badgeColor,
+                        slotWidth: 34
                     )
 
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color(rgb: theme.textFaint))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.label)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .lineLimit(1)
+                        Text(subtitle)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if sessionHasWorkingPane(host: host, session: session) {
+                        SessionWorkingDots(color: Color(rgb: theme.working))
+                    }
+
+                    if !showNewTabButton {
+                        Text("\(paneCount)")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule()
+                                    .fill(Color(rgb: theme.sidebarHover))
+                            )
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8.5)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if showNewTabButton, let onNewTab {
+                Button(action: onNewTab) {
+                    RettyIcons.plus(color: Color(rgb: theme.textDim), size: 15)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color(rgb: theme.sidebarHover)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8.5)
         .contextMenu {
             Button(L10n.tr("session.rename", lang: lang), action: onRename)
             Button(L10n.tr("session.close", lang: lang), role: .destructive, action: onClose)
@@ -418,7 +565,206 @@ private struct PhoneSessionRow: View {
     }
 }
 
-private func sessionHasWorkingPane(host: HostState, session: SessionState) -> Bool {
+/// Official Rex-style flat text session section header used when Vertical Tabs is enabled:
+/// `session-name                           (+)  v`
+private struct FlatSessionSectionHeader: View {
+    let host: HostState
+    let session: SessionState
+    let collapsed: Bool
+    let isCompact: Bool
+    let theme: ThemePalette
+    let lang: AppLanguage
+    let onToggleCollapse: () -> Void
+    let onNewTab: () -> Void
+    var onNewFloat: (() -> Void)? = nil
+    let onRename: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onToggleCollapse) {
+                HStack(spacing: 6) {
+                    Text(session.label)
+                        .font(.system(size: isCompact ? 15 : 12.5, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .lineLimit(1)
+
+                    if sessionHasWorkingPane(host: host, session: session) {
+                        SessionWorkingDots(color: Color(rgb: theme.working))
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let onNewFloat, !isCompact {
+                Button(action: onNewFloat) {
+                    RettyIcons.newFloat(color: Color(rgb: theme.textDim), size: 13)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button(action: onNewTab) {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: isCompact ? 17 : 13.5, weight: .regular))
+                    .foregroundStyle(Color(rgb: theme.textDim))
+                    .frame(width: isCompact ? 28 : 24, height: isCompact ? 28 : 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onToggleCollapse) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: isCompact ? 13 : 11, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.textDim))
+                    .frame(width: isCompact ? 24 : 20, height: isCompact ? 28 : 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, isCompact ? 0 : 10)
+        .contextMenu {
+            Button(L10n.tr("cmd.new_tab", lang: lang), action: onNewTab)
+            Button(L10n.tr("session.rename", lang: lang), action: onRename)
+            Button(L10n.tr("session.close", lang: lang), role: .destructive, action: onClose)
+        }
+    }
+}
+
+/// Flat vertical tab row inside an inset-grouped session card on iPhone (matching official Rex).
+private struct PhoneVerticalTabRow: View {
+    let host: HostState
+    let session: SessionState
+    let window: WindowViewState
+    let tabIndex: Int
+    @ObservedObject var vm: RettyViewModel
+
+    var body: some View {
+        let theme = vm.theme
+        let lang = vm.appLanguage
+        let panesInWin = session.orderedPanes.filter { $0.windowId == window.windowId }
+        let repPane: OrderedPaneRef? = {
+            if let remembered = vm.lastFocusedBlockByWindow[window.windowId],
+               let match = panesInWin.first(where: { $0.blockId == remembered }) {
+                return match
+            }
+            return panesInWin.first
+        }()
+        let repMeta = repPane.flatMap { host.blocks[$0.blockId] }
+        let customLabel: String? = {
+            guard let raw = window.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  !raw.hasPrefix("Window ")
+            else { return nil }
+            return raw
+        }()
+        let activePaneTitle: String? = {
+            if let st = repMeta?.statusTitle, !st.isEmpty { return st }
+            if let t = repMeta?.title, !t.isEmpty { return t }
+            if let pt = repPane?.paneTitle, !pt.isEmpty { return pt }
+            return nil
+        }()
+        let tabTitle = customLabel
+            ?? activePaneTitle
+            ?? L10n.fmt("common.tab_index", lang: lang, tabIndex + 1)
+        let tabSubtitle: String? = {
+            // Avoid repeating path if title already contains it
+            if let br = repMeta?.gitBranch, !br.isEmpty {
+                if let pwd = repPane?.pwd, !pwd.isEmpty, !tabTitle.contains(pwd) {
+                    return "\(br) · \(pwd)"
+                }
+                return br
+            }
+            if let pwd = repPane?.pwd, !pwd.isEmpty, !tabTitle.contains(pwd) {
+                return pwd
+            }
+            return nil
+        }()
+        let stackEntries = buildWindowStackEntries(
+            host: host,
+            panes: panesInWin,
+            focusedBlockId: repPane?.blockId ?? vm.focusedBlockId
+        )
+        let badge = panesInWin
+            .compactMap { statusBadgeColor(state: $0.statusState, unseen: $0.unseen, theme: theme) }
+            .first
+        let tabWorking = panesInWin.contains {
+            $0.statusState == "working" || host.blocks[$0.blockId]?.statusState == "working"
+        }
+
+        Button {
+            vm.selectWindow(
+                hostId: host.id,
+                sessionId: session.sessionId,
+                windowId: window.windowId,
+                enterCompactPane: true
+            )
+        } label: {
+            HStack(spacing: 12) {
+                VerticalStackedSessionGlyphs(
+                    entries: stackEntries,
+                    theme: theme,
+                    statusColor: badge,
+                    slotWidth: 34
+                )
+
+                HStack(spacing: 6) {
+                    Text(tabTitle)
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .lineLimit(1)
+                    if let sub = tabSubtitle, !sub.isEmpty {
+                        Text(sub)
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                if tabWorking {
+                    SessionWorkingDots(color: Color(rgb: theme.working))
+                } else if panesInWin.count > 1 {
+                    Text("\(panesInWin.count)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color(rgb: theme.sidebarHover)))
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.textFaint))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10.5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(L10n.tr("rename.tab", lang: lang)) {
+                vm.renameTarget = .window(
+                    hostId: host.id,
+                    sessionId: session.sessionId,
+                    windowId: window.windowId,
+                    current: customLabel ?? ""
+                )
+            }
+            Button(L10n.tr("tab.close", lang: lang), role: .destructive) {
+                vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId)
+            }
+        }
+    }
+}
+
+func sessionHasWorkingPane(host: HostState, session: SessionState) -> Bool {
     if session.topStatusState == "working" { return true }
     return session.orderedPanes.contains { p in
         p.statusState == "working" || host.blocks[p.blockId]?.statusState == "working"
@@ -427,7 +773,7 @@ private func sessionHasWorkingPane(host: HostState, session: SessionState) -> Bo
 
 /// Exact macOS Retty sidebar pulsing `"···"` indicator (`sidebar.rs:31-36 & 526-538`)
 /// shown whenever any pane/tab in the session has an active working agent.
-private struct SessionWorkingDots: View {
+struct SessionWorkingDots: View {
     let color: Color
 
     var body: some View {
@@ -444,7 +790,37 @@ private struct SessionWorkingDots: View {
     }
 }
 
-private func buildSessionStackEntries(
+func buildWindowStackEntries(
+    host: HostState,
+    panes: [OrderedPaneRef],
+    focusedBlockId: String?
+) -> [SessionStackEntry] {
+    guard !panes.isEmpty else {
+        return [SessionStackEntry(glyph: "terminal", statusPriority: 0, isActive: false, lastActivityMs: 0)]
+    }
+    return panes.map { p in
+        let meta = host.blocks[p.blockId]
+        let prio: Int = {
+            switch meta?.statusState {
+            case "blocked": return 5
+            case "error": return 4
+            case "working": return 3
+            default:
+                if meta?.unseen == true { return 2 }
+                if meta?.statusState == "done" { return 1 }
+                return 0
+            }
+        }()
+        return SessionStackEntry(
+            glyph: meta?.glyph ?? "terminal",
+            statusPriority: prio,
+            isActive: p.blockId == focusedBlockId,
+            lastActivityMs: meta?.lastActivityMs ?? 0
+        )
+    }
+}
+
+func buildSessionStackEntries(
     host: HostState,
     session: SessionState,
     focusedBlockId: String?
@@ -480,6 +856,15 @@ private func buildSessionStackEntries(
 struct SidebarView: View {
     @ObservedObject var vm: RettyViewModel
     let isCompact: Bool
+    @State private var collapsedSessions: Set<String> = []
+
+    private func toggleSessionCollapsed(_ key: String) {
+        if collapsedSessions.contains(key) {
+            collapsedSessions.remove(key)
+        } else {
+            collapsedSessions.insert(key)
+        }
+    }
 
     var body: some View {
         let theme = vm.theme
@@ -564,41 +949,128 @@ struct SidebarView: View {
                                     .listRowBackground(Color.clear)
                                     .listRowSeparator(.hidden)
                             }
-                            ForEach(filteredSessions) { session in
+                            let cardBg = theme.dark ? Color.white.opacity(0.055) : Color.black.opacity(0.038)
+                            let dividerColor = theme.dark ? Color.white.opacity(0.07) : Color(rgb: theme.borderSubtle, alpha: 0.7)
+                            ForEach(Array(filteredSessions.enumerated()), id: \.element.sessionId) { sIdx, session in
                                 let isSelected = vm.selectedHostId == host.id && vm.selectedSessionId == session.sessionId
-                                SessionRow(
-                                    host: host,
-                                    session: session,
-                                    focusedBlockId: vm.focusedBlockId,
-                                    selected: isSelected,
-                                    theme: theme,
-                                    lang: lang,
-                                    onTap: {
-                                        vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: isCompact)
-                                    },
-                                    onRename: {
-                                        vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
-                                    },
-                                    onClose: {
-                                        vm.closeSession(hostId: host.id, sessionId: session.sessionId)
-                                    }
-                                )
-                                .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) {
-                                        vm.closeSession(hostId: host.id, sessionId: session.sessionId)
-                                    } label: {
-                                        Label(L10n.tr("common.delete", lang: lang), systemImage: "trash")
-                                    }
+                                if !isCompact && vm.verticalTabs {
+                                    // Official Rex-style flat vertical tabs on iPad:
+                                    // Text session header (+ / v) + grouped rounded card of flat tabs (zero staircase indent)
+                                    let sessKey = "\(host.id)::\(session.sessionId)"
+                                    let isSessCollapsed = collapsedSessions.contains(sessKey) && query.isEmpty
+                                    FlatSessionSectionHeader(
+                                        host: host,
+                                        session: session,
+                                        collapsed: isSessCollapsed,
+                                        isCompact: false,
+                                        theme: theme,
+                                        lang: lang,
+                                        onToggleCollapse: {
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                toggleSessionCollapsed(sessKey)
+                                            }
+                                        },
+                                        onNewTab: {
+                                            vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: isSelected ? vm.focusedBlockId : nil)
+                                        },
+                                        onNewFloat: {
+                                            vm.newFloatingPane(
+                                                hostId: host.id,
+                                                sessionId: session.sessionId,
+                                                windowId: isSelected ? vm.activeWindow?.windowId : session.activeWindowId,
+                                                anchorBlockId: isSelected ? vm.focusedBlockId : nil
+                                            )
+                                        },
+                                        onRename: {
+                                            vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
+                                        },
+                                        onClose: {
+                                            vm.closeSession(hostId: host.id, sessionId: session.sessionId)
+                                        }
+                                    )
+                                    .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 2, trailing: 8))
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
 
-                                    Button {
-                                        vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
-                                    } label: {
-                                        Label(L10n.tr("common.rename", lang: lang), systemImage: "pencil")
+                                    if !isSessCollapsed && !session.windows.isEmpty {
+                                        SidebarVerticalTabsList(
+                                            host: host,
+                                            session: session,
+                                            isSessionSelected: isSelected,
+                                            vm: vm
+                                        )
+                                        .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 6, trailing: 8))
+                                        .listRowBackground(Color.clear)
+                                        .listRowSeparator(.hidden)
                                     }
-                                    .tint(Color(rgb: theme.accent))
+                                } else {
+                                    let isFirst = sIdx == 0
+                                    let isLast = sIdx == filteredSessions.count - 1
+                                    let rowShape = UnevenRoundedRectangle(
+                                        topLeadingRadius: isFirst ? 12 : 0,
+                                        bottomLeadingRadius: isLast ? 12 : 0,
+                                        bottomTrailingRadius: isLast ? 12 : 0,
+                                        topTrailingRadius: isFirst ? 12 : 0,
+                                        style: .continuous
+                                    )
+                                    VStack(spacing: 0) {
+                                        SessionRow(
+                                            host: host,
+                                            session: session,
+                                            focusedBlockId: vm.focusedBlockId,
+                                            selected: isSelected,
+                                            hasExpandedVerticalTabs: false,
+                                            showVerticalActions: false,
+                                            groupedCardBg: cardBg,
+                                            theme: theme,
+                                            lang: lang,
+                                            onTap: {
+                                                vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: isCompact)
+                                            },
+                                            onNewTab: {
+                                                vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: vm.focusedBlockId)
+                                            },
+                                            onNewFloat: {
+                                                vm.newFloatingPane(
+                                                    hostId: host.id,
+                                                    sessionId: session.sessionId,
+                                                    windowId: vm.activeWindow?.windowId,
+                                                    anchorBlockId: vm.focusedBlockId
+                                                )
+                                            },
+                                            onRename: {
+                                                vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
+                                            },
+                                            onClose: {
+                                                vm.closeSession(hostId: host.id, sessionId: session.sessionId)
+                                            }
+                                        )
+                                        if !isLast {
+                                            Rectangle()
+                                                .fill(dividerColor)
+                                                .frame(height: 0.5)
+                                                .padding(.leading, 46)
+                                                .background(cardBg)
+                                        }
+                                    }
+                                    .clipShape(rowShape)
+                                    .listRowInsets(EdgeInsets(top: isFirst ? 2 : 0, leading: 8, bottom: isLast ? 6 : 0, trailing: 8))
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button(role: .destructive) {
+                                            vm.closeSession(hostId: host.id, sessionId: session.sessionId)
+                                        } label: {
+                                            Label(L10n.tr("common.delete", lang: lang), systemImage: "trash")
+                                        }
+
+                                        Button {
+                                            vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
+                                        } label: {
+                                            Label(L10n.tr("common.rename", lang: lang), systemImage: "pencil")
+                                        }
+                                        .tint(Color(rgb: theme.accent))
+                                    }
                                 }
                             }
                         }
@@ -736,21 +1208,24 @@ private struct HostHeaderRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Button(action: onToggle) {
-                HStack(spacing: 7) {
-                    ZStack(alignment: .bottomTrailing) {
-                        RettyIcons.globe(
-                            color: host.status == "online" ? Color(rgb: theme.textDim) : Color(rgb: theme.textFaint),
-                            size: 13.5
-                        )
-                        HostStatusDot(
-                            status: host.status,
-                            errorTimedOut: errorTimedOut,
-                            theme: theme,
-                            size: 6
-                        )
-                        .offset(x: 1, y: 1)
+                HStack(spacing: 8) {
+                    ZStack {
+                        ZStack(alignment: .bottomTrailing) {
+                            RettyIcons.globe(
+                                color: host.status == "online" ? Color(rgb: theme.textDim) : Color(rgb: theme.textFaint),
+                                size: 13.5
+                            )
+                            HostStatusDot(
+                                status: host.status,
+                                errorTimedOut: errorTimedOut,
+                                theme: theme,
+                                size: 6
+                            )
+                            .offset(x: 1, y: 1)
+                        }
+                        .frame(width: 18, height: 18)
                     }
-                    .frame(width: 20, height: 20)
+                    .frame(width: 28, height: 20)
 
                     Text(host.label)
                         .font(.system(size: 12, weight: .semibold))
@@ -801,7 +1276,7 @@ private struct HostHeaderRow: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 10)
         .padding(.vertical, 5)
     }
 }
@@ -811,9 +1286,14 @@ private struct SessionRow: View {
     let session: SessionState
     let focusedBlockId: String?
     let selected: Bool
+    let hasExpandedVerticalTabs: Bool
+    let showVerticalActions: Bool
+    var groupedCardBg: Color = .clear
     let theme: ThemePalette
     let lang: AppLanguage
     let onTap: () -> Void
+    let onNewTab: () -> Void
+    let onNewFloat: () -> Void
     let onRename: () -> Void
     let onClose: () -> Void
 
@@ -827,32 +1307,62 @@ private struct SessionRow: View {
         let subtitle = session.topStatusTitle
             ?? session.orderedPanes.first?.pwd
             ?? L10n.fmt("common.tabs_panes_count", lang: lang, session.windows.count, paneCount)
+        let rowBg: Color = {
+            if selected && !hasExpandedVerticalTabs {
+                return Color(rgb: theme.sidebarActive)
+            } else if selected && hasExpandedVerticalTabs {
+                return theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
+            }
+            return groupedCardBg
+        }()
 
-        Button(action: onTap) {
-            HStack(spacing: 8) {
-                VerticalStackedSessionGlyphs(
-                    entries: stackEntries,
-                    theme: theme,
-                    statusColor: badgeColor
-                )
+        HStack(spacing: 8) {
+            Button(action: onTap) {
+                HStack(spacing: 8) {
+                    VerticalStackedSessionGlyphs(
+                        entries: stackEntries,
+                        theme: theme,
+                        statusColor: badgeColor
+                    )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(session.label)
-                        .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(rgb: theme.textDim))
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.label)
+                            .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .lineLimit(1)
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if sessionHasWorkingPane(host: host, session: session) {
+                        SessionWorkingDots(color: Color(rgb: theme.working))
+                    }
                 }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
-                Spacer(minLength: 4)
+            if showVerticalActions {
+                HStack(spacing: 2) {
+                    Button(action: onNewFloat) {
+                        RettyIcons.newFloat(color: Color(rgb: theme.textDim), size: 12.5)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
 
-                if sessionHasWorkingPane(host: host, session: session) {
-                    SessionWorkingDots(color: Color(rgb: theme.working))
+                    Button(action: onNewTab) {
+                        RettyIcons.plus(color: Color(rgb: theme.textDim), size: 13)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-
+            } else {
                 Text("\(paneCount)")
                     .font(.system(size: 11))
                     .foregroundStyle(Color(rgb: theme.textFaint))
@@ -863,18 +1373,150 @@ private struct SessionRow: View {
                             .fill(Color(rgb: theme.sidebarHover))
                     )
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Color(rgb: theme.sidebarActive) : Color.clear)
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7.5)
+        .background(rowBg)
         .contextMenu {
             Button(L10n.tr("session.rename", lang: lang), action: onRename)
             Button(L10n.tr("session.close", lang: lang), role: .destructive, action: onClose)
         }
+    }
+}
+
+/// Flat grouped-card vertical tab list shown beneath a session text header on iPad Sidebar
+/// (and Session Switcher popover) when Vertical Tabs is enabled, matching official Rex.
+struct SidebarVerticalTabsList: View {
+    let host: HostState
+    let session: SessionState
+    let isSessionSelected: Bool
+    @ObservedObject var vm: RettyViewModel
+    var onSelectTab: (() -> Void)? = nil
+
+    var body: some View {
+        let theme = vm.theme
+        let lang = vm.appLanguage
+        let cardBg = theme.dark ? Color.white.opacity(0.055) : Color.black.opacity(0.038)
+        let cardBorder = theme.dark ? Color.white.opacity(0.08) : Color(rgb: theme.borderSubtle, alpha: 0.8)
+        let dividerColor = theme.dark ? Color.white.opacity(0.07) : Color(rgb: theme.borderSubtle, alpha: 0.7)
+        let activePillBg = theme.dark ? Color(rgb: theme.sidebarActive) : Color(rgb: theme.tabActiveBg)
+        let activeWinId = isSessionSelected ? (vm.activeWindow?.windowId ?? session.activeWindowId) : nil
+
+        VStack(spacing: 0) {
+            ForEach(Array(session.windows.enumerated()), id: \.element.windowId) { idx, win in
+                let isTabSel = isSessionSelected && (win.windowId == activeWinId || (activeWinId == nil && idx == 0))
+                let panesInWin = session.orderedPanes.filter { $0.windowId == win.windowId }
+                let repPane: OrderedPaneRef? = {
+                    if isTabSel {
+                        return panesInWin.first { $0.blockId == vm.focusedBlockId } ?? panesInWin.first
+                    }
+                    if let remembered = vm.lastFocusedBlockByWindow[win.windowId],
+                       let match = panesInWin.first(where: { $0.blockId == remembered }) {
+                        return match
+                    }
+                    return panesInWin.first
+                }()
+                let repMeta = repPane.flatMap { host.blocks[$0.blockId] }
+                let customLabel: String? = {
+                    guard let raw = win.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !raw.isEmpty,
+                          !raw.hasPrefix("Window ")
+                    else { return nil }
+                    return raw
+                }()
+                let activePaneTitle: String? = {
+                    if let st = repMeta?.statusTitle, !st.isEmpty { return st }
+                    if let t = repMeta?.title, !t.isEmpty { return t }
+                    if let pt = repPane?.paneTitle, !pt.isEmpty { return pt }
+                    return nil
+                }()
+                let tabTitle = customLabel
+                    ?? activePaneTitle
+                    ?? L10n.fmt("common.tab_index", lang: lang, idx + 1)
+                let stackEntries = buildWindowStackEntries(
+                    host: host,
+                    panes: panesInWin,
+                    focusedBlockId: repPane?.blockId ?? vm.focusedBlockId
+                )
+                let badge = panesInWin
+                    .compactMap { statusBadgeColor(state: $0.statusState, unseen: $0.unseen, theme: theme) }
+                    .first
+                let tabWorking = panesInWin.contains {
+                    $0.statusState == "working" || host.blocks[$0.blockId]?.statusState == "working"
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        if !isSessionSelected {
+                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
+                        }
+                        vm.selectWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
+                        onSelectTab?()
+                    } label: {
+                        HStack(spacing: 8) {
+                            VerticalStackedSessionGlyphs(
+                                entries: stackEntries,
+                                theme: theme,
+                                statusColor: badge,
+                                slotWidth: 28
+                            )
+                            Text(tabTitle)
+                                .font(.system(size: 13, weight: isTabSel ? .semibold : .regular))
+                                .foregroundStyle(isTabSel ? Color(rgb: theme.text) : Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 2)
+                            if tabWorking {
+                                SessionWorkingDots(color: Color(rgb: theme.working))
+                            } else if panesInWin.count > 1 {
+                                Text("\(panesInWin.count)")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
+                    } label: {
+                        RettyIcons.close(color: Color(rgb: theme.textFaint), size: 10)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(isTabSel ? activePillBg : Color.clear)
+                .contextMenu {
+                    Button(L10n.tr("rename.tab", lang: lang)) {
+                        vm.renameTarget = .window(
+                            hostId: host.id,
+                            sessionId: session.sessionId,
+                            windowId: win.windowId,
+                            current: customLabel ?? ""
+                        )
+                    }
+                    Button(L10n.tr("tab.close", lang: lang), role: .destructive) {
+                        vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
+                    }
+                }
+
+                if idx < session.windows.count - 1 {
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(height: 0.5)
+                        .padding(.leading, 46)
+                }
+            }
+        }
+        .background(cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(cardBorder, lineWidth: 0.6)
+        )
     }
 }

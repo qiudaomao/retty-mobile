@@ -9,7 +9,7 @@ use retty_core::image_preview::{
     decode_file_url_to_path, is_image_extension, is_image_url, ImagePreviewSource,
 };
 use retty_core::ssh::HostSshKey;
-use retty_core::state::host::{encode_bracketed_paste, Backend, HostCommand};
+use retty_core::state::host::{encode_bracketed_paste, Backend, FileAttachment, HostCommand};
 use retty_core::theme::Theme;
 use retty_core::vt::ffi::{RETTY_FLAG_SPACER_TAIL, RETTY_FLAG_WIDE};
 use retty_core::vt::{ghostty_key_from_name, RenderedFrame};
@@ -1031,6 +1031,25 @@ impl MobileEngine {
                 text: payload,
             });
         }
+    }
+
+    pub fn attach_file_bytes(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        block_id: &str,
+        name: String,
+        bytes: Vec<u8>,
+    ) {
+        if bytes.is_empty() || host_id.is_empty() || session_id.is_empty() || block_id.is_empty() {
+            return;
+        }
+        self.backend.send(HostCommand::AttachFiles {
+            host_id: host_id.to_string(),
+            session_id: session_id.to_string(),
+            block_id: block_id.to_string(),
+            items: vec![FileAttachment::Bytes { name, bytes }],
+        });
     }
 
     pub fn resize_terminal(

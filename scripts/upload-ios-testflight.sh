@@ -99,7 +99,7 @@ if [ "$DO_UPLOAD" -eq 1 ]; then
 	<key>uploadSymbols</key>
 	<true/>
 	<key>manageAppVersionAndBuildNumber</key>
-	<false/>
+	<true/>
 </dict>
 </plist>
 EOF

@@ -290,6 +290,28 @@ pub unsafe extern "C" fn retty_send_paste(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn retty_attach_file(
+    host_id: *const c_char,
+    session_id: *const c_char,
+    block_id: *const c_char,
+    name: *const c_char,
+    bytes_ptr: *const u8,
+    bytes_len: usize,
+) {
+    if bytes_ptr.is_null() || bytes_len == 0 {
+        return;
+    }
+    let h = cstr_to_string(host_id);
+    let s = cstr_to_string(session_id);
+    let b = cstr_to_string(block_id);
+    let n = cstr_to_string(name);
+    let bytes = std::slice::from_raw_parts(bytes_ptr, bytes_len).to_vec();
+    if let Some(e) = MobileEngine::get() {
+        e.attach_file_bytes(&h, &s, &b, n, bytes);
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn retty_resize_terminal(
     host_id: *const c_char,
     session_id: *const c_char,

@@ -997,6 +997,32 @@ fun SettingsBottomSheet(
                 }
                 SettingsDivider(theme)
 
+                // Tab Layout Picker (Horizontal Tabs / Vertical Tabs in Sidebar)
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column {
+                        Text(
+                            text = L10n.tr("settings.tab_layout", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            text = L10n.tr("settings.tab_layout_sub", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    SegmentedOptionRow(
+                        options = listOf(
+                            "horizontal" to L10n.tr("settings.tab_layout_horizontal", lang),
+                            "vertical" to L10n.tr("settings.tab_layout_vertical", lang),
+                        ),
+                        selectedId = if (state.verticalTabs) "vertical" else "horizontal",
+                        theme = theme,
+                        onSelect = { id -> viewModel.setVerticalTabs(id == "vertical") },
+                    )
+                }
+                SettingsDivider(theme)
+
                 // Pane Corner Icon Cutout Toggle
                 SettingsToggleRow(
                     title = L10n.tr("settings.pane_cutout", lang),
@@ -1038,6 +1064,14 @@ fun SettingsBottomSheet(
                     checked = state.smoothScrolling,
                     theme = theme,
                     onCheckedChange = { viewModel.setSmoothScrolling(it) },
+                )
+                SettingsDivider(theme)
+                SettingsToggleRow(
+                    title = L10n.tr("settings.copy_on_select", lang),
+                    subtitle = L10n.tr("settings.copy_on_select_sub", lang),
+                    checked = state.copyOnSelect,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setCopyOnSelect(it) },
                 )
                 SettingsDivider(theme)
                 SettingsToggleRow(

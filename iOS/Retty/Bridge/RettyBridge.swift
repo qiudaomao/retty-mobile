@@ -154,6 +154,22 @@ final class RettyBridge {
         }
     }
 
+    func attachFile(hostId: String, sessionId: String, blockId: String, name: String, data: Data) {
+        guard !data.isEmpty else { return }
+        hostId.withCString { cH in
+            sessionId.withCString { cS in
+                blockId.withCString { cB in
+                    name.withCString { cN in
+                        data.withUnsafeBytes { rawBuf in
+                            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+                            retty_attach_file(cH, cS, cB, cN, base, data.count)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func resizeTerminal(
         hostId: String,
         sessionId: String,

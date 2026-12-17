@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -364,12 +365,16 @@ fun PhonePanePagerScreen(
                         isActive = active,
                         resizeEvenWhenInactive = false,
                         smoothScrolling = state.smoothScrolling,
+                        copyOnSelect = state.copyOnSelect,
+                        selectionActive = state.selectionActive && active,
+                        keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
                         fitWidth = state.fitWidthOnPhone,
                         fontSizeSp = state.workspace.fontSize,
                         ctrlArmed = state.ctrlArmed,
                         altArmed = state.altArmed,
                         onConsumeStickyMods = { viewModel.clearStickyMods() },
                         onSelectionModeChanged = { viewModel.setSelectionActive(it) },
+                        onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", lang)) },
                         onFontSizeChanged = { viewModel.setFontSize(it) },
                         onOpenUrl = { url ->
                             runCatching {
@@ -387,6 +392,31 @@ fun PhonePanePagerScreen(
                         },
                     )
                 }
+            }
+
+            // Floating Selection Action Pill (overlaid so entering/leaving selection NEVER resizes the terminal or snaps scrollback to bottom!)
+            if (state.selectionActive && currentPane != null) {
+                FloatingSelectionActionPill(
+                    theme = theme,
+                    lang = lang,
+                    onCopy = {
+                        val txt = RettyNativeBridge.nativeSelectionText(currentPane.hostId, currentPane.blockId)
+                        if (!txt.isNullOrEmpty()) {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Terminal", txt))
+                            viewModel.showToast(L10n.tr("pane.copied", lang))
+                        }
+                        RettyNativeBridge.nativeSelectionClear(currentPane.hostId, currentPane.blockId)
+                        viewModel.setSelectionActive(false)
+                    },
+                    onClear = {
+                        RettyNativeBridge.nativeSelectionClear(currentPane.hostId, currentPane.blockId)
+                        viewModel.setSelectionActive(false)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                )
             }
         }
 
@@ -406,9 +436,9 @@ fun PhonePanePagerScreen(
             )
         }
 
-        // Modernized Symbol Keyboard Accessory Bar (auto-hides when soft keyboard is dismissed unless text selection is active)
+        // Modernized Symbol Keyboard Accessory Bar (strictly tied to soft keyboard visibility so text selection never shrinks the terminal!)
         val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        if (currentPane != null && (imeVisible || state.selectionActive)) {
+        if (currentPane != null && imeVisible) {
             TerminalAccessoryBar(
                 hostId = currentPane.hostId,
                 sessionId = currentPane.sessionId,
@@ -757,17 +787,62 @@ private fun WireframePaneCell(
 }
 
 @Composable
+internal fun FloatingSelectionActionPill(
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onCopy: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .shadow(10.dp, CircleShape)
+                .clip(CircleShape)
+                .background(rgbColor(theme.accent))
+                .clickable { onCopy() }
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RettyIcons.Copy(tint = Color.White, size = 13.5.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = L10n.tr("pane.copy_selection", lang),
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        FrostedGlassCircleButton(
+            theme = theme,
+            size = 36.dp,
+            onClick = onClear,
+        ) {
+            RettyIcons.Close(tint = rgbColor(theme.text), size = 13.dp)
+        }
+    }
+}
+
+@Composable
 fun LiveTerminalSurface(
     pane: OrderedPaneRef,
     isActive: Boolean,
     resizeEvenWhenInactive: Boolean = false,
     smoothScrolling: Boolean = true,
+    copyOnSelect: Boolean = true,
+    selectionActive: Boolean = false,
+    keyboardVisible: Boolean = false,
     fitWidth: Boolean,
     fontSizeSp: Float,
     ctrlArmed: Boolean,
     altArmed: Boolean,
     onConsumeStickyMods: () -> Unit,
     onSelectionModeChanged: (Boolean) -> Unit,
+    onTextCopied: ((String) -> Unit)? = null,
     onFontSizeChanged: (Float) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenTerminalLink: ((DetectedTerminalLink) -> Unit)? = null,
@@ -806,16 +881,20 @@ fun LiveTerminalSurface(
             onViewReady?.invoke(v)
             v.resizeEvenWhenInactive = resizeEvenWhenInactive
             v.smoothScrolling = smoothScrolling
+            v.copyOnSelect = copyOnSelect
+            v.keyboardVisible = keyboardVisible
             v.fitWidth = fitWidth
             v.ctrlArmed = ctrlArmed
             v.altArmed = altArmed
             v.onConsumeStickyMods = onConsumeStickyMods
             v.onSelectionModeChanged = onSelectionModeChanged
+            v.onTextCopied = onTextCopied
             v.onFontSizeChanged = onFontSizeChanged
             v.onOpenUrl = onOpenUrl
             v.onOpenTerminalLink = onOpenTerminalLink
             v.onOpenKittyImage = onOpenKittyImage
             v.onFocusRequested = onFocusRequested
+            v.syncSelectionActive(selectionActive)
             v.setFontSizeSp(fontSizeSp)
             v.bind(pane.hostId, pane.sessionId, pane.blockId, active = isActive)
         },

@@ -272,6 +272,28 @@ pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nati
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nativeAttachFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    host_id: JString,
+    session_id: JString,
+    block_id: JString,
+    name: JString,
+    data: JByteArray,
+) {
+    let h = jstr(&mut env, host_id);
+    let s = jstr(&mut env, session_id);
+    let b = jstr(&mut env, block_id);
+    let n = jstr(&mut env, name);
+    let Ok(bytes) = env.convert_byte_array(data) else {
+        return;
+    };
+    if let Some(e) = MobileEngine::get() {
+        e.attach_file_bytes(&h, &s, &b, n, bytes);
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nativeResizeTerminal(
     mut env: JNIEnv,
     _class: JClass,

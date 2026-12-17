@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +88,7 @@ fun SidebarPane(
 ) {
     val theme = state.theme
     val lang = state.appLanguage
+    var collapsedSessions by remember { mutableStateOf(setOf<String>()) }
     val query = state.sidebarFilter.trim().lowercase()
     val waitingCount = state.workspace.waitingItems.count { it.state == "blocked" || it.state == "error" }
     val bgColor = rgbColor(theme.sidebarBg)
@@ -197,61 +199,132 @@ fun SidebarPane(
                             }
                         }
 
-                        if (isCompact && filteredSessions.isNotEmpty()) {
-                            // Grouped rounded card rows on phone (matching native iOS Mail/Retty list style)
-                            itemsIndexed(
-                                items = filteredSessions,
-                                key = { _, s -> "sess_${host.id}_${s.sessionId}" },
-                            ) { idx, session ->
+                        if (state.verticalTabs && filteredSessions.isNotEmpty()) {
+                            // Official Rex-style flat vertical tabs (both Phone & Tablet):
+                            // Text session header (+ / v) -> grouped rounded card of flat tabs (zero staircase indent)
+                            filteredSessions.forEach { session ->
+                                val sessKey = "${host.id}::${session.sessionId}"
+                                val isSessCollapsed = sessKey in collapsedSessions && query.isEmpty()
+                                val isSelected = !isCompact && state.selectedHostId == host.id && state.selectedSessionId == session.sessionId
+
+                                item(key = "vsess_hdr_${host.id}_${session.sessionId}") {
+                                    FlatSessionSectionHeader(
+                                        host = host,
+                                        session = session,
+                                        collapsed = isSessCollapsed,
+                                        isCompact = isCompact,
+                                        theme = theme,
+                                        lang = lang,
+                                        onToggleCollapse = {
+                                            collapsedSessions = if (sessKey in collapsedSessions) {
+                                                collapsedSessions - sessKey
+                                            } else {
+                                                collapsedSessions + sessKey
+                                            }
+                                        },
+                                        onNewTab = {
+                                            viewModel.newTab(
+                                                host.id,
+                                                session.sessionId,
+                                                if (isSelected) state.focusedBlockId else null,
+                                            )
+                                        },
+                                        onNewFloat = if (!isCompact) {
+                                            {
+                                                viewModel.newFloatingPane(
+                                                    host.id,
+                                                    session.sessionId,
+                                                    if (isSelected) state.activeWindow?.windowId else session.activeWindowId,
+                                                    if (isSelected) state.focusedBlockId else null,
+                                                )
+                                            }
+                                        } else null,
+                                        onRename = {
+                                            viewModel.setRenameTarget(
+                                                RenameTarget.Session(host.id, session.sessionId, session.label)
+                                            )
+                                        },
+                                        onClose = { viewModel.closeSession(host.id, session.sessionId) },
+                                    )
+                                }
+
+                                if (!isSessCollapsed && session.windows.isNotEmpty()) {
+                                    item(key = "vtabs_${host.id}_${session.sessionId}") {
+                                        SidebarVerticalTabsList(
+                                            host = host,
+                                            session = session,
+                                            isSessionSelected = isSelected,
+                                            state = state,
+                                            viewModel = viewModel,
+                                            enterCompactPane = isCompact,
+                                            isCompact = isCompact,
+                                            modifier = Modifier.padding(bottom = if (isCompact) 8.dp else 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (filteredSessions.isNotEmpty()) {
+                            // Grouped rounded card rows (Horizontal Tabs mode) — consistent on both Phone & Tablet
+                            val outerR = if (isCompact) 16.dp else 12.dp
+                            val dividerColor = if (theme.dark) Color.White.copy(alpha = 0.08f) else rgbColor(theme.borderSubtle).copy(alpha = 0.7f)
+                            filteredSessions.forEachIndexed { idx, session ->
                                 val isFirst = idx == 0
                                 val isLast = idx == filteredSessions.lastIndex
+                                val isSelected = !isCompact && state.selectedHostId == host.id && state.selectedSessionId == session.sessionId
                                 val shape = RoundedCornerShape(
-                                    topStart = if (isFirst) 14.dp else 4.dp,
-                                    topEnd = if (isFirst) 14.dp else 4.dp,
-                                    bottomStart = if (isLast) 14.dp else 4.dp,
-                                    bottomEnd = if (isLast) 14.dp else 4.dp,
+                                    topStart = if (isFirst) outerR else 0.dp,
+                                    topEnd = if (isFirst) outerR else 0.dp,
+                                    bottomStart = if (isLast) outerR else 0.dp,
+                                    bottomEnd = if (isLast) outerR else 0.dp,
                                 )
-                                SwipeableSessionRow(
-                                    host = host,
-                                    session = session,
-                                    focusedBlockId = state.focusedBlockId,
-                                    selected = false, // Never show sticky selection highlight on phone home
-                                    isCompact = true,
-                                    cardShape = shape,
-                                    theme = theme,
-                                    lang = lang,
-                                    onClick = { viewModel.openSession(host.id, session.sessionId, enterCompactPane = true) },
-                                    onRename = {
-                                        viewModel.setRenameTarget(
-                                            RenameTarget.Session(host.id, session.sessionId, session.label)
+                                item(key = "sess_${host.id}_${session.sessionId}") {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        SwipeableSessionRow(
+                                            host = host,
+                                            session = session,
+                                            focusedBlockId = state.focusedBlockId,
+                                            selected = isSelected,
+                                            hasExpandedVerticalTabs = false,
+                                            showVerticalActions = false,
+                                            isCompact = isCompact,
+                                            groupedCard = true,
+                                            cardShape = shape,
+                                            theme = theme,
+                                            lang = lang,
+                                            onClick = { viewModel.openSession(host.id, session.sessionId, enterCompactPane = isCompact) },
+                                            onNewTab = { viewModel.newTab(host.id, session.sessionId, if (isSelected) state.focusedBlockId else null) },
+                                            onNewFloat = {
+                                                viewModel.newFloatingPane(
+                                                    host.id,
+                                                    session.sessionId,
+                                                    state.activeWindow?.windowId,
+                                                    state.focusedBlockId,
+                                                )
+                                            },
+                                            onRename = {
+                                                viewModel.setRenameTarget(
+                                                    RenameTarget.Session(host.id, session.sessionId, session.label)
+                                                )
+                                            },
+                                            onClose = { viewModel.closeSession(host.id, session.sessionId) },
                                         )
-                                    },
-                                    onClose = { viewModel.closeSession(host.id, session.sessionId) },
-                                )
-                            }
-                        } else {
-                            itemsIndexed(
-                                items = filteredSessions,
-                                key = { _, s -> "sess_${host.id}_${s.sessionId}" },
-                            ) { _, session ->
-                                val isSelected = state.selectedHostId == host.id && state.selectedSessionId == session.sessionId
-                                SwipeableSessionRow(
-                                    host = host,
-                                    session = session,
-                                    focusedBlockId = state.focusedBlockId,
-                                    selected = isSelected,
-                                    isCompact = false,
-                                    cardShape = RoundedCornerShape(9.dp),
-                                    theme = theme,
-                                    lang = lang,
-                                    onClick = { viewModel.openSession(host.id, session.sessionId, enterCompactPane = false) },
-                                    onRename = {
-                                        viewModel.setRenameTarget(
-                                            RenameTarget.Session(host.id, session.sessionId, session.label)
-                                        )
-                                    },
-                                    onClose = { viewModel.closeSession(host.id, session.sessionId) },
-                                )
+                                        if (!isLast) {
+                                            val rowBg = if (theme.dark) {
+                                                if (isCompact) rgbColor(theme.sidebarHover).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.055f)
+                                            } else {
+                                                if (isCompact) Color.White.copy(alpha = 0.90f) else Color.Black.copy(alpha = 0.038f)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(rowBg)
+                                                    .padding(start = if (isCompact) 56.dp else 46.dp)
+                                                    .height(0.5.dp)
+                                                    .background(dividerColor),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -477,26 +550,36 @@ private fun HostHeaderRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .clickable { onToggle() }
-            .padding(horizontal = if (isCompact) 4.dp else 6.dp, vertical = if (isCompact) 7.dp else 6.dp),
+            .padding(
+                start = if (isCompact) 14.dp else 10.dp,
+                end = if (isCompact) 8.dp else 6.dp,
+                top = if (isCompact) 7.dp else 6.dp,
+                bottom = if (isCompact) 7.dp else 6.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.width(if (isCompact) 32.dp else 28.dp).height(22.dp),
             contentAlignment = Alignment.Center,
         ) {
-            RettyIcons.Globe(
-                tint = if (host.status == "online") rgbColor(theme.textDim) else rgbColor(theme.textFaint),
-                size = 14.dp,
-            )
-            HostStatusDot(
-                status = host.status,
-                errorTimedOut = errorTimedOut,
-                theme = theme,
-                size = 6.5.dp,
-                modifier = Modifier.align(Alignment.BottomEnd),
-            )
+            Box(
+                modifier = Modifier.size(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                RettyIcons.Globe(
+                    tint = if (host.status == "online") rgbColor(theme.textDim) else rgbColor(theme.textFaint),
+                    size = if (isCompact) 15.dp else 14.dp,
+                )
+                HostStatusDot(
+                    status = host.status,
+                    errorTimedOut = errorTimedOut,
+                    theme = theme,
+                    size = 6.5.dp,
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
+            }
         }
-        Spacer(Modifier.width(7.dp))
+        Spacer(Modifier.width(if (isCompact) 12.dp else 9.dp))
         Text(
             text = host.label,
             color = rgbColor(theme.textDim),
@@ -569,11 +652,16 @@ private fun SwipeableSessionRow(
     session: SessionState,
     focusedBlockId: String?,
     selected: Boolean,
+    hasExpandedVerticalTabs: Boolean = false,
+    showVerticalActions: Boolean = false,
     isCompact: Boolean,
+    groupedCard: Boolean = false,
     cardShape: RoundedCornerShape,
     theme: ThemePalette,
     lang: AppLanguage,
     onClick: () -> Unit,
+    onNewTab: () -> Unit = {},
+    onNewFloat: () -> Unit = {},
     onRename: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -584,7 +672,10 @@ private fun SwipeableSessionRow(
     val animatedOffsetX by animateFloatAsState(targetValue = rawOffsetX, label = "swipeOffset")
 
     val rowBg = when {
-        selected -> rgbColor(theme.sidebarActive)
+        selected && !hasExpandedVerticalTabs -> rgbColor(theme.sidebarActive)
+        selected && hasExpandedVerticalTabs -> if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+        groupedCard && isCompact -> if (theme.dark) rgbColor(theme.sidebarHover).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.90f)
+        groupedCard -> if (theme.dark) Color.White.copy(alpha = 0.055f) else Color.Black.copy(alpha = 0.038f)
         isCompact -> if (theme.dark) rgbColor(theme.sidebarHover).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.85f)
         else -> rgbColor(theme.sidebarBg)
     }
@@ -709,7 +800,7 @@ private fun SwipeableSessionRow(
                     onLongClick = { menuOpen = true },
                 )
                 .padding(
-                    horizontal = if (isCompact) 12.dp else 8.dp,
+                    horizontal = if (isCompact) 14.dp else 10.dp,
                     vertical = if (isCompact) 9.dp else 7.5.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
@@ -718,9 +809,9 @@ private fun SwipeableSessionRow(
                 entries = stackEntries,
                 theme = theme,
                 statusColor = badgeColor,
-                slotWidth = if (isCompact) 30.dp else 28.dp,
+                slotWidth = if (isCompact) 32.dp else 28.dp,
             )
-            Spacer(Modifier.width(9.dp))
+            Spacer(Modifier.width(if (isCompact) 12.dp else 9.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = session.label,
@@ -751,15 +842,40 @@ private fun SwipeableSessionRow(
                 SessionWorkingDots(color = rgbColor(theme.working))
                 Spacer(Modifier.width(4.dp))
             }
-            Text(
-                text = "$paneCount",
-                color = rgbColor(theme.textFaint),
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (isCompact) rgbColor(theme.sidebarBg).copy(alpha = 0.6f) else rgbColor(theme.sidebarHover))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+            if (showVerticalActions) {
+                if (!isCompact) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onNewFloat() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RettyIcons.NewFloat(tint = rgbColor(theme.textDim), size = 12.5.dp)
+                    }
+                    Spacer(Modifier.width(2.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(if (isCompact) 28.dp else 24.dp)
+                        .clip(if (isCompact) CircleShape else RoundedCornerShape(6.dp))
+                        .then(if (isCompact) Modifier.background(rgbColor(theme.sidebarBg).copy(alpha = 0.6f)) else Modifier)
+                        .clickable { onNewTab() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RettyIcons.Plus(tint = rgbColor(theme.textDim), size = if (isCompact) 14.dp else 13.dp)
+                }
+            } else {
+                Text(
+                    text = "$paneCount",
+                    color = rgbColor(theme.textFaint),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (isCompact) rgbColor(theme.sidebarBg).copy(alpha = 0.6f) else rgbColor(theme.sidebarHover))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         }
 
         DropdownMenu(
@@ -785,11 +901,356 @@ private fun SwipeableSessionRow(
 }
 
 /**
+ * Official Rex-style flat text session section header used when Vertical Tabs is enabled:
+ * `session-name                           (+)  v`
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FlatSessionSectionHeader(
+    host: HostState,
+    session: SessionState,
+    collapsed: Boolean,
+    isCompact: Boolean,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onToggleCollapse: () -> Unit,
+    onNewTab: () -> Unit,
+    onNewFloat: (() -> Unit)? = null,
+    onRename: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var menuOpen by remember(session.sessionId) { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onToggleCollapse,
+                    onLongClick = { menuOpen = true },
+                )
+                .padding(
+                    start = if (isCompact) 14.dp else 10.dp,
+                    end = if (isCompact) 14.dp else 10.dp,
+                    top = if (isCompact) 8.dp else 6.dp,
+                    bottom = if (isCompact) 6.dp else 4.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = session.label,
+                color = rgbColor(theme.textDim),
+                fontSize = if (isCompact) 14.5.sp else 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val hasWorking = session.topStatusState == "working" || session.orderedPanes.any { p ->
+                p.statusState == "working" || host.blocks[p.blockId]?.statusState == "working"
+            }
+            if (hasWorking) {
+                Spacer(Modifier.width(6.dp))
+                SessionWorkingDots(color = rgbColor(theme.working))
+            }
+            Spacer(Modifier.weight(1f))
+            if (onNewFloat != null && !isCompact) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onNewFloat),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RettyIcons.NewFloat(tint = rgbColor(theme.textDim), size = 13.dp)
+                }
+                Spacer(Modifier.width(2.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(if (isCompact) 26.dp else 22.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.dp,
+                        color = rgbColor(theme.textDim).copy(alpha = 0.55f),
+                        shape = CircleShape,
+                    )
+                    .clickable(onClick = onNewTab),
+                contentAlignment = Alignment.Center,
+            ) {
+                RettyIcons.Plus(tint = rgbColor(theme.textDim), size = if (isCompact) 13.dp else 11.dp)
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(if (isCompact) 26.dp else 22.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleCollapse),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (collapsed) {
+                    RettyIcons.ChevronRight(tint = rgbColor(theme.textDim), size = if (isCompact) 14.dp else 12.dp)
+                } else {
+                    RettyIcons.ChevronDown(tint = rgbColor(theme.textDim), size = if (isCompact) 14.dp else 12.dp)
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(L10n.tr("cmd.new_tab", lang)) },
+                onClick = {
+                    menuOpen = false
+                    onNewTab()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(L10n.tr("session.rename", lang)) },
+                onClick = {
+                    menuOpen = false
+                    onRename()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(L10n.tr("session.close", lang), color = rgbColor(theme.error)) },
+                onClick = {
+                    menuOpen = false
+                    onClose()
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Flat grouped-card vertical tab list shown beneath a session text header when Vertical Tabs is enabled,
+ * matching official Rex (zero staircase indent, clean grouped rounded card with inset dividers).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SidebarVerticalTabsList(
+    host: HostState,
+    session: SessionState,
+    isSessionSelected: Boolean,
+    state: UiState,
+    viewModel: RettyViewModel,
+    modifier: Modifier = Modifier,
+    enterCompactPane: Boolean = false,
+    isCompact: Boolean = false,
+    onSelectTab: (() -> Unit)? = null,
+) {
+    val theme = state.theme
+    val lang = state.appLanguage
+    val cardShape = RoundedCornerShape(if (isCompact) 16.dp else 12.dp)
+    val cardBg = if (theme.dark) {
+        if (isCompact) rgbColor(theme.sidebarHover).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.055f)
+    } else {
+        if (isCompact) Color.White.copy(alpha = 0.90f) else Color.Black.copy(alpha = 0.038f)
+    }
+    val cardBorder = if (theme.dark) Color.White.copy(alpha = 0.08f) else rgbColor(theme.borderSubtle).copy(alpha = 0.8f)
+    val dividerColor = if (theme.dark) Color.White.copy(alpha = 0.08f) else rgbColor(theme.borderSubtle).copy(alpha = 0.7f)
+    val activePillBg = if (theme.dark) rgbColor(theme.sidebarActive) else Color.White
+    val activeWinId = if (isSessionSelected) (state.activeWindow?.windowId ?: session.activeWindowId) else null
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(cardBg)
+            .border(0.6.dp, cardBorder, cardShape),
+    ) {
+        session.windows.forEachIndexed { idx, win ->
+            val isTabSel = isSessionSelected && (win.windowId == activeWinId || (activeWinId == null && idx == 0))
+            val panesInWin = session.orderedPanes.filter { it.windowId == win.windowId }
+            val activeBlockIdForWin = state.lastFocusedBlockByWindow[win.windowId]
+                ?: if (isTabSel) state.focusedBlockId else win.focusedBlockId
+            val repPane = panesInWin.firstOrNull { it.blockId == activeBlockIdForWin }
+                ?: panesInWin.firstOrNull { it.blockId == win.focusedBlockId }
+                ?: panesInWin.firstOrNull()
+            val customWinLabel = win.label?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.startsWith("Window ", ignoreCase = true) }
+            val repMeta = repPane?.let { host.blocks[it.blockId] }
+            val tabTitle = customWinLabel
+                ?: repMeta?.statusTitle?.takeIf { it.isNotBlank() }
+                ?: repMeta?.title?.takeIf { it.isNotBlank() }
+                ?: repPane?.paneTitle?.takeIf { it.isNotBlank() }
+                ?: L10n.fmt("common.tab_index", lang, idx + 1)
+            val tabSub = if (isCompact) {
+                val pwd = repPane?.pwd?.takeIf { it.isNotBlank() && !tabTitle.contains(it) }
+                val br = repMeta?.gitBranch?.takeIf { it.isNotBlank() }
+                when {
+                    br != null && pwd != null -> "$br · $pwd"
+                    br != null -> br
+                    else -> pwd
+                }
+            } else null
+
+            val tabStackEntries = remember(panesInWin, host.blocks, repPane?.blockId, state.focusedBlockId) {
+                val activeBid = repPane?.blockId ?: state.focusedBlockId
+                if (panesInWin.isNotEmpty()) {
+                    panesInWin.map { p ->
+                        val meta = host.blocks[p.blockId]
+                        val prio = when (meta?.statusState) {
+                            "blocked" -> 5
+                            "error" -> 4
+                            "working" -> 3
+                            else -> when {
+                                meta?.unseen == true -> 2
+                                meta?.statusState == "done" -> 1
+                                else -> 0
+                            }
+                        }
+                        SessionStackEntry(
+                            glyph = meta?.glyph ?: "terminal",
+                            statusPriority = prio,
+                            isActive = p.blockId == activeBid,
+                            lastActivityMs = meta?.lastActivityMs ?: 0L,
+                        )
+                    }
+                } else {
+                    listOf(SessionStackEntry("terminal", 0, false, 0L))
+                }
+            }
+
+            val badge = panesInWin
+                .mapNotNull { statusBadgeColor(it.statusState, it.unseen, theme) }
+                .firstOrNull()
+            val tabWorking = panesInWin.any {
+                it.statusState == "working" || host.blocks[it.blockId]?.statusState == "working"
+            }
+            var tabMenuOpen by remember(win.windowId) { mutableStateOf(false) }
+
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isCompact) 48.dp else 36.dp)
+                        .background(if (isTabSel) activePillBg else Color.Transparent)
+                        .combinedClickable(
+                            onClick = {
+                                if (!enterCompactPane && !isSessionSelected) {
+                                    viewModel.openSession(host.id, session.sessionId, enterCompactPane = false)
+                                }
+                                viewModel.selectWindow(
+                                    host.id,
+                                    session.sessionId,
+                                    win.windowId,
+                                    enterCompactPane = enterCompactPane,
+                                )
+                                onSelectTab?.invoke()
+                            },
+                            onLongClick = { tabMenuOpen = true },
+                        )
+                        .padding(horizontal = if (isCompact) 14.dp else 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StackedSessionGlyphs(
+                        entries = tabStackEntries,
+                        theme = theme,
+                        statusColor = badge,
+                        slotWidth = if (isCompact) 32.dp else 28.dp,
+                    )
+                    Spacer(Modifier.width(if (isCompact) 12.dp else 9.dp))
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = tabTitle,
+                            color = if (isTabSel || isCompact) rgbColor(theme.text) else rgbColor(theme.textDim),
+                            fontSize = if (isCompact) 15.5.sp else 12.5.sp,
+                            fontWeight = if (isTabSel) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (tabSub != null) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tabSub,
+                                color = rgbColor(theme.textDim),
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                    }
+                    if (tabWorking) {
+                        Spacer(Modifier.width(4.dp))
+                        SessionWorkingDots(color = rgbColor(theme.working))
+                    } else if (panesInWin.size > 1) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "${panesInWin.size}",
+                            color = rgbColor(theme.textFaint),
+                            fontSize = if (isCompact) 11.5.sp else 10.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    if (isCompact) {
+                        RettyIcons.ChevronRight(tint = rgbColor(theme.textFaint), size = 13.dp)
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .clickable { viewModel.closeWindow(host.id, session.sessionId, win.windowId) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            RettyIcons.Close(tint = rgbColor(theme.textFaint), size = 10.dp)
+                        }
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = tabMenuOpen,
+                    onDismissRequest = { tabMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(L10n.tr("rename.tab", lang)) },
+                        onClick = {
+                            tabMenuOpen = false
+                            viewModel.setRenameTarget(
+                                RenameTarget.Window(
+                                    hostId = host.id,
+                                    sessionId = session.sessionId,
+                                    windowId = win.windowId,
+                                    current = customWinLabel.orEmpty(),
+                                )
+                            )
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(L10n.tr("tab.close", lang), color = rgbColor(theme.error)) },
+                        onClick = {
+                            tabMenuOpen = false
+                            viewModel.closeWindow(host.id, session.sessionId, win.windowId)
+                        },
+                    )
+                }
+            }
+
+            if (idx < session.windows.lastIndex) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = if (isCompact) 58.dp else 47.dp)
+                        .height(0.5.dp)
+                        .background(dividerColor),
+                )
+            }
+        }
+    }
+}
+
+/**
  * Exact macOS Retty sidebar pulsing `"···"` indicator (`sidebar.rs:31-36 & 526-538`)
  * shown whenever any pane/tab in the session has an active working agent.
  */
 @Composable
-private fun SessionWorkingDots(color: Color) {
+internal fun SessionWorkingDots(color: Color) {
     val transition = rememberInfiniteTransition(label = "sessionWorkingDots")
     val phase by transition.animateFloat(
         initialValue = 0f,

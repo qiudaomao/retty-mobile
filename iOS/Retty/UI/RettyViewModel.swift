@@ -90,7 +90,14 @@ final class RettyViewModel: ObservableObject {
             }
         }
     }
-    @Published var sidebarVisibleOnTablet: Bool = true
+    @Published var sidebarVisibleOnTablet: Bool = true {
+        didSet {
+            if sidebarVisibleOnTablet && sessionSwitcherOpen {
+                sessionSwitcherOpen = false
+            }
+        }
+    }
+    @Published var sessionSwitcherOpen: Bool = false
     @Published var sidebarFilter: String = ""
     @Published var collapsedHosts: Set<String> = []
     @Published var fitWidthOnPhone: Bool = {
@@ -111,6 +118,15 @@ final class RettyViewModel: ObservableObject {
             pushPreferencesToICloudIfNeeded()
         }
     }
+    @Published var copyOnSelect: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.copyOnSelect") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.copyOnSelect")
+    }() {
+        didSet {
+            UserDefaults.standard.set(copyOnSelect, forKey: "retty.copyOnSelect")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
     @Published var appLanguage: AppLanguage = L10n.currentLanguage {
         didSet {
             L10n.currentLanguage = appLanguage
@@ -123,6 +139,14 @@ final class RettyViewModel: ObservableObject {
     }() {
         didSet {
             UserDefaults.standard.set(paneIconCutout, forKey: "retty.paneIconCutout")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var verticalTabs: Bool = {
+        UserDefaults.standard.bool(forKey: "retty.verticalTabs")
+    }() {
+        didSet {
+            UserDefaults.standard.set(verticalTabs, forKey: "retty.verticalTabs")
             pushPreferencesToICloudIfNeeded()
         }
     }
@@ -435,7 +459,7 @@ final class RettyViewModel: ObservableObject {
         persistCurrentSelection()
     }
 
-    func selectWindow(hostId: String, sessionId: String, windowId: String) {
+    func selectWindow(hostId: String, sessionId: String, windowId: String, enterCompactPane: Bool = false) {
         pendingRestore = nil
         let sess = workspace.hosts.first { $0.id == hostId }?.sessions.first { $0.sessionId == sessionId }
         let rememberedId = lastFocusedBlockByWindow[windowId]
@@ -448,6 +472,12 @@ final class RettyViewModel: ObservableObject {
             focusedBlockId = targetPane.blockId
             lastFocusedBlockByWindow[windowId] = targetPane.blockId
             RettyBridge.shared.ensureTerminal(hostId: hostId, sessionId: sessionId, blockId: targetPane.blockId)
+        }
+        if enterCompactPane {
+            let target = SessionNavTarget(hostId: hostId, sessionId: sessionId)
+            if compactNavPath.last != target {
+                compactNavPath = [target]
+            }
         }
         persistCurrentSelection()
         _ = RettyBridge.shared.dispatch([
@@ -1483,8 +1513,10 @@ final class RettyViewModel: ObservableObject {
             darkTheme: workspace.darkTheme,
             fontSize: workspace.fontSize,
             smoothScrolling: smoothScrolling,
+            copyOnSelect: copyOnSelect,
             fitWidthOnPhone: fitWidthOnPhone,
             paneIconCutout: paneIconCutout,
+            verticalTabs: verticalTabs,
             workingIconEffect: workingIconEffect.rawValue,
             appLanguage: appLanguage.rawValue,
             customShortcuts: customShortcuts,
@@ -1606,8 +1638,14 @@ final class RettyViewModel: ObservableObject {
             if cp.updatedAt > ICloudSyncManager.shared.localPrefsUpdatedAt + 0.5 {
                 ICloudSyncManager.shared.localPrefsUpdatedAt = cp.updatedAt
                 smoothScrolling = cp.smoothScrolling
+                if let cos = cp.copyOnSelect {
+                    copyOnSelect = cos
+                }
                 fitWidthOnPhone = cp.fitWidthOnPhone
                 paneIconCutout = cp.paneIconCutout
+                if let vt = cp.verticalTabs {
+                    verticalTabs = vt
+                }
                 if let eff = WorkingIconEffect(rawValue: cp.workingIconEffect) {
                     workingIconEffect = eff
                 }
@@ -1639,8 +1677,10 @@ final class RettyViewModel: ObservableObject {
                 darkTheme: workspace.darkTheme,
                 fontSize: workspace.fontSize,
                 smoothScrolling: smoothScrolling,
+                copyOnSelect: copyOnSelect,
                 fitWidthOnPhone: fitWidthOnPhone,
                 paneIconCutout: paneIconCutout,
+                verticalTabs: verticalTabs,
                 workingIconEffect: workingIconEffect.rawValue,
                 appLanguage: appLanguage.rawValue,
                 customShortcuts: customShortcuts,

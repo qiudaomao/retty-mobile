@@ -86,6 +86,10 @@
 "settings.theme" = "主题";
 "settings.language" = "语言";
 "settings.language_system" = "跟随系统";
+"settings.tab_layout" = "标签页布局";
+"settings.tab_layout_sub" = "在侧边栏中纵向显示标签页并隐藏顶部横向标签栏";
+"settings.tab_layout_horizontal" = "横向标签栏";
+"settings.tab_layout_vertical" = "侧边栏纵向";
 "settings.pane_cutout" = "窗格左上角图标绕行";
 "settings.pane_cutout_sub" = "窗格边框与阴影绕过左上角图标，关闭则使用常规圆角标题栏";
 "settings.working_glow" = "运行态图标光效";
@@ -93,9 +97,19 @@
 "settings.glow_comet" = "旋转光尾";
 "settings.glow_breathe" = "整圈呼吸灯";
 "settings.glow_off" = "关闭";
+"switcher.title" = "切换会话";
+"switcher.title_with_tabs" = "切换会话与标签页";
+"switcher.filter_placeholder" = "过滤主机、会话...";
+"switcher.filter_with_tabs" = "过滤主机、会话、标签页...";
+"switcher.sidebar" = "侧边栏";
+"switcher.no_matches" = "没有匹配的会话";
+"tab.close" = "关闭标签页";
 "settings.terminal" = "终端";
 "settings.smooth_scrolling" = "平滑滚动";
 "settings.smooth_scrolling_sub" = "亚像素顺滑滚动与惯性";
+"settings.copy_on_select" = "选中即复制";
+"settings.copy_on_select_sub" = "拖动选中终端文本后自动复制到剪贴板";
+"pane.copied" = "已复制";
 "settings.fit_width" = "手机端适配宽度";
 "settings.fit_width_sub" = "按屏幕宽度自动重排远端列宽";
 "settings.font_size" = "字体大小";
@@ -171,3 +185,4 @@
 "preview.open_browser" = "在浏览器打开";
 "preview.invalid_url" = "无效的链接地址";
 "preview.open_failed" = "无法打开链接";
+"pane.uploading_image" = "正在上传图片…";

@@ -108,68 +108,102 @@ struct PhonePanePagerView: View {
                         }
                     }
                 } else {
-                    TabView(selection: $currentBlockId) {
-                        ForEach(panes) { pane in
-                            LiveTerminalView(
-                                pane: pane,
-                                isActive: pane.blockId == currentBlockId,
-                                fitWidth: vm.fitWidthOnPhone,
-                                smoothScrolling: vm.smoothScrolling,
-                                fontSizePt: vm.workspace.fontSize,
-                                ctrlArmed: vm.ctrlArmed,
-                                altArmed: vm.altArmed,
-                                onConsumeStickyMods: {
-                                    vm.ctrlArmed = false
-                                    vm.altArmed = false
-                                },
-                                onSelectionModeChanged: { vm.selectionActive = $0 },
-                                onFontSizeChanged: { vm.setFontSize($0) },
-                                onFocusRequested: nil,
-                                onToggleCtrl: { vm.ctrlArmed.toggle() },
-                                onToggleAlt: { vm.altArmed.toggle() },
-                                onClearTerminal: {
-                                    vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
-                                },
-                                onOpenTerminalLink: { link in
-                                    vm.openTerminalLink(hostId: pane.hostId, blockId: pane.blockId, link: link)
-                                },
-                                onOpenKittyImage: { image, title in
-                                    vm.openKittyImage(image, title: title)
-                                }
-                            )
-                            .tag(pane.blockId)
+                    GeometryReader { pagerGeo in
+                        TabView(selection: $currentBlockId) {
+                            ForEach(panes) { pane in
+                                LiveTerminalView(
+                                    pane: pane,
+                                    isActive: pane.blockId == currentBlockId,
+                                    fitWidth: vm.fitWidthOnPhone,
+                                    smoothScrolling: vm.smoothScrolling,
+                                    copyOnSelect: vm.copyOnSelect,
+                                    selectionActive: vm.selectionActive,
+                                    keyboardVisible: keyboardBottomInset > 0,
+                                    fontSizePt: vm.workspace.fontSize,
+                                    ctrlArmed: vm.ctrlArmed,
+                                    altArmed: vm.altArmed,
+                                    onConsumeStickyMods: {
+                                        vm.ctrlArmed = false
+                                        vm.altArmed = false
+                                    },
+                                    onSelectionModeChanged: { vm.selectionActive = $0 },
+                                    onTextCopied: { _ in
+                                        vm.showToast(L10n.tr("pane.copied", lang: lang))
+                                    },
+                                    onToastMessage: { msg in
+                                        vm.showToast(msg)
+                                    },
+                                    onFontSizeChanged: { vm.setFontSize($0) },
+                                    onFocusRequested: nil,
+                                    onToggleCtrl: { vm.ctrlArmed.toggle() },
+                                    onToggleAlt: { vm.altArmed.toggle() },
+                                    onClearTerminal: {
+                                        vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
+                                    },
+                                    onOpenTerminalLink: { link in
+                                        vm.openTerminalLink(hostId: pane.hostId, blockId: pane.blockId, link: link)
+                                    },
+                                    onOpenKittyImage: { image, title in
+                                        vm.openKittyImage(image, title: title)
+                                    }
+                                )
+                                .frame(width: pagerGeo.size.width, height: pagerGeo.size.height)
+                                .clipped()
+                                .tag(pane.blockId)
+                            }
                         }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .frame(width: pagerGeo.size.width, height: pagerGeo.size.height)
+                        .clipped()
+                        .background(EdgeSwipeBackCoordinator())
                     }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .background(EdgeSwipeBackCoordinator())
+                }
+
+                // Floating Selection Action Pill (overlaid so entering/leaving selection NEVER resizes the terminal or snaps scrollback to bottom!)
+                if vm.selectionActive, let pane = currentPane {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 8) {
+                            Button {
+                                if let txt = RettyBridge.shared.selectionText(hostId: pane.hostId, blockId: pane.blockId), !txt.isEmpty {
+                                    UIPasteboard.general.string = txt
+                                    vm.showToast(L10n.tr("pane.copied", lang: lang))
+                                }
+                                RettyBridge.shared.selectionClear(hostId: pane.hostId, blockId: pane.blockId)
+                                vm.selectionActive = false
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(L10n.tr("pane.copy_selection", lang: lang))
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(Capsule().fill(Color(rgb: theme.accent)))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                RettyBridge.shared.selectionClear(hostId: pane.hostId, blockId: pane.blockId)
+                                vm.selectionActive = false
+                            } label: {
+                                RettyIcons.close(color: Color(rgb: theme.text), size: 13)
+                                    .frame(width: 36, height: 36)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .rettyGlassCircle()
+                        }
+                        .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+                        .padding(.bottom, 12)
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Copy banner when text selection is active
-            if vm.selectionActive, let pane = currentPane {
-                HStack {
-                    Spacer()
-                    Button {
-                        if let txt = RettyBridge.shared.selectionText(hostId: pane.hostId, blockId: pane.blockId), !txt.isEmpty {
-                            UIPasteboard.general.string = txt
-                        }
-                        RettyBridge.shared.selectionClear(hostId: pane.hostId, blockId: pane.blockId)
-                        vm.selectionActive = false
-                    } label: {
-                        Text(L10n.tr("pane.copy_selection", lang: lang))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color(rgb: theme.accent)))
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                }
-                .padding(.vertical, 8)
-                .background(Color(rgb: theme.sidebarBg))
-            }
+            .clipped()
 
             // Visual Tab/Pane Mini-Layout Indicator Strip (rides flush above keyboard or at screen bottom)
             if let host, let session, !session.windows.isEmpty {
@@ -189,6 +223,7 @@ struct PhonePanePagerView: View {
                         vm.moveWindow(hostId: host.id, sessionId: session.sessionId, windowId: winId, beforeWindowId: beforeWinId)
                     }
                 )
+                .zIndex(2)
             }
         }
         .padding(.bottom, keyboardBottomInset)
@@ -197,9 +232,23 @@ struct PhonePanePagerView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             updateKeyboardInset(from: note)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { note in
+            updateKeyboardInset(from: note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+            updateKeyboardInset(from: note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .rettyKeyboardAccessoryFrameChanged)) { _ in
+            reconcileAccessoryInset()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
             withAnimation(.easeOut(duration: dur)) {
+                keyboardBottomInset = 0
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            if keyboardBottomInset != 0 {
                 keyboardBottomInset = 0
             }
         }
@@ -327,17 +376,39 @@ struct PhonePanePagerView: View {
             .first { $0.isKeyWindow }
         let winH = keyWindow?.bounds.height ?? UIScreen.main.bounds.height
         let safeBottom = keyWindow?.safeAreaInsets.bottom ?? 0
-        let localEndMinY: CGFloat = {
+        var localEndMinY: CGFloat = {
             if let win = keyWindow {
                 return win.convert(endFrame, from: nil).minY
             }
             return endFrame.minY
         }()
+        if let win = keyWindow, localEndMinY < winH - 1 {
+            localEndMinY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: localEndMinY)
+        }
         // VStack ignores keyboard safe area (keeping only home-indicator safeBottom), so pad
         // by the exact distance from (winH - safeBottom) up to localEndMinY (top of accessory bar).
         let overlap = max(0, (winH - safeBottom) - localEndMinY)
+        guard abs(overlap - keyboardBottomInset) > 0.5 else { return }
         withAnimation(.easeOut(duration: max(dur, 0.05))) {
             keyboardBottomInset = overlap
+        }
+    }
+
+    private func reconcileAccessoryInset() {
+        guard let win = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows)
+            .first(where: { $0.isKeyWindow })
+        else { return }
+        let winH = win.bounds.height
+        let safeBottom = win.safeAreaInsets.bottom
+        let topY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: winH)
+        guard topY < winH - 1 else { return }
+        let needed = max(0, (winH - safeBottom) - topY)
+        if needed > keyboardBottomInset + 0.5 {
+            withAnimation(.easeOut(duration: 0.12)) {
+                keyboardBottomInset = needed
+            }
         }
     }
 }

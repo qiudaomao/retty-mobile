@@ -86,6 +86,10 @@
 "settings.theme" = "Theme";
 "settings.language" = "Language";
 "settings.language_system" = "System";
+"settings.tab_layout" = "Tab Layout";
+"settings.tab_layout_sub" = "Show vertical tabs in the sidebar and hide the top horizontal tab bar";
+"settings.tab_layout_horizontal" = "Horizontal Tabs";
+"settings.tab_layout_vertical" = "Vertical Tabs";
 "settings.pane_cutout" = "Pane Corner Icon Cutout";
 "settings.pane_cutout_sub" = "Curve the pane border smoothly around the top-left icon";
 "settings.working_glow" = "Working Icon Glow";
@@ -93,9 +97,19 @@
 "settings.glow_comet" = "Comet";
 "settings.glow_breathe" = "Breathing";
 "settings.glow_off" = "Off";
+"switcher.title" = "Switch Session";
+"switcher.title_with_tabs" = "Sessions & Tabs";
+"switcher.filter_placeholder" = "Filter hosts, sessions...";
+"switcher.filter_with_tabs" = "Filter hosts, sessions, tabs...";
+"switcher.sidebar" = "Sidebar";
+"switcher.no_matches" = "No matching sessions";
+"tab.close" = "Close Tab";
 "settings.terminal" = "Terminal";
 "settings.smooth_scrolling" = "Smooth Scrolling";
 "settings.smooth_scrolling_sub" = "Sub-pixel glide & inertia";
+"settings.copy_on_select" = "Copy on Select";
+"settings.copy_on_select_sub" = "Automatically copy selected terminal text to clipboard";
+"pane.copied" = "Copied";
 "settings.fit_width" = "Fit Width on Phone";
 "settings.fit_width_sub" = "Reflow remote columns to screen width";
 "settings.font_size" = "Font Size";
@@ -171,3 +185,4 @@
 "preview.open_browser" = "Open";
 "preview.invalid_url" = "Invalid link URL";
 "preview.open_failed" = "Could not open link";
+"pane.uploading_image" = "Uploading image…";

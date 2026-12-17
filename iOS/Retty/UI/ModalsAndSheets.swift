@@ -662,6 +662,26 @@ struct SettingsSheet: View {
                     }
                     .padding(.vertical, 6)
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.tab_layout", lang: lang))
+                                Text(L10n.tr("settings.tab_layout_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "sidebar.squares.left", color: .indigo)
+                        }
+
+                        Picker(L10n.tr("settings.tab_layout", lang: lang), selection: $vm.verticalTabs) {
+                            Text(L10n.tr("settings.tab_layout_horizontal", lang: lang)).tag(false)
+                            Text(L10n.tr("settings.tab_layout_vertical", lang: lang)).tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 4)
+
                     Toggle(isOn: $vm.paneIconCutout) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
@@ -711,6 +731,19 @@ struct SettingsSheet: View {
                             }
                         } icon: {
                             SettingsIconBadge(systemName: "hand.draw.fill", color: .blue)
+                        }
+                    }
+
+                    Toggle(isOn: $vm.copyOnSelect) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.copy_on_select", lang: lang))
+                                Text(L10n.tr("settings.copy_on_select_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "doc.on.doc.fill", color: .teal)
                         }
                     }
 

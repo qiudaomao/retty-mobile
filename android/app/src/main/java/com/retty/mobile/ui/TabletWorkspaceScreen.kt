@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -375,7 +378,7 @@ fun TabletWorkspaceScreen(
             ?: session?.orderedPanes?.firstOrNull()
     }
     val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(density) > 0
-    val showAccessoryBar = activePane != null && (imeVisible || state.selectionActive)
+    val showAccessoryBar = activePane != null && imeVisible
 
     // Clear stale bounds when switching session or tab
     LaunchedEffect(session?.sessionId, activeWindow?.windowId) {
@@ -408,22 +411,25 @@ fun TabletWorkspaceScreen(
                 )
             }
 
-            // Right Workspace: Level 2 (Tab Bar) + optional Search Bar + Level 3 (Split Panes)
+            // Right Workspace: Level 2 (Tab Bar — hidden when Vertical Tabs + Sidebar open) + optional Search Bar + Level 3 (Split Panes)
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .background(rgbColor(theme.workspaceBg)),
             ) {
-                // Level 2: Dynamic Shrinking Horizontal Capsule Tab Bar (touch & hold to sort)
-                TabletTabBar(
-                    state = state,
-                    host = host,
-                    session = session,
-                    activeWindow = activeWindow,
-                    dragController = dragController,
-                    viewModel = viewModel,
-                )
+                val showTopBar = !state.verticalTabs || !state.sidebarVisibleOnTablet
+                if (showTopBar) {
+                    // Level 2: Dynamic Shrinking Horizontal Capsule Tab Bar (or compact collapsed-sidebar bar in Vertical Tabs mode)
+                    TabletTabBar(
+                        state = state,
+                        host = host,
+                        session = session,
+                        activeWindow = activeWindow,
+                        dragController = dragController,
+                        viewModel = viewModel,
+                    )
+                }
 
                 // Optional inline scrollback search bar on tablet
                 if (state.searchOpen) {
@@ -476,7 +482,7 @@ fun TabletWorkspaceScreen(
                         .padding(
                             start = 6.dp,
                             end = 8.dp,
-                            top = 2.dp,
+                            top = if (state.verticalTabs && state.sidebarVisibleOnTablet) 8.dp else 2.dp,
                             bottom = if (showAccessoryBar) 4.dp else 8.dp,
                         ),
                 ) {
@@ -574,6 +580,31 @@ fun TabletWorkspaceScreen(
                             }
                         }
                     }
+
+                    // Floating Selection Action Pill (overlaid so entering/leaving selection NEVER resizes panes or snaps scrollback to bottom!)
+                    if (state.selectionActive && activePane != null) {
+                        FloatingSelectionActionPill(
+                            theme = theme,
+                            lang = lang,
+                            onCopy = {
+                                val txt = RettyNativeBridge.nativeSelectionText(activePane.hostId, activePane.blockId)
+                                if (!txt.isNullOrEmpty()) {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Terminal", txt))
+                                    viewModel.showToast(L10n.tr("pane.copied", lang))
+                                }
+                                RettyNativeBridge.nativeSelectionClear(activePane.hostId, activePane.blockId)
+                                viewModel.setSelectionActive(false)
+                            },
+                            onClear = {
+                                RettyNativeBridge.nativeSelectionClear(activePane.hostId, activePane.blockId)
+                                viewModel.setSelectionActive(false)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp),
+                        )
+                    }
                 }
 
                 // Keyboard Helper Bar matching iOS (Esc, Tab, Ctrl, Alt, 4-way Arrow Joystick, Paste, ^C, ^D, Clear, /, -, |, Hide Keyboard)
@@ -639,6 +670,15 @@ fun TabletWorkspaceScreen(
                 },
             )
         }
+        }
+
+        // Collapsed-Sidebar Session Switcher Floating Popup
+        if (state.sessionSwitcherOpen && !state.sidebarVisibleOnTablet) {
+            TabletSessionSwitcherPopup(
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { viewModel.setSessionSwitcherOpen(false) },
+            )
         }
 
         // Drag-and-Drop Live Preview & Floating Ghost Overlay
@@ -775,6 +815,14 @@ private fun TabletTabBar(
             ) {
                 RettyIcons.Sidebar(tint = rgbColor(theme.textDim), size = 14.5.dp)
             }
+            Spacer(Modifier.width(8.dp))
+            TabletSessionSwitcherButton(
+                state = state,
+                host = host,
+                session = session,
+                activeWindow = activeWindow,
+                onClick = { viewModel.setSessionSwitcherOpen(!state.sessionSwitcherOpen) },
+            )
             Spacer(Modifier.width(10.dp))
         }
 
@@ -786,7 +834,7 @@ private fun TabletTabBar(
             val windows = session?.windows.orEmpty()
             val orderedWindowIds = remember(windows) { windows.map { it.windowId } }
 
-            if (host != null && session != null && windows.isNotEmpty()) {
+            if (!state.verticalTabs && host != null && session != null && windows.isNotEmpty()) {
                 val count = windows.size
                 val innerPadding = 6.dp
                 val maxTabW = 216.dp
@@ -986,6 +1034,470 @@ private fun TabletTabBar(
                 },
             ) {
                 RettyIcons.NewFloat(tint = rgbColor(theme.textDim), size = 14.5.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletSessionSwitcherButton(
+    state: UiState,
+    host: HostState?,
+    session: SessionState?,
+    activeWindow: WindowViewState?,
+    onClick: () -> Unit,
+) {
+    val theme = state.theme
+    val lang = state.appLanguage
+    val open = state.sessionSwitcherOpen
+    val verticalTabs = state.verticalTabs
+
+    val pillBg = when {
+        open -> if (theme.dark) rgbColor(theme.sidebarActive) else Color.White
+        theme.dark -> rgbColor(theme.paneBg).copy(alpha = 0.72f)
+        else -> rgbColor(theme.sidebarHover).copy(alpha = 0.80f)
+    }
+    val pillBorder = when {
+        open -> rgbColor(theme.accent)
+        theme.dark -> Color.White.copy(alpha = 0.12f)
+        else -> rgbColor(theme.border).copy(alpha = 0.55f)
+    }
+
+    val repPane = remember(session, activeWindow, state.focusedBlockId) {
+        if (session == null || activeWindow == null) null
+        else {
+            val panes = session.orderedPanes.filter { it.windowId == activeWindow.windowId }
+            panes.firstOrNull { it.blockId == state.focusedBlockId } ?: panes.firstOrNull()
+        }
+    }
+    val repMeta = repPane?.let { host?.blocks?.get(it.blockId) }
+    val leadGlyph = repMeta?.glyph ?: "terminal"
+    val sessionLabel = session?.label ?: L10n.tr("switcher.title", lang)
+    val tabLabel = remember(verticalTabs, activeWindow, repMeta, repPane) {
+        if (!verticalTabs || activeWindow == null) null
+        else {
+            activeWindow.label?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("Window ", ignoreCase = true) }
+                ?: repMeta?.statusTitle?.takeIf { it.isNotBlank() }
+                ?: repMeta?.title?.takeIf { it.isNotBlank() }
+                ?: repPane?.paneTitle?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .widthIn(max = if (verticalTabs) 280.dp else 196.dp)
+            .clip(CircleShape)
+            .background(pillBg)
+            .border(0.75.dp, pillBorder, CircleShape)
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (session != null) {
+            ProgramGlyphCard(
+                glyph = leadGlyph,
+                theme = theme,
+                size = 16.dp,
+                ringColor = pillBg,
+            )
+        } else {
+            RettyIcons.Globe(tint = rgbColor(theme.textDim), size = 13.5.dp)
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = sessionLabel,
+            color = rgbColor(theme.text),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (tabLabel != null) Modifier.widthIn(max = 110.dp) else Modifier.weight(1f, fill = false),
+        )
+        if (tabLabel != null) {
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "·",
+                color = rgbColor(theme.textFaint),
+                fontSize = 11.5.sp,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = tabLabel,
+                color = rgbColor(theme.textDim),
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        Spacer(Modifier.width(5.dp))
+        RettyIcons.ArrowDown(
+            tint = rgbColor(if (open) theme.text else theme.textDim),
+            size = 11.dp,
+        )
+    }
+}
+
+@Composable
+private fun TabletSessionSwitcherPopup(
+    state: UiState,
+    viewModel: RettyViewModel,
+    onDismiss: () -> Unit,
+) {
+    val theme = state.theme
+    val lang = state.appLanguage
+    val verticalTabs = state.verticalTabs
+    var filterText by remember { mutableStateOf("") }
+    val query = filterText.trim().lowercase()
+
+    val visibleHosts = remember(state.workspace.hosts, query) {
+        state.workspace.hosts.mapNotNull { host ->
+            if (query.isEmpty()) {
+                host to host.sessions
+            } else {
+                val matched = host.sessions.filter { s ->
+                    host.label.lowercase().contains(query) ||
+                        s.label.lowercase().contains(query) ||
+                        s.windows.any { it.label?.lowercase()?.contains(query) == true } ||
+                        s.orderedPanes.any { p ->
+                            p.paneTitle.lowercase().contains(query) ||
+                                p.program.lowercase().contains(query) ||
+                                (p.pwd?.lowercase()?.contains(query) == true)
+                        }
+                }
+                if (matched.isNotEmpty() || (host.sessions.isEmpty() && host.label.lowercase().contains(query))) {
+                    host to matched
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    // Full-screen translucent scrim; tapping outside closes the popup cleanly
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.14f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(start = 12.dp, top = 50.dp)
+                .width(340.dp)
+                .heightIn(max = 480.dp)
+                .shadow(18.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(rgbColor(theme.sidebarBg))
+                .border(0.75.dp, rgbColor(theme.border), RoundedCornerShape(14.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = L10n.tr(if (verticalTabs) "switcher.title_with_tabs" else "switcher.title", lang),
+                    color = rgbColor(theme.text),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(rgbColor(theme.sidebarHover))
+                        .clickable {
+                            onDismiss()
+                            if (!state.sidebarVisibleOnTablet) {
+                                viewModel.toggleTabletSidebar()
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RettyIcons.Sidebar(tint = rgbColor(theme.textDim), size = 13.dp)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = L10n.tr("switcher.sidebar", lang),
+                        color = rgbColor(theme.textDim),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().height(0.75.dp).background(rgbColor(theme.borderSubtle)))
+
+            // Filter input
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(rgbColor(theme.paneBg))
+                    .border(
+                        0.75.dp,
+                        rgbColor(if (query.isEmpty()) theme.borderSubtle else theme.accent),
+                        RoundedCornerShape(8.dp),
+                    )
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RettyIcons.Search(tint = rgbColor(theme.textDim), size = 13.dp)
+                Spacer(Modifier.width(7.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (filterText.isEmpty()) {
+                        Text(
+                            text = L10n.tr(
+                                if (verticalTabs) "switcher.filter_with_tabs" else "switcher.filter_placeholder",
+                                lang,
+                            ),
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = filterText,
+                        onValueChange = { filterText = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = rgbColor(theme.text), fontSize = 12.5.sp),
+                        cursorBrush = SolidColor(rgbColor(theme.accent)),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (filterText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .clickable { filterText = "" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RettyIcons.Close(tint = rgbColor(theme.textDim), size = 10.5.dp)
+                    }
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().height(0.75.dp).background(rgbColor(theme.borderSubtle)))
+
+            // Scrollable Hosts & Sessions (+ nested tabs in Vertical Tabs mode)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (visibleHosts.isEmpty()) {
+                    item(key = "sw_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = L10n.tr(if (query.isEmpty()) "hosts.empty_title" else "switcher.no_matches", lang),
+                                color = rgbColor(theme.textDim),
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                } else {
+                    visibleHosts.forEachIndexed { hIdx, (host, sessions) ->
+                        val isOnline = host.status == "online"
+                        item(key = "sw_host_${host.id}") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (hIdx > 0) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .height(0.75.dp)
+                                            .background(rgbColor(theme.borderSubtle))
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+                                        RettyIcons.Globe(
+                                            tint = if (isOnline) rgbColor(theme.textDim) else rgbColor(theme.textFaint),
+                                            size = 13.dp,
+                                        )
+                                        HostStatusDot(
+                                            status = host.status,
+                                            errorTimedOut = host.id in state.hostErrorTimedOut,
+                                            theme = theme,
+                                            size = 5.5.dp,
+                                            modifier = Modifier.align(Alignment.BottomEnd),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        text = host.label,
+                                        color = rgbColor(theme.textDim),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                if (isOnline) {
+                                                    onDismiss()
+                                                    viewModel.newSession(host.id)
+                                                } else {
+                                                    viewModel.reconnectHost(host.id)
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (isOnline) {
+                                            RettyIcons.Plus(tint = rgbColor(theme.textDim), size = 12.5.dp)
+                                        } else {
+                                            RettyIcons.Refresh(tint = rgbColor(theme.textDim), size = 12.dp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        sessions.forEach { session ->
+                            val isSel = state.selectedHostId == host.id && state.selectedSessionId == session.sessionId
+                            val showTabs = verticalTabs && (isSel || query.isNotEmpty()) && session.windows.isNotEmpty()
+                            item(key = "sw_sess_${host.id}_${session.sessionId}") {
+                                val badgeColor = statusBadgeColor(session.topStatusState, session.unseen, theme)
+                                val stackEntries = remember(session.orderedPanes, host.blocks, state.focusedBlockId) {
+                                    if (session.orderedPanes.isNotEmpty()) {
+                                        session.orderedPanes.map { p ->
+                                            val meta = host.blocks[p.blockId]
+                                            val prio = when (meta?.statusState) {
+                                                "blocked" -> 5
+                                                "error" -> 4
+                                                "working" -> 3
+                                                else -> if (meta?.unseen == true) 2 else if (meta?.statusState == "done") 1 else 0
+                                            }
+                                            SessionStackEntry(
+                                                glyph = meta?.glyph ?: "terminal",
+                                                statusPriority = prio,
+                                                isActive = p.blockId == state.focusedBlockId,
+                                                lastActivityMs = meta?.lastActivityMs ?: 0L,
+                                            )
+                                        }
+                                    } else {
+                                        session.glyphs.ifEmpty { listOf("terminal") }.map { SessionStackEntry(glyph = it) }
+                                    }
+                                }
+                                val anyWorking = session.topStatusState == "working" || session.orderedPanes.any { p ->
+                                    p.statusState == "working" || host.blocks[p.blockId]?.statusState == "working"
+                                }
+                                val rowBg = when {
+                                    isSel && !showTabs -> rgbColor(theme.sidebarActive)
+                                    isSel && showTabs -> if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+                                    else -> Color.Transparent
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(rowBg)
+                                        .clickable {
+                                            onDismiss()
+                                            viewModel.openSession(host.id, session.sessionId, enterCompactPane = false)
+                                        }
+                                        .padding(horizontal = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    StackedSessionGlyphs(
+                                        entries = stackEntries,
+                                        theme = theme,
+                                        statusColor = badgeColor,
+                                        slotWidth = 26.dp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = session.label,
+                                        color = if (isSel) rgbColor(theme.text) else rgbColor(theme.textDim),
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (anyWorking) {
+                                        Spacer(Modifier.width(4.dp))
+                                        SessionWorkingDots(color = rgbColor(theme.working))
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    if (verticalTabs && isSel) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    onDismiss()
+                                                    viewModel.newTab(host.id, session.sessionId, state.focusedBlockId)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            RettyIcons.Plus(tint = rgbColor(theme.textDim), size = 12.5.dp)
+                                        }
+                                    } else if (session.windows.isNotEmpty()) {
+                                        Text(
+                                            text = "${session.windows.size}",
+                                            color = rgbColor(theme.textFaint),
+                                            fontSize = 10.5.sp,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(rgbColor(theme.sidebarHover))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (showTabs) {
+                                item(key = "sw_vtabs_${host.id}_${session.sessionId}") {
+                                    SidebarVerticalTabsList(
+                                        host = host,
+                                        session = session,
+                                        isSessionSelected = isSel,
+                                        state = state,
+                                        viewModel = viewModel,
+                                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                                        onSelectTab = onDismiss,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1394,12 +1906,21 @@ private fun TabletPaneCard(
                 isActive = focused,
                 resizeEvenWhenInactive = true,
                 smoothScrolling = state.smoothScrolling,
+                copyOnSelect = state.copyOnSelect,
+                selectionActive = state.selectionActive && focused,
+                keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
                 fitWidth = true,
                 fontSizeSp = state.workspace.fontSize,
                 ctrlArmed = state.ctrlArmed,
                 altArmed = state.altArmed,
                 onConsumeStickyMods = { viewModel.clearStickyMods() },
-                onSelectionModeChanged = { viewModel.setSelectionActive(it) },
+                onSelectionModeChanged = { active ->
+                    if (active && !focused) {
+                        viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
+                    }
+                    viewModel.setSelectionActive(active)
+                },
+                onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", state.appLanguage)) },
                 onFontSizeChanged = { viewModel.setFontSize(it) },
                 onOpenUrl = { url ->
                     runCatching {

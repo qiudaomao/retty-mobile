@@ -298,13 +298,15 @@ struct TabletWorkspaceView: View {
                 }
 
                 VStack(spacing: 0) {
-                    TabletTabBarView(
-                        vm: vm,
-                        dragState: dragState,
-                        host: host,
-                        session: session,
-                        activeWindow: activeWindow
-                    )
+                    if !vm.verticalTabs || !vm.sidebarVisibleOnTablet {
+                        TabletTabBarView(
+                            vm: vm,
+                            dragState: dragState,
+                            host: host,
+                            session: session,
+                            activeWindow: activeWindow
+                        )
+                    }
 
                 // Optional inline terminal scrollback search bar (⌘F or Action Menu)
                 if vm.searchOpen {
@@ -380,7 +382,8 @@ struct TabletWorkspaceView: View {
                                     isFloating: false,
                                     anchorTiledBlockId: anchorTiledId,
                                     vm: vm,
-                                    dragState: dragState
+                                    dragState: dragState,
+                                    keyboardVisible: keyboardBottomInset > 0
                                 )
                             } else if let layout = tiledLayer?.layout {
                                 RecursiveSplitTreeView(
@@ -390,7 +393,8 @@ struct TabletWorkspaceView: View {
                                     window: activeWindow,
                                     anchorTiledBlockId: anchorTiledId,
                                     vm: vm,
-                                    dragState: dragState
+                                    dragState: dragState,
+                                    keyboardVisible: keyboardBottomInset > 0
                                 )
                             } else if let firstBlock = tiledLayer?.blocks.first?.blockId {
                                 TabletPaneCardView(
@@ -402,7 +406,8 @@ struct TabletWorkspaceView: View {
                                     isFloating: false,
                                     anchorTiledBlockId: anchorTiledId,
                                     vm: vm,
-                                    dragState: dragState
+                                    dragState: dragState,
+                                    keyboardVisible: keyboardBottomInset > 0
                                 )
                             }
                         }
@@ -426,7 +431,8 @@ struct TabletWorkspaceView: View {
                                             isFloating: true,
                                             anchorTiledBlockId: anchorTiledId,
                                             vm: vm,
-                                            dragState: dragState
+                                            dragState: dragState,
+                                            keyboardVisible: keyboardBottomInset > 0
                                         )
                                         .frame(width: max(bw, 220), height: max(bh, 160))
                                         .shadow(color: .black.opacity(0.28), radius: 12, x: 0, y: 6)
@@ -441,6 +447,48 @@ struct TabletWorkspaceView: View {
                             : L10n.tr("tablet.empty_select_session", lang: vm.appLanguage))
                             .font(.system(size: 14))
                             .foregroundStyle(Color(rgb: theme.textDim))
+                    }
+
+                    // Floating Selection Action Pill on iPad (overlaid so entering/leaving selection NEVER resizes panes!)
+                    if vm.selectionActive, let host, let bid = vm.focusedBlockId {
+                        VStack {
+                            Spacer()
+                            HStack(spacing: 8) {
+                                Button {
+                                    if let txt = RettyBridge.shared.selectionText(hostId: host.id, blockId: bid), !txt.isEmpty {
+                                        UIPasteboard.general.string = txt
+                                        vm.showToast(L10n.tr("pane.copied", lang: vm.appLanguage))
+                                    }
+                                    RettyBridge.shared.selectionClear(hostId: host.id, blockId: bid)
+                                    vm.selectionActive = false
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "doc.on.doc")
+                                            .font(.system(size: 13, weight: .semibold))
+                                        Text(L10n.tr("pane.copy_selection", lang: vm.appLanguage))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 9)
+                                    .background(Capsule().fill(Color(rgb: theme.accent)))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    RettyBridge.shared.selectionClear(hostId: host.id, blockId: bid)
+                                    vm.selectionActive = false
+                                } label: {
+                                    RettyIcons.close(color: Color(rgb: theme.text), size: 13)
+                                        .frame(width: 36, height: 36)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .rettyGlassCircle()
+                            }
+                            .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+                            .padding(.bottom, 12)
+                        }
                     }
                 }
                 .padding(6)
@@ -505,9 +553,23 @@ struct TabletWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             updateKeyboardInset(from: note)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { note in
+            updateKeyboardInset(from: note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+            updateKeyboardInset(from: note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .rettyKeyboardAccessoryFrameChanged)) { _ in
+            reconcileAccessoryInset()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
             withAnimation(.easeOut(duration: dur)) {
+                keyboardBottomInset = 0
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            if keyboardBottomInset != 0 {
                 keyboardBottomInset = 0
             }
         }
@@ -525,9 +587,32 @@ struct TabletWorkspaceView: View {
         let localEnd: CGRect = keyWindow?.convert(endFrame, from: nil) ?? endFrame
         // Ignore floating mini iPad keyboards that do not dock along the bottom edge
         let isFloatingKeyboard = localEnd.width > 0 && localEnd.width < winBounds.width * 0.85
-        let overlap = isFloatingKeyboard ? 0 : max(0, (winBounds.height - safeBottom) - localEnd.minY)
+        var effectiveMinY = localEnd.minY
+        if !isFloatingKeyboard, let win = keyWindow, effectiveMinY < winBounds.height - 1 {
+            effectiveMinY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: effectiveMinY)
+        }
+        let overlap = isFloatingKeyboard ? 0 : max(0, (winBounds.height - safeBottom) - effectiveMinY)
+        guard abs(overlap - keyboardBottomInset) > 0.5 else { return }
         withAnimation(.easeOut(duration: max(dur, 0.05))) {
             keyboardBottomInset = overlap
+        }
+    }
+
+    private func reconcileAccessoryInset() {
+        guard let win = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows)
+            .first(where: { $0.isKeyWindow })
+        else { return }
+        let winH = win.bounds.height
+        let safeBottom = win.safeAreaInsets.bottom
+        let topY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: winH)
+        guard topY < winH - 1 else { return }
+        let needed = max(0, (winH - safeBottom) - topY)
+        if needed > keyboardBottomInset + 0.5 {
+            withAnimation(.easeOut(duration: 0.12)) {
+                keyboardBottomInset = needed
+            }
         }
     }
 }
@@ -579,15 +664,22 @@ private struct TabletTabBarView: View {
                     }
                     .buttonStyle(.plain)
                     .rettyGlassCircle()
+
+                    TabletSessionSwitcherButton(
+                        vm: vm,
+                        host: host,
+                        session: session,
+                        activeWindow: activeWindow
+                    )
                 }
             }
 
-            // Unified frosted capsule track containing tabs (exact macOS Retty tab_bar.rs behavior):
+            // Unified frosted capsule track containing tabs (hidden when Vertical Tabs is enabled):
             // - Grows with tab count up to `tabMaxW` (216pt) per tab (never stretching full width for few tabs)
             // - Smoothly shrinks uniformly down to `tabMinW` (108pt) when exceeding available container width
             // - Scrolls horizontally inside the clipped outer capsule once tabs hit `tabMinW`, keeping
             //   crisp rounded pill corners on BOTH left and right ends at all times.
-            if let host, let session, !session.windows.isEmpty {
+            if !vm.verticalTabs, let host, let session, !session.windows.isEmpty {
                 let tabMaxW: CGFloat = 216
                 let tabMinW: CGFloat = 108
                 let sepW: CGFloat = 1
@@ -824,6 +916,344 @@ private struct TabletTabBarView: View {
     }
 }
 
+/// Collapsed-sidebar frosted pill button that opens a native iPadOS Popover to switch Sessions (and Tabs in Vertical Tabs mode).
+private struct TabletSessionSwitcherButton: View {
+    @ObservedObject var vm: RettyViewModel
+    let host: HostState?
+    let session: SessionState?
+    let activeWindow: WindowViewState?
+
+    var body: some View {
+        let theme = vm.theme
+        let lang = vm.appLanguage
+        let verticalTabs = vm.verticalTabs
+
+        let repPane: OrderedPaneRef? = {
+            guard let session, let activeWindow else { return nil }
+            let panes = session.orderedPanes.filter { $0.windowId == activeWindow.windowId }
+            return panes.first { $0.blockId == vm.focusedBlockId } ?? panes.first
+        }()
+        let repMeta = repPane.flatMap { host?.blocks[$0.blockId] }
+        let leadGlyph = repMeta?.glyph ?? "terminal"
+        let sessionLabel = session?.label ?? L10n.tr("switcher.title", lang: lang)
+        let tabLabel: String? = {
+            guard verticalTabs, let activeWindow else { return nil }
+            if let raw = activeWindow.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty,
+               !raw.hasPrefix("Window ") {
+                return raw
+            }
+            if let st = repMeta?.statusTitle, !st.isEmpty { return st }
+            if let t = repMeta?.title, !t.isEmpty { return t }
+            if let pt = repPane?.paneTitle, !pt.isEmpty { return pt }
+            return nil
+        }()
+
+        Button {
+            vm.sessionSwitcherOpen.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                if session != nil {
+                    ProgramGlyphCard(
+                        glyph: leadGlyph,
+                        theme: theme,
+                        size: 16,
+                        ringColor: Color(rgb: theme.sidebarActive)
+                    )
+                } else {
+                    RettyIcons.globe(color: Color(rgb: theme.textDim), size: 13.5)
+                }
+
+                Text(sessionLabel)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if let tabLabel {
+                    Text("·")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(rgb: theme.textFaint))
+                    Text(tabLabel)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                RettyIcons.arrowDown(
+                    color: vm.sessionSwitcherOpen ? Color(rgb: theme.text) : Color(rgb: theme.textDim),
+                    size: 11
+                )
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 34)
+            .frame(maxWidth: verticalTabs ? 280 : 200)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .rettyGlassCapsule()
+        .popover(isPresented: $vm.sessionSwitcherOpen, arrowEdge: .top) {
+            TabletSessionSwitcherPopover(vm: vm)
+                .frame(width: 340, height: 460)
+        }
+    }
+}
+
+private struct TabletSessionSwitcherPopover: View {
+    @ObservedObject var vm: RettyViewModel
+    @State private var filterText: String = ""
+
+    var body: some View {
+        let theme = vm.theme
+        let lang = vm.appLanguage
+        let verticalTabs = vm.verticalTabs
+        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let visibleHosts: [(HostState, [SessionState])] = vm.workspace.hosts.compactMap { host in
+            if query.isEmpty {
+                return (host, host.sessions)
+            }
+            let matched = host.sessions.filter { s in
+                host.label.lowercased().contains(query)
+                    || s.label.lowercased().contains(query)
+                    || s.windows.contains { ($0.label?.lowercased().contains(query) == true) }
+                    || s.orderedPanes.contains { p in
+                        p.paneTitle.lowercased().contains(query)
+                            || p.program.lowercased().contains(query)
+                            || (p.pwd?.lowercased().contains(query) == true)
+                    }
+            }
+            if !matched.isEmpty || (host.sessions.isEmpty && host.label.lowercased().contains(query)) {
+                return (host, matched)
+            }
+            return nil
+        }
+
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                Text(L10n.tr(verticalTabs ? "switcher.title_with_tabs" : "switcher.title", lang: lang))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.text))
+                Spacer()
+                Button {
+                    vm.sessionSwitcherOpen = false
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        vm.sidebarVisibleOnTablet = true
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        RettyIcons.sidebar(color: Color(rgb: theme.textDim), size: 13)
+                        Text(L10n.tr("switcher.sidebar", lang: lang))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color(rgb: theme.sidebarHover))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+
+            Divider().overlay(Color(rgb: theme.borderSubtle))
+
+            // Filter bar
+            HStack(spacing: 7) {
+                RettyIcons.search(color: Color(rgb: theme.textDim), size: 13)
+                TextField(
+                    L10n.tr(verticalTabs ? "switcher.filter_with_tabs" : "switcher.filter_placeholder", lang: lang),
+                    text: $filterText
+                )
+                .font(.system(size: 13))
+                .foregroundStyle(Color(rgb: theme.text))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                if !filterText.isEmpty {
+                    Button { filterText = "" } label: {
+                        RettyIcons.close(color: Color(rgb: theme.textDim), size: 10.5)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(rgb: theme.paneBg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color(rgb: query.isEmpty ? theme.borderSubtle : theme.accent), lineWidth: 0.75)
+                    )
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Divider().overlay(Color(rgb: theme.borderSubtle))
+
+            // Host & Session list (+ nested tabs when Vertical Tabs is enabled)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if visibleHosts.isEmpty {
+                        VStack(spacing: 4) {
+                            Text(L10n.tr(query.isEmpty ? "hosts.empty_title" : "switcher.no_matches", lang: lang))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                    } else {
+                        ForEach(Array(visibleHosts.enumerated()), id: \.element.0.id) { hIdx, pair in
+                            let (host, sessions) = pair
+                            let isOnline = host.status == "online"
+
+                            if hIdx > 0 {
+                                Divider()
+                                    .overlay(Color(rgb: theme.borderSubtle))
+                                    .padding(.vertical, 4)
+                            }
+
+                            HStack(spacing: 7) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    RettyIcons.globe(
+                                        color: isOnline ? Color(rgb: theme.textDim) : Color(rgb: theme.textFaint),
+                                        size: 13
+                                    )
+                                    HostStatusDot(
+                                        status: host.status,
+                                        errorTimedOut: vm.hostErrorTimedOut.contains(host.id),
+                                        theme: theme,
+                                        size: 5.5
+                                    )
+                                    .offset(x: 1, y: 1)
+                                }
+                                .frame(width: 18, height: 18)
+
+                                Text(host.label)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+
+                                Spacer()
+
+                                Button {
+                                    if isOnline {
+                                        vm.sessionSwitcherOpen = false
+                                        vm.newSession(hostId: host.id)
+                                    } else {
+                                        vm.reconnectHost(host.id)
+                                    }
+                                } label: {
+                                    Group {
+                                        if isOnline {
+                                            RettyIcons.plus(color: Color(rgb: theme.textDim), size: 12.5)
+                                        } else {
+                                            RettyIcons.refresh(color: Color(rgb: theme.textDim), size: 12)
+                                        }
+                                    }
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+
+                            ForEach(sessions) { session in
+                                let isSel = vm.selectedHostId == host.id && vm.selectedSessionId == session.sessionId
+                                let showTabs = verticalTabs && (isSel || !query.isEmpty) && !session.windows.isEmpty
+                                let badgeColor = statusBadgeColor(state: session.topStatusState, unseen: session.unseen, theme: theme)
+                                let stackEntries = buildSessionStackEntries(
+                                    host: host,
+                                    session: session,
+                                    focusedBlockId: vm.focusedBlockId
+                                )
+                                let rowBg: Color = {
+                                    if isSel && !showTabs {
+                                        return Color(rgb: theme.sidebarActive)
+                                    } else if isSel && showTabs {
+                                        return theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
+                                    }
+                                    return Color.clear
+                                }()
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        vm.sessionSwitcherOpen = false
+                                        vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            VerticalStackedSessionGlyphs(
+                                                entries: stackEntries,
+                                                theme: theme,
+                                                statusColor: badgeColor
+                                            )
+                                            Text(session.label)
+                                                .font(.system(size: 13, weight: isSel ? .semibold : .regular))
+                                                .foregroundStyle(isSel ? Color(rgb: theme.text) : Color(rgb: theme.textDim))
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            if sessionHasWorkingPane(host: host, session: session) {
+                                                SessionWorkingDots(color: Color(rgb: theme.working))
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if verticalTabs && isSel {
+                                        Button {
+                                            vm.sessionSwitcherOpen = false
+                                            vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: vm.focusedBlockId)
+                                        } label: {
+                                            RettyIcons.plus(color: Color(rgb: theme.textDim), size: 12.5)
+                                                .frame(width: 24, height: 24)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else if !session.windows.isEmpty {
+                                        Text("\(session.windows.count)")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(Color(rgb: theme.textFaint))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Color(rgb: theme.sidebarHover)))
+                                    }
+                                }
+                                .padding(.horizontal, 9)
+                                .frame(height: 36)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(rowBg)
+                                )
+
+                                if showTabs {
+                                    SidebarVerticalTabsList(
+                                        host: host,
+                                        session: session,
+                                        isSessionSelected: isSel,
+                                        vm: vm,
+                                        onSelectTab: { vm.sessionSwitcherOpen = false }
+                                    )
+                                    .padding(.bottom, 4)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+            }
+        }
+        .background(Color(rgb: theme.sidebarBg))
+    }
+}
+
 private struct RecursiveSplitTreeView: View {
     let node: LayoutNodeState
     let host: HostState
@@ -832,6 +1262,7 @@ private struct RecursiveSplitTreeView: View {
     let anchorTiledBlockId: String?
     @ObservedObject var vm: RettyViewModel
     @ObservedObject var dragState: TabletDragState
+    var keyboardVisible: Bool = false
 
     @State private var dragRatio: Double? = nil
 
@@ -854,7 +1285,8 @@ private struct RecursiveSplitTreeView: View {
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
                             vm: vm,
-                            dragState: dragState
+                            dragState: dragState,
+                            keyboardVisible: keyboardVisible
                         )
                         .frame(width: beforeW)
 
@@ -896,7 +1328,8 @@ private struct RecursiveSplitTreeView: View {
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
                             vm: vm,
-                            dragState: dragState
+                            dragState: dragState,
+                            keyboardVisible: keyboardVisible
                         )
                         .frame(width: afterW)
                     }
@@ -912,7 +1345,8 @@ private struct RecursiveSplitTreeView: View {
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
                             vm: vm,
-                            dragState: dragState
+                            dragState: dragState,
+                            keyboardVisible: keyboardVisible
                         )
                         .frame(height: beforeH)
 
@@ -954,7 +1388,8 @@ private struct RecursiveSplitTreeView: View {
                             window: window,
                             anchorTiledBlockId: anchorTiledBlockId,
                             vm: vm,
-                            dragState: dragState
+                            dragState: dragState,
+                            keyboardVisible: keyboardVisible
                         )
                         .frame(height: afterH)
                     }
@@ -970,7 +1405,8 @@ private struct RecursiveSplitTreeView: View {
                 isFloating: false,
                 anchorTiledBlockId: anchorTiledBlockId,
                 vm: vm,
-                dragState: dragState
+                dragState: dragState,
+                keyboardVisible: keyboardVisible
             )
         }
     }
@@ -986,6 +1422,7 @@ private struct TabletPaneCardView: View {
     let anchorTiledBlockId: String?
     @ObservedObject var vm: RettyViewModel
     @ObservedObject var dragState: TabletDragState
+    var keyboardVisible: Bool = false
 
     var body: some View {
         let theme = vm.theme
@@ -1175,6 +1612,9 @@ private struct TabletPaneCardView: View {
                 resizeEvenWhenInactive: true,
                 fitWidth: true,
                 smoothScrolling: vm.smoothScrolling,
+                copyOnSelect: vm.copyOnSelect,
+                selectionActive: vm.selectionActive && focused,
+                keyboardVisible: keyboardVisible,
                 fontSizePt: vm.workspace.fontSize,
                 ctrlArmed: vm.ctrlArmed,
                 altArmed: vm.altArmed,
@@ -1182,7 +1622,18 @@ private struct TabletPaneCardView: View {
                     vm.ctrlArmed = false
                     vm.altArmed = false
                 },
-                onSelectionModeChanged: { vm.selectionActive = $0 },
+                onSelectionModeChanged: { active in
+                    if active && !focused {
+                        vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId, blockId: blockId)
+                    }
+                    vm.selectionActive = active
+                },
+                onTextCopied: { _ in
+                    vm.showToast(L10n.tr("pane.copied", lang: vm.appLanguage))
+                },
+                onToastMessage: { msg in
+                    vm.showToast(msg)
+                },
                 onFontSizeChanged: { vm.setFontSize($0) },
                 onFocusRequested: {
                     if !focused {

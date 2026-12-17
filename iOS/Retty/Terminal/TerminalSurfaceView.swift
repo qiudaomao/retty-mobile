@@ -1,13 +1,69 @@
 import Combine
 import CoreGraphics
 import CoreText
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+extension Notification.Name {
+    static let rettyKeyboardAccessoryFrameChanged = Notification.Name("RettyKeyboardAccessoryFrameChanged")
+}
+
+/// Custom `UIInputView` tracking its live screen-space top edge so views riding above the keyboard
+/// (such as iPhone's `SessionLayoutIndicatorBar`) never overlap the 46pt accessory bar even when
+/// iOS delivers a keyboard frame notification that omits `inputAccessoryView`.
+final class RettyAccessoryInputView: UIInputView {
+    static weak var active: RettyAccessoryInputView?
+    private var lastReportedScreenMinY: CGFloat = -1
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            Self.active = self
+            notifyFrameIfChanged()
+        } else if Self.active === self {
+            Self.active = nil
+            lastReportedScreenMinY = -1
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if window != nil {
+            Self.active = self
+            notifyFrameIfChanged()
+        }
+    }
+
+    private func notifyFrameIfChanged() {
+        guard window != nil, !isHidden, bounds.height > 1 else { return }
+        let minY = convert(bounds, to: nil).minY
+        if abs(minY - lastReportedScreenMinY) > 0.5 {
+            lastReportedScreenMinY = minY
+            NotificationCenter.default.post(name: .rettyKeyboardAccessoryFrameChanged, object: self)
+        }
+    }
+}
 
 /// Hardware-backed native iOS terminal surface rendering `libghostty-vt` frames from `retty-core`.
 /// Supports full CJK IME (`UITextInput`), hardware keyboard Kitty encoding, pixel-snapped coalesced
 /// cell backgrounds (zero seams on dark TUIs), Kitty Graphics, scrollback inertia, selection, and pinch zoom.
-final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegate {
+final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegate, PHPickerViewControllerDelegate {
+    /// Returns the highest (smallest Y) docked keyboard/accessory edge in `keyWindow` coordinates.
+    static func effectiveKeyboardTopInWindow(_ keyWindow: UIWindow, fallbackMinY: CGFloat) -> CGFloat {
+        guard let bar = RettyAccessoryInputView.active,
+              bar.window != nil,
+              !bar.isHidden,
+              bar.bounds.height > 1
+        else { return fallbackMinY }
+        let rectInScreen = bar.convert(bar.bounds, to: nil)
+        let rectInWin = keyWindow.convert(rectInScreen, from: nil)
+        if rectInWin.minY > 40 && rectInWin.minY < keyWindow.bounds.height - 1 {
+            return min(fallbackMinY, rectInWin.minY)
+        }
+        return fallbackMinY
+    }
     var hostId: String = ""
     var sessionId: String = ""
     var blockId: String = ""
@@ -39,11 +95,22 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             }
         }
     }
+    var copyOnSelect: Bool = true
+    var keyboardVisible: Bool = false {
+        didSet {
+            if !keyboardVisible && keyboardPanOffsetY != 0 {
+                keyboardPanOffsetY = 0
+                setNeedsDisplay()
+            }
+        }
+    }
     var ctrlArmed: Bool = false { didSet { updateAccessoryModButtons() } }
     var altArmed: Bool = false { didSet { updateAccessoryModButtons() } }
 
     var onConsumeStickyMods: (() -> Void)?
     var onSelectionModeChanged: ((Bool) -> Void)?
+    var onTextCopied: ((String) -> Void)?
+    var onToastMessage: ((String) -> Void)?
     var onFontSizeChanged: ((Float) -> Void)?
     var onOpenUrl: ((URL) -> Void)?
     var onOpenTerminalLink: ((DetectedTerminalLink) -> Void)?
@@ -60,8 +127,15 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     private var cellHeight: CGFloat = 17
     private var ascentPt: CGFloat = 13
     private var baselineOffset: CGFloat = 13
+    private enum SelectionHandle { case start, end }
     private var panX: CGFloat = 0
     private var selecting: Bool = false
+    private var isDraggingSelection: Bool = false
+    private var draggingHandle: SelectionHandle? = nil
+    private var lastSelectionDragPt: CGPoint = .zero
+    private var selectionAutoScrollTimer: Timer?
+    private var selectionAutoScrollDelta: Int32 = 0
+    private var pendingResizeAfterSelection: Bool = false
     private var lastSentCols: UInt16 = 0
     private var lastSentRows: UInt16 = 0
     private var padH: CGFloat = 8
@@ -75,6 +149,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     private var resizeWorkItem: DispatchWorkItem?
     private var scrollAccumPt: CGFloat = 0
     private var visualScrollOffsetY: CGFloat = 0
+    private var keyboardPanOffsetY: CGFloat = 0
     private var lastScrollCol: UInt16 = 0
     private var lastScrollRow: UInt16 = 0
     private var flingVelocityPtPerSec: CGFloat = 0
@@ -157,6 +232,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         let ok = super.becomeFirstResponder()
         if ok {
             Self.activeKeyboardOwner = self
+            reclaimWidthIfNeeded()
         }
         return ok
     }
@@ -184,18 +260,27 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         displayLink?.invalidate()
         fallbackTimer?.invalidate()
+        selectionAutoScrollTimer?.invalidate()
         dirtyCancellable?.cancel()
     }
 
     private func commonInit() {
         isOpaque = true
-        contentMode = .redraw
+        contentMode = .topLeft
         clipsToBounds = true
         kittyCache.countLimit = 16
         updateFontMetrics()
         setupGestures()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
 
         dirtyCancellable = RettyBridge.shared.terminalDirty
             .receive(on: DispatchQueue.main)
@@ -235,14 +320,16 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     // so horizontal swipes ALWAYS pass straight through to the outer TabView pane/tab pager.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGesture, let pan = panGesture {
-            if selecting { return true }
+            if selecting && hitTestSelectionHandle(pan.location(in: self)) != nil {
+                return true
+            }
             // Never steal left-edge swipes from UINavigationController's interactive pop gesture
-            if pan.location(in: self).x < 28 { return false }
+            if !selecting && pan.location(in: self).x < 28 { return false }
             let v = pan.velocity(in: self)
             if fitWidth {
-                return abs(v.y) > abs(v.x) * 1.25 && abs(v.y) > 5
+                return abs(v.y) > abs(v.x) * 1.15 && abs(v.y) > 5
             } else {
-                if abs(v.y) > abs(v.x) * 1.25 { return true }
+                if abs(v.y) > abs(v.x) * 1.15 { return true }
                 if abs(v.x) > abs(v.y) * 1.25, let f = frameData {
                     let maxPan = max(0, CGFloat(f.cols) * cellWidth - bounds.width + padH * 2)
                     if maxPan <= 1 { return false }
@@ -269,7 +356,12 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             lastSentCols = 0
             lastSentRows = 0
             panX = 0
+            keyboardPanOffsetY = 0
             selecting = false
+            isDraggingSelection = false
+            draggingHandle = nil
+            pendingResizeAfterSelection = false
+            stopSelectionAutoScroll()
             stopFling()
             RettyBridge.shared.ensureTerminal(hostId: hostId, sessionId: sessionId, blockId: blockId)
             refreshFrame(force: true)
@@ -347,6 +439,29 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         }
     }
 
+    @objc private func handleWillEnterForeground() {
+        reclaimWidthIfNeeded()
+    }
+
+    private func desiredGridSize() -> (cols: UInt16, rows: UInt16)? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let usableW = max(bounds.width - padH * 2, 1)
+        let usableH = max(bounds.height - padV * 2, 1)
+        let cols = UInt16(min(max(Int(floor(usableW / cellWidth)), 24), 400))
+        let rows = UInt16(min(max(Int(floor(usableH / cellHeight)), 5), 200))
+        return (cols, rows)
+    }
+
+    /// Reclaims exact full viewport width whenever the remote PTY was resized by another client
+    /// (e.g. Retty Desktop / iPad) or attached at a stale width, triggered on user interaction or reconnect.
+    private func reclaimWidthIfNeeded() {
+        guard (isActivePane || resizeEvenWhenInactive), fitWidth, !selecting else { return }
+        guard let (cols, _) = desiredGridSize() else { return }
+        if let f = frameData, f.cols != Int(cols) {
+            scheduleResize(immediate: true)
+        }
+    }
+
     func refreshFrame(force: Bool = false) {
         guard !hostId.isEmpty, !blockId.isEmpty else { return }
         guard let data = RettyBridge.shared.readTerminalFrame(
@@ -355,8 +470,14 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             lastGen: force ? 0 : lastFrameGen
         ) else { return }
         guard let decoded = TerminalFrame.decode(data) else { return }
+        let prevStatus = frameData?.statusCode
         frameData = decoded
         lastFrameGen = decoded.frameGen
+        // When a stream finishes attaching/reconnecting and delivers its initial snapshot,
+        // ensure the remote PTY is resized to our exact viewport width if it attached at another client's size.
+        if prevStatus != 1 && decoded.statusCode == 1 {
+            reclaimWidthIfNeeded()
+        }
         setNeedsDisplay()
     }
 
@@ -376,39 +497,94 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     private func performResizeIfNeeded() {
         guard (isActivePane || resizeEvenWhenInactive), fitWidth, bounds.width > 0, bounds.height > 0 else { return }
         guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
-        let usableW = max(bounds.width - padH * 2, 1)
-        let usableH = max(bounds.height - padV * 2, 1)
-        let cols = UInt16(min(max(Int(floor(usableW / cellWidth)), 24), 400))
-        let rows = UInt16(min(max(Int(floor(usableH / cellHeight)), 5), 200))
-        let frameMatches = frameData.map { $0.cols == Int(cols) && $0.rows == Int(rows) } ?? false
-        if cols == lastSentCols && rows == lastSentRows && frameMatches { return }
+        // Never resize the remote PTY while the user is selecting text in scrollback,
+        // because PTY reflow snaps the viewport back to the bottom.
+        if selecting {
+            pendingResizeAfterSelection = true
+            return
+        }
+        guard let (cols, rows) = desiredGridSize() else { return }
+        let remoteColsMatch = frameData.map { $0.cols == Int(cols) } ?? (lastSentCols == cols)
+        // When the soft keyboard pops up and the remote PTY's width ALREADY matches our viewport,
+        // skip sending a height-only SIGWINCH resize so shells/TUIs don't clear & redraw with a flash.
+        // If remote width drifted (e.g. resized by Desktop), reclaim full width while preserving full-height rows.
+        if keyboardVisible && remoteColsMatch && lastSentCols == cols && lastSentRows > 0 {
+            return
+        }
+        let targetRows: UInt16 = (keyboardVisible && lastSentRows > 0) ? lastSentRows : rows
+        let frameMatches = frameData.map { $0.cols == Int(cols) && $0.rows == Int(targetRows) } ?? false
+        if cols == lastSentCols && targetRows == lastSentRows && frameMatches { return }
         lastSentCols = cols
-        lastSentRows = rows
+        lastSentRows = targetRows
         let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
         RettyBridge.shared.resizeTerminal(
             hostId: hostId,
             sessionId: sessionId,
             blockId: blockId,
             cols: cols,
-            rows: rows,
+            rows: targetRows,
             cellW: UInt32(max((cellWidth * scale).rounded(), 4)),
             cellH: UInt32(max((cellHeight * scale).rounded(), 8)),
             takeOver: true
         )
     }
 
-    private func effectiveVerticalOriginY(frame f: TerminalFrame) -> CGFloat {
-        // Keep the active cursor / bottom prompt visible if the remote PTY is temporarily taller
-        // than our view bounds (e.g. mid-split-drag or while a remote resize is in flight).
-        let baseY = padV + visualScrollOffsetY
+    private func lastNonEmptyRow(frame f: TerminalFrame) -> Int {
+        let cols = f.cols
+        let rows = f.rows
+        let totalCells = f.cellOffsets.count
+        guard cols > 0, rows > 0, totalCells > 0 else { return -1 }
+        for r in stride(from: rows - 1, through: 0, by: -1) {
+            let rowStart = r * cols
+            for c in 0..<cols {
+                let idx = rowStart + c
+                if idx >= totalCells { break }
+                let flags = f.cellFlags[idx]
+                if (flags & CellFlags.inverse) != 0 { return r }
+                if (flags & CellFlags.bgCustom) != 0 && f.cellBg[idx] != f.defaultBg { return r }
+                if (flags & CellFlags.invisible) == 0 && f.cellLens[idx] > 0 {
+                    if let b = f.cellAsciiByte(idx), b == 0x20 { continue }
+                    return r
+                }
+            }
+        }
+        return -1
+    }
+
+    private func maxKeyboardOverflowY(frame f: TerminalFrame) -> CGFloat {
         let visibleBottom = bounds.height - padV
-        guard visibleBottom > padV, f.viewportActive, f.rows > 0 else { return baseY }
+        guard visibleBottom > padV, f.viewportActive, f.rows > 0 else { return 0 }
         let contentH = CGFloat(f.rows) * cellHeight
-        guard padV + contentH > visibleBottom + 1 else { return baseY }
-        let targetRow = max(0, min(f.rows - 1, f.cursorY))
-        let cursorBottom = padV + CGFloat(targetRow + 1) * cellHeight
-        if cursorBottom > visibleBottom {
-            return baseY - (cursorBottom - visibleBottom)
+        guard padV + contentH > visibleBottom + 1 else { return 0 }
+        let visibleRows = max(1, Int(floor((visibleBottom - padV) / cellHeight)))
+        let lastContent = lastNonEmptyRow(frame: f)
+        let cursorRow = min(max(f.cursorY, 0), f.rows - 1)
+        let targetRow: Int
+        if f.cursorVisible {
+            let bottomRow = max(cursorRow, lastContent)
+            if bottomRow - cursorRow < max(1, visibleRows - 1) {
+                // Keep both the cursor AND the bottom-most content/footer row completely visible above the keyboard
+                targetRow = bottomRow
+            } else {
+                // Cursor is high above the bottom (e.g. editing near top of vim); keep cursor in view
+                targetRow = min(f.rows - 1, cursorRow + (f.isAltScreen ? 2 : 1))
+            }
+        } else {
+            targetRow = lastContent >= 0 ? lastContent : cursorRow
+        }
+        let targetBottom = padV + CGFloat(targetRow + 1) * cellHeight
+        return max(0, targetBottom - visibleBottom)
+    }
+
+    private func effectiveVerticalOriginY(frame f: TerminalFrame) -> CGFloat {
+        // Keep the active cursor / bottom prompt visible if the remote PTY is taller than our
+        // current view bounds (e.g. while the soft keyboard is up or mid-split-drag) without
+        // sending a flashing remote SIGWINCH resize.
+        let baseY = padV + visualScrollOffsetY
+        let overflow = maxKeyboardOverflowY(frame: f)
+        if overflow > 0 {
+            let clampedPan = min(max(keyboardPanOffsetY, 0), overflow)
+            return baseY - overflow + clampedPan
         }
         return baseY
     }
@@ -468,6 +644,8 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
         if !isFirstResponder {
             becomeFirstResponder()
+        } else {
+            reclaimWidthIfNeeded()
         }
     }
 
@@ -496,6 +674,97 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         return nil
     }
 
+    private func normalizedSelectionBounds(frame f: TerminalFrame) -> (sc: Int, sr: Int, ec: Int, er: Int)? {
+        guard f.hasSelection else { return nil }
+        var sc = f.selStartCol
+        var sr = f.selStartRow
+        var ec = f.selEndCol
+        var er = f.selEndRow
+        if sr > er || (sr == er && sc > ec) {
+            swap(&sr, &er)
+            swap(&sc, &ec)
+        }
+        return (sc, sr, ec, er)
+    }
+
+    private func selectionHandlePoints(frame f: TerminalFrame) -> (start: CGPoint, end: CGPoint)? {
+        guard let b = normalizedSelectionBounds(frame: f) else { return nil }
+        let ox = padH - panX
+        let oy = effectiveVerticalOriginY(frame: f)
+        let startPt = CGPoint(
+            x: ox + CGFloat(b.sc) * cellWidth,
+            y: oy + CGFloat(b.sr) * cellHeight - 4
+        )
+        let endPt = CGPoint(
+            x: ox + CGFloat(b.ec + 1) * cellWidth,
+            y: oy + CGFloat(b.er + 1) * cellHeight + 4
+        )
+        return (startPt, endPt)
+    }
+
+    private func hitTestSelectionHandle(_ pt: CGPoint) -> SelectionHandle? {
+        guard let f = frameData, let handles = selectionHandlePoints(frame: f) else { return nil }
+        let dStart = hypot(pt.x - handles.start.x, pt.y - handles.start.y)
+        let dEnd = hypot(pt.x - handles.end.x, pt.y - handles.end.y)
+        let hitRadius: CGFloat = 30
+        if dStart <= hitRadius || dEnd <= hitRadius {
+            return dStart < dEnd ? .start : .end
+        }
+        return nil
+    }
+
+    private func copyCurrentSelectionIfEnabled() {
+        guard copyOnSelect else { return }
+        if let txt = RettyBridge.shared.selectionText(hostId: hostId, blockId: blockId), !txt.isEmpty {
+            UIPasteboard.general.string = txt
+            trackpadHaptics.selectionChanged()
+            onTextCopied?(txt)
+        }
+    }
+
+    private func updateSelectionAutoScroll(for pt: CGPoint) {
+        let edgeZone: CGFloat = 44
+        let delta: Int32
+        if pt.y < edgeZone {
+            delta = pt.y < 16 ? -2 : -1
+        } else if pt.y > bounds.height - edgeZone {
+            delta = pt.y > bounds.height - 16 ? 2 : 1
+        } else {
+            delta = 0
+        }
+        selectionAutoScrollDelta = delta
+        if delta == 0 {
+            stopSelectionAutoScroll()
+            return
+        }
+        if selectionAutoScrollTimer == nil {
+            selectionAutoScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
+                guard let self, self.isDraggingSelection, self.selectionAutoScrollDelta != 0 else {
+                    self?.stopSelectionAutoScroll()
+                    return
+                }
+                let (col, row) = self.pointToCell(self.lastSelectionDragPt)
+                RettyBridge.shared.scrollTerminal(
+                    hostId: self.hostId,
+                    sessionId: self.sessionId,
+                    blockId: self.blockId,
+                    col: col,
+                    row: row,
+                    deltaLines: self.selectionAutoScrollDelta
+                )
+                let (uCol, uRow) = self.pointToCell(self.lastSelectionDragPt)
+                RettyBridge.shared.selectionUpdate(hostId: self.hostId, blockId: self.blockId, col: uCol, row: uRow)
+                self.refreshFrame(force: true)
+            }
+        }
+    }
+
+    private func stopSelectionAutoScroll() {
+        selectionAutoScrollTimer?.invalidate()
+        selectionAutoScrollTimer = nil
+        selectionAutoScrollDelta = 0
+    }
+
     @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
         let pt = gr.location(in: self)
         let (col, row) = pointToCell(pt)
@@ -503,12 +772,25 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         case .began:
             stopFling()
             selecting = true
+            isDraggingSelection = true
+            draggingHandle = .end
+            lastSelectionDragPt = pt
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onSelectionModeChanged?(true)
             RettyBridge.shared.selectionBegin(hostId: hostId, blockId: blockId, col: col, row: row, granularity: 1)
             refreshFrame(force: true)
         case .changed:
+            lastSelectionDragPt = pt
             RettyBridge.shared.selectionUpdate(hostId: hostId, blockId: blockId, col: col, row: row)
             refreshFrame(force: true)
+            updateSelectionAutoScroll(for: pt)
+        case .ended, .cancelled, .failed:
+            stopSelectionAutoScroll()
+            isDraggingSelection = false
+            draggingHandle = nil
+            if gr.state == .ended {
+                copyCurrentSelectionIfEnabled()
+            }
         default:
             break
         }
@@ -519,17 +801,50 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         let trans = gr.translation(in: self)
         gr.setTranslation(.zero, in: self)
 
-        if selecting {
-            let (col, row) = pointToCell(pt)
-            RettyBridge.shared.selectionUpdate(hostId: hostId, blockId: blockId, col: col, row: row)
-            refreshFrame(force: true)
-            return
-        }
-
         if gr.state == .began {
             stopFling()
+            if selecting, let handle = hitTestSelectionHandle(pt) {
+                isDraggingSelection = true
+                draggingHandle = handle
+                lastSelectionDragPt = pt
+                if handle == .start, let f = frameData, let b = normalizedSelectionBounds(frame: f) {
+                    // Anchor at the opposite end so dragging the start handle extends from the start
+                    RettyBridge.shared.selectionBegin(
+                        hostId: hostId,
+                        blockId: blockId,
+                        col: UInt16(max(0, b.ec)),
+                        row: UInt16(max(0, b.er)),
+                        granularity: 0
+                    )
+                    let (col, row) = pointToCell(pt)
+                    RettyBridge.shared.selectionUpdate(hostId: hostId, blockId: blockId, col: col, row: row)
+                    refreshFrame(force: true)
+                }
+                return
+            }
             scrollAccumPt = 0
             visualScrollOffsetY = 0
+        }
+
+        if isDraggingSelection {
+            switch gr.state {
+            case .changed:
+                lastSelectionDragPt = pt
+                let (col, row) = pointToCell(pt)
+                RettyBridge.shared.selectionUpdate(hostId: hostId, blockId: blockId, col: col, row: row)
+                refreshFrame(force: true)
+                updateSelectionAutoScroll(for: pt)
+            case .ended, .cancelled, .failed:
+                stopSelectionAutoScroll()
+                isDraggingSelection = false
+                draggingHandle = nil
+                if gr.state == .ended {
+                    copyCurrentSelectionIfEnabled()
+                }
+            default:
+                break
+            }
+            return
         }
 
         // Desktop-Width horizontal pan
@@ -541,7 +856,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             return
         }
 
-        // Vertical scroll (natural touch direction: dragging finger down -> negative delta -> scroll up into history)
+        // Vertical scroll (works seamlessly both normally AND while selection is active!)
         let (col, row) = pointToCell(pt)
         lastScrollCol = col
         lastScrollRow = row
@@ -558,10 +873,34 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     }
 
     private func applyVerticalScrollDelta(_ deltaPt: CGFloat, col: UInt16, row: UInt16) {
+        // If the active screen is vertically shifted above the keyboard, let local pan smoothly
+        // reveal upper active rows (especially when scrollbackRows == 0) before scrolling scrollback.
+        var remainingPt = deltaPt
+        if let f = frameData, !f.mouseTracking, !f.isAltScreen {
+            let overflow = maxKeyboardOverflowY(frame: f)
+            if overflow > 0 {
+                if remainingPt < 0 && f.viewportActive && keyboardPanOffsetY < overflow {
+                    // Swiping down to see lines above: reveal hidden top rows of active screen first
+                    let take = min(-remainingPt, overflow - keyboardPanOffsetY)
+                    keyboardPanOffsetY += take
+                    remainingPt += take
+                    setNeedsDisplay()
+                    if abs(remainingPt) < 0.01 { return }
+                } else if remainingPt > 0 && f.viewportActive && keyboardPanOffsetY > 0 {
+                    // Swiping up to return toward cursor: pan back down first
+                    let take = min(remainingPt, keyboardPanOffsetY)
+                    keyboardPanOffsetY -= take
+                    remainingPt -= take
+                    setNeedsDisplay()
+                    if abs(remainingPt) < 0.01 { return }
+                }
+            }
+        }
+
         let isNormalScrollback = frameData.map { !$0.mouseTracking && !$0.isAltScreen && $0.scrollbackRows > 0 } ?? false
         let stepH = (smoothScrolling && !isNormalScrollback) ? max(cellHeight * 0.8, 10) : cellHeight
 
-        scrollAccumPt += deltaPt
+        scrollAccumPt += remainingPt
         let lines = Int32(scrollAccumPt / stepH)
         if lines != 0 {
             scrollAccumPt -= CGFloat(lines) * stepH
@@ -578,8 +917,9 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
         if smoothScrolling && isNormalScrollback, let f = frameData {
             // Clamp sub-line offset cleanly at top/bottom bounds of scrollback
+            // (viewportOffset == 0 is top of scrollback, viewportActive is bottom)
             let atBottom = f.viewportActive && scrollAccumPt > 0
-            let atTop = f.viewportOffset >= f.scrollbackRows && scrollAccumPt < 0
+            let atTop = f.viewportOffset == 0 && scrollAccumPt < 0
             if atBottom || atTop {
                 scrollAccumPt = 0
                 visualScrollOffsetY = 0
@@ -639,13 +979,34 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         }
     }
 
+    func syncSelectionActive(_ active: Bool) {
+        if !active && selecting {
+            selecting = false
+            isDraggingSelection = false
+            draggingHandle = nil
+            stopSelectionAutoScroll()
+            refreshFrame(force: true)
+            if pendingResizeAfterSelection {
+                pendingResizeAfterSelection = false
+                scheduleResize(immediate: false)
+            }
+        }
+    }
+
     func clearSelection() {
+        stopSelectionAutoScroll()
+        isDraggingSelection = false
+        draggingHandle = nil
         if selecting {
             selecting = false
             onSelectionModeChanged?(false)
         }
         RettyBridge.shared.selectionClear(hostId: hostId, blockId: blockId)
         refreshFrame(force: true)
+        if pendingResizeAfterSelection {
+            pendingResizeAfterSelection = false
+            scheduleResize(immediate: false)
+        }
     }
 
     // MARK: - Keyboard & IME Input
@@ -661,11 +1022,20 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             markedTextBuffer.removeLast()
             return
         }
+        if keyboardPanOffsetY != 0 {
+            keyboardPanOffsetY = 0
+            setNeedsDisplay()
+        }
         RettyBridge.shared.sendKey(hostId: hostId, sessionId: sessionId, blockId: blockId, keyName: "backspace", mods: 0)
     }
 
     private func sendTextWithStickyMods(_ raw: String) {
         guard !raw.isEmpty, !hostId.isEmpty, !blockId.isEmpty else { return }
+        reclaimWidthIfNeeded()
+        if keyboardPanOffsetY != 0 {
+            keyboardPanOffsetY = 0
+            setNeedsDisplay()
+        }
         let normalized = raw.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
         if (ctrlArmed || altArmed) && normalized.count == 1 {
             var mods: UInt16 = 0
@@ -690,6 +1060,15 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         var handled = false
         for press in presses {
             guard let key = press.key else { continue }
+            // Hardware Cmd+V -> paste clipboard image or text directly into terminal
+            if key.modifierFlags.contains(.command),
+               !key.modifierFlags.contains(.control),
+               !key.modifierFlags.contains(.alternate),
+               key.charactersIgnoringModifiers.lowercased() == "v" {
+                pasteFromClipboard()
+                handled = true
+                continue
+            }
             // Let system/app Cmd shortcuts and any user-bound Ctrl/Alt app shortcuts pass through to `.commands`
             if key.modifierFlags.contains(.command) || ActiveShortcutRegistry.shared.contains(key) { continue }
             var mods: UInt16 = 0
@@ -783,7 +1162,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         guard let f = frameData else { return CGRect(x: padH, y: padV, width: 2, height: cellHeight) }
         return CGRect(
             x: padH - panX + CGFloat(f.cursorX) * cellWidth,
-            y: padV + CGFloat(f.cursorY) * cellHeight,
+            y: effectiveVerticalOriginY(frame: f) + CGFloat(f.cursorY) * cellHeight,
             width: 2,
             height: cellHeight
         )
@@ -844,7 +1223,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
     // MARK: - Keyboard Accessory Bar
     private func buildAccessoryBar() -> UIView {
-        let bar = UIInputView(
+        let bar = RettyAccessoryInputView(
             frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 46),
             inputViewStyle: .keyboard
         )
@@ -955,10 +1334,12 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         ])
         stack.addArrangedSubview(arrowPad)
 
-        // Paste, Interrupt, EOF, Clear, & quick shell symbols
+        // Paste (supports both clipboard images & text), Photo Picker, Interrupt, EOF, Clear, & quick shell symbols
         _ = addSymbol("doc.on.clipboard", pointSize: 14) { [weak self] in
-            guard let self, let str = UIPasteboard.general.string, !str.isEmpty else { return }
-            RettyBridge.shared.sendPaste(hostId: self.hostId, sessionId: self.sessionId, blockId: self.blockId, text: str)
+            self?.pasteFromClipboard()
+        }
+        _ = addSymbol("photo", pointSize: 14) { [weak self] in
+            self?.presentPhotoPicker()
         }
         _ = addTextChip("^C", minWidth: 36) { [weak self] in self?.sendNamedKey("c", mods: 2) }
         _ = addTextChip("^D", minWidth: 36) { [weak self] in self?.sendNamedKey("d", mods: 2) }
@@ -1001,11 +1382,184 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     }
 
     private func sendNamedKey(_ name: String, mods: UInt16) {
+        if keyboardPanOffsetY != 0 {
+            keyboardPanOffsetY = 0
+            setNeedsDisplay()
+        }
         RettyBridge.shared.sendKey(hostId: hostId, sessionId: sessionId, blockId: blockId, keyName: name, mods: mods)
     }
 
     private func sendRaw(_ text: String) {
+        if keyboardPanOffsetY != 0 {
+            keyboardPanOffsetY = 0
+            setNeedsDisplay()
+        }
         RettyBridge.shared.sendText(hostId: hostId, sessionId: sessionId, blockId: blockId, text: text)
+    }
+
+    // MARK: - Clipboard Paste (Images + Text) & Photo Library Upload
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) {
+            return UIPasteboard.general.hasImages || UIPasteboard.general.hasStrings
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        pasteFromClipboard()
+    }
+
+    func pasteFromClipboard() {
+        guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
+        if keyboardPanOffsetY != 0 {
+            keyboardPanOffsetY = 0
+            setNeedsDisplay()
+        }
+
+        let pb = UIPasteboard.general
+        let textStr = pb.string
+        let hasNonEmptyText = !(textStr?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+
+        // Prefer image upload when clipboard contains an image and no plain text (e.g. screenshots,
+        // Photos "Copy Photo", Safari "Copy Image", or Universal Clipboard image from Mac).
+        if pb.hasImages && !hasNonEmptyText {
+            if let (name, data) = extractPasteboardImage(pb) {
+                uploadImageAttachment(name: name, data: data)
+                return
+            }
+        }
+
+        if let str = textStr, !str.isEmpty {
+            RettyBridge.shared.sendPaste(hostId: hostId, sessionId: sessionId, blockId: blockId, text: str)
+            return
+        }
+
+        // Fallback: clipboard had an image alongside empty/whitespace string
+        if let (name, data) = extractPasteboardImage(pb) {
+            uploadImageAttachment(name: name, data: data)
+        }
+    }
+
+    private func extractPasteboardImage(_ pb: UIPasteboard) -> (String, Data)? {
+        let stamp = Int(Date().timeIntervalSince1970)
+        // Prefer direct encoded bytes to avoid re-encoding loss or overhead when already compact
+        let directTypes: [(String, String)] = [
+            (UTType.png.identifier, "png"),
+            (UTType.jpeg.identifier, "jpg"),
+            (UTType.gif.identifier, "gif"),
+            (UTType.webP.identifier, "webp"),
+        ]
+        for (uti, ext) in directTypes {
+            if let raw = pb.data(forPasteboardType: uti), !raw.isEmpty, raw.count <= 10 * 1024 * 1024 {
+                return ("clipboard-\(stamp).\(ext)", raw)
+            }
+        }
+        if let img = pb.image {
+            return encodeUIImageForUpload(img, baseName: "clipboard-\(stamp)")
+        }
+        return nil
+    }
+
+    private func encodeUIImageForUpload(_ image: UIImage, baseName: String) -> (String, Data)? {
+        if let png = image.pngData(), !png.isEmpty, png.count <= 6 * 1024 * 1024 {
+            return ("\(baseName).png", png)
+        }
+        if let jpg = image.jpegData(compressionQuality: 0.88), !jpg.isEmpty {
+            return ("\(baseName).jpg", jpg)
+        }
+        if let png = image.pngData(), !png.isEmpty {
+            return ("\(baseName).png", png)
+        }
+        return nil
+    }
+
+    private func uploadImageAttachment(name: String, data: Data) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onToastMessage?(L10n.tr("pane.uploading_image"))
+        RettyBridge.shared.attachFile(
+            hostId: hostId,
+            sessionId: sessionId,
+            blockId: blockId,
+            name: name,
+            data: data
+        )
+    }
+
+    private func topPresentingViewController() -> UIViewController? {
+        var vc = window?.rootViewController
+        while let presented = vc?.presentedViewController {
+            vc = presented
+        }
+        return vc
+    }
+
+    private func presentPhotoPicker() {
+        guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
+        guard let presenter = topPresentingViewController() else { return }
+        var cfg = PHPickerConfiguration()
+        cfg.filter = .images
+        cfg.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: cfg)
+        picker.delegate = self
+        presenter.present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let result = results.first else { return }
+        let provider = result.itemProvider
+        let stamp = Int(Date().timeIntervalSince1970)
+        let hostId = self.hostId
+        let sessionId = self.sessionId
+        let blockId = self.blockId
+
+        if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
+                if let data, !data.isEmpty {
+                    let ext: String = {
+                        if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) { return "png" }
+                        if provider.hasItemConformingToTypeIdentifier(UTType.gif.identifier) { return "gif" }
+                        if provider.hasItemConformingToTypeIdentifier(UTType.webP.identifier) { return "webp" }
+                        return "jpg"
+                    }()
+                    // Convert HEIC/TIFF or huge files to standard JPEG/PNG so remote CLI tools & viewers read them cleanly
+                    let isStandard = (ext == "png" || ext == "gif" || ext == "webp")
+                        || provider.hasItemConformingToTypeIdentifier(UTType.jpeg.identifier)
+                    let uploadPayload: (String, Data)?
+                    if isStandard && data.count <= 8 * 1024 * 1024 {
+                        uploadPayload = ("photo-\(stamp).\(ext)", data)
+                    } else if let img = UIImage(data: data) {
+                        uploadPayload = self?.encodeUIImageForUpload(img, baseName: "photo-\(stamp)")
+                    } else {
+                        uploadPayload = ("photo-\(stamp).\(ext)", data)
+                    }
+                    if let (name, payload) = uploadPayload {
+                        DispatchQueue.main.async {
+                            guard let self else { return }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            self.onToastMessage?(L10n.tr("pane.uploading_image"))
+                            RettyBridge.shared.attachFile(
+                                hostId: hostId,
+                                sessionId: sessionId,
+                                blockId: blockId,
+                                name: name,
+                                data: payload
+                            )
+                        }
+                        return
+                    }
+                }
+                if provider.canLoadObject(ofClass: UIImage.self) {
+                    provider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
+                        guard let img = obj as? UIImage else { return }
+                        DispatchQueue.main.async {
+                            guard let self, let (name, payload) = self.encodeUIImageForUpload(img, baseName: "photo-\(stamp)") else { return }
+                            self.uploadImageAttachment(name: name, data: payload)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Kitty Graphics Image Cache
@@ -1079,6 +1633,17 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
         let ox = padH - panX
         let oy = effectiveVerticalOriginY(frame: f)
+
+        // Clip terminal grid cleanly above the bottom padV strip so no line can ever bleed
+        // into the bottom margin or overlap the bottom tab layout indicator bar.
+        ctx.saveGState()
+        let contentClip = CGRect(
+            x: 0,
+            y: 0,
+            width: bounds.width,
+            height: max(0, bounds.height - padV)
+        )
+        ctx.clip(to: contentClip)
 
         // Layer 0: Kitty images below backgrounds
         drawKittyLayer(ctx, frame: f, targetLayer: 0, ox: ox, oy: oy)
@@ -1155,7 +1720,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             }
         }
 
-        // Pass 3: Selection highlight
+        // Pass 3: Selection highlight (handles drawn after restoring clip so knobs on last row stay crisp)
         if f.hasSelection {
             ctx.setFillColor(UIColor(rgb: 0x5B9BF8, alpha: 0.34).cgColor)
             for r in 0..<rows {
@@ -1303,6 +1868,42 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             }
         }
 
+        // Restore contentClip before drawing selection handles so knobs on the bottom row remain unclipped
+        ctx.restoreGState()
+
+        if f.hasSelection, selecting, let b = normalizedSelectionBounds(frame: f), let handles = selectionHandlePoints(frame: f) {
+            let accent = UIColor(rgb: 0x5B9BF8)
+            let stemW: CGFloat = 2.0
+            let dotR: CGFloat = 5.0
+            ctx.saveGState()
+            ctx.setShouldAntialias(true)
+            ctx.setFillColor(accent.cgColor)
+            ctx.fill(CGRect(
+                x: handles.start.x - stemW * 0.5,
+                y: oy + CGFloat(b.sr) * cellHeight,
+                width: stemW,
+                height: cellHeight
+            ))
+            let startDot = CGRect(x: handles.start.x - dotR, y: handles.start.y - dotR, width: dotR * 2, height: dotR * 2)
+            ctx.fillEllipse(in: startDot)
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.9).cgColor)
+            ctx.setLineWidth(1.25)
+            ctx.strokeEllipse(in: startDot.insetBy(dx: 0.6, dy: 0.6))
+
+            ctx.setFillColor(accent.cgColor)
+            ctx.fill(CGRect(
+                x: handles.end.x - stemW * 0.5,
+                y: oy + CGFloat(b.er) * cellHeight,
+                width: stemW,
+                height: cellHeight
+            ))
+            let endDot = CGRect(x: handles.end.x - dotR, y: handles.end.y - dotR, width: dotR * 2, height: dotR * 2)
+            ctx.fillEllipse(in: endDot)
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.9).cgColor)
+            ctx.strokeEllipse(in: endDot.insetBy(dx: 0.6, dy: 0.6))
+            ctx.restoreGState()
+        }
+
         // Subtle connecting hint before live stream arrives
         if f.statusCode != 1 && f.utf8.isEmpty {
             let msg: String = {
@@ -1431,11 +2032,16 @@ struct LiveTerminalView: UIViewRepresentable {
     var resizeEvenWhenInactive: Bool = false
     let fitWidth: Bool
     let smoothScrolling: Bool
+    var copyOnSelect: Bool = true
+    var selectionActive: Bool = false
+    var keyboardVisible: Bool = false
     let fontSizePt: Float
     let ctrlArmed: Bool
     let altArmed: Bool
     let onConsumeStickyMods: () -> Void
     let onSelectionModeChanged: (Bool) -> Void
+    var onTextCopied: ((String) -> Void)? = nil
+    var onToastMessage: ((String) -> Void)? = nil
     let onFontSizeChanged: (Float) -> Void
     let onFocusRequested: (() -> Void)?
     let onToggleCtrl: () -> Void
@@ -1456,10 +2062,14 @@ struct LiveTerminalView: UIViewRepresentable {
         v.resizeEvenWhenInactive = resizeEvenWhenInactive
         v.fitWidth = fitWidth
         v.smoothScrolling = smoothScrolling
+        v.copyOnSelect = copyOnSelect
+        v.keyboardVisible = keyboardVisible
         v.ctrlArmed = ctrlArmed
         v.altArmed = altArmed
         v.onConsumeStickyMods = onConsumeStickyMods
         v.onSelectionModeChanged = onSelectionModeChanged
+        v.onTextCopied = onTextCopied
+        v.onToastMessage = onToastMessage
         v.onFontSizeChanged = onFontSizeChanged
         v.onFocusRequested = onFocusRequested
         v.onToggleCtrl = onToggleCtrl
@@ -1467,6 +2077,7 @@ struct LiveTerminalView: UIViewRepresentable {
         v.onClearTerminal = onClearTerminal
         v.onOpenTerminalLink = onOpenTerminalLink
         v.onOpenKittyImage = onOpenKittyImage
+        v.syncSelectionActive(selectionActive)
         v.setFontSizePt(CGFloat(fontSizePt))
         v.bind(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId, active: isActive)
     }

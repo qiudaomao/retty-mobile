@@ -1,5 +1,7 @@
 package com.retty.mobile.terminal
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -35,6 +37,7 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -75,10 +78,22 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 invalidate()
             }
         }
+    var copyOnSelect: Boolean = true
+    var keyboardVisible: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (!value && keyboardPanOffsetY != 0f) {
+                    keyboardPanOffsetY = 0f
+                    invalidate()
+                }
+            }
+        }
     var ctrlArmed: Boolean = false
     var altArmed: Boolean = false
     var onConsumeStickyMods: (() -> Unit)? = null
     var onSelectionModeChanged: ((Boolean) -> Unit)? = null
+    var onTextCopied: ((String) -> Unit)? = null
     var onFontSizeChanged: ((Float) -> Unit)? = null
     var onOpenUrl: ((String) -> Unit)? = null
     var onOpenTerminalLink: ((DetectedTerminalLink) -> Unit)? = null
@@ -91,9 +106,18 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private var cellWidth: Float = 20f
     private var cellHeight: Float = 40f
     private var baselineOffset: Float = 30f
+    private enum class SelectionHandle { START, END }
     private var panX: Float = 0f
     private var visualScrollOffsetY: Float = 0f
+    private var keyboardPanOffsetY: Float = 0f
     private var selecting: Boolean = false
+    private var isDraggingSelection: Boolean = false
+    private var draggingHandle: SelectionHandle? = null
+    private var lastSelectionDragX: Float = 0f
+    private var lastSelectionDragY: Float = 0f
+    private var selectionAutoScrollDelta: Int = 0
+    private var selectionAutoScrollScheduled: Boolean = false
+    private var pendingResizeAfterSelection: Boolean = false
     private var lastSentCols = 0
     private var lastSentRows = 0
 
@@ -114,6 +138,12 @@ class TerminalSurfaceView(context: Context) : View(context) {
         strokeWidth = 2.5f
     }
     private val selPaint = Paint().apply { color = 0x555B9BF8 }
+    private val selHandleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B9BF8.toInt() }
+    private val selHandleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xE6FFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
     private val searchMatchPaint = Paint().apply { color = 0x55E0AF68 }
     private val searchSelectedPaint = Paint().apply { color = 0xAAFE8019.toInt() }
     private val linePaint = Paint().apply { strokeWidth = 2f }
@@ -130,6 +160,28 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private val kittyCache = object : LruCache<String, Bitmap>(16) {}
 
     private val resizeRunnable = Runnable { performResizeIfNeeded() }
+
+    private val selectionAutoScrollRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isDraggingSelection || selectionAutoScrollDelta == 0) {
+                selectionAutoScrollScheduled = false
+                return
+            }
+            val (col, row) = pixelToCell(lastSelectionDragX, lastSelectionDragY)
+            RettyNativeBridge.nativeScrollTerminal(
+                hostId,
+                sessionId,
+                blockId,
+                col,
+                row,
+                selectionAutoScrollDelta,
+            )
+            val (uCol, uRow) = pixelToCell(lastSelectionDragX, lastSelectionDragY)
+            RettyNativeBridge.nativeSelectionUpdate(hostId, blockId, uCol, uRow)
+            refreshFrame(force = true)
+            handler.postDelayed(this, 75L)
+        }
+    }
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -200,8 +252,14 @@ class TerminalSurfaceView(context: Context) : View(context) {
             }
 
             override fun onLongPress(e: MotionEvent) {
+                if (!scroller.isFinished) scroller.forceFinished(true)
                 val (col, row) = pixelToCell(e.x, e.y)
                 selecting = true
+                isDraggingSelection = true
+                draggingHandle = SelectionHandle.END
+                lastSelectionDragX = e.x
+                lastSelectionDragY = e.y
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 onSelectionModeChanged?.invoke(true)
                 RettyNativeBridge.nativeSelectionBegin(hostId, blockId, col, row, 1)
                 refreshFrame(force = true)
@@ -214,10 +272,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 distanceX: Float,
                 distanceY: Float,
             ): Boolean {
-                if (selecting) {
-                    val (col, row) = pixelToCell(e2.x, e2.y)
-                    RettyNativeBridge.nativeSelectionUpdate(hostId, blockId, col, row)
-                    refreshFrame(force = true)
+                if (isDraggingSelection) {
                     return true
                 }
 
@@ -238,7 +293,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     return false
                 }
 
-                // Vertical scrollback / TUI mouse wheel at the touched cell coordinate
+                // Vertical scrollback / TUI mouse wheel (works seamlessly both normally AND in copy-select mode!)
                 if (abs(distanceY) > abs(distanceX) * 1.1f) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     val (col, row) = pixelToCell(e2.x, e2.y)
@@ -256,7 +311,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 velocityX: Float,
                 velocityY: Float,
             ): Boolean {
-                if (selecting || abs(velocityY) <= abs(velocityX)) return false
+                if (isDraggingSelection || abs(velocityY) <= abs(velocityX)) return false
                 lastFlingY = 0
                 scroller.fling(0, 0, 0, (-velocityY).roundToInt(), 0, 0, -50_000, 50_000)
                 postInvalidateOnAnimation()
@@ -278,7 +333,30 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
 
     private fun applyScrollDeltaPx(dy: Float, col: Int, row: Int) {
-        scrollAccumPx += dy
+        // When the active screen is vertically shifted above the keyboard, let local pan reveal
+        // upper active rows (even when scrollbackRows == 0) before scrolling scrollback history.
+        var remainingDy = dy
+        val curF = frame
+        if (curF != null && !curF.mouseTracking && !curF.isAltScreen && curF.viewportActive) {
+            val overflow = maxKeyboardOverflowY(curF)
+            if (overflow > 0f) {
+                if (remainingDy < 0f && keyboardPanOffsetY < overflow) {
+                    val take = minOf(-remainingDy, overflow - keyboardPanOffsetY)
+                    keyboardPanOffsetY += take
+                    remainingDy += take
+                    invalidate()
+                    if (abs(remainingDy) < 0.01f) return
+                } else if (remainingDy > 0f && keyboardPanOffsetY > 0f) {
+                    val take = minOf(remainingDy, keyboardPanOffsetY)
+                    keyboardPanOffsetY -= take
+                    remainingDy -= take
+                    invalidate()
+                    if (abs(remainingDy) < 0.01f) return
+                }
+            }
+        }
+
+        scrollAccumPx += remainingDy
         val lines = (scrollAccumPx / cellHeight).toInt()
         if (lines != 0) {
             scrollAccumPx -= lines * cellHeight
@@ -322,8 +400,13 @@ class TerminalSurfaceView(context: Context) : View(context) {
             lastSentRows = 0
             panX = 0f
             visualScrollOffsetY = 0f
+            keyboardPanOffsetY = 0f
             scrollAccumPx = 0f
             selecting = false
+            isDraggingSelection = false
+            draggingHandle = null
+            pendingResizeAfterSelection = false
+            stopSelectionAutoScroll()
             RettyNativeBridge.nativeEnsureTerminal(hostId, sessionId, blockId)
             refreshFrame(force = true)
             if (active || resizeEvenWhenInactive) scheduleResize(immediate = false)
@@ -368,22 +451,134 @@ class TerminalSurfaceView(context: Context) : View(context) {
             if (force) 0L else lastFrameGen,
         ) ?: return
         val decoded = TerminalFrame.decode(bytes) ?: return
+        val prevStatus = frame?.statusCode
         frame = decoded
         lastFrameGen = decoded.frameGen
+        if (prevStatus != 1 && decoded.statusCode == 1) {
+            reclaimWidthIfNeeded()
+        }
         invalidate()
     }
 
+    private fun reclaimWidthIfNeeded() {
+        if ((!isActivePane && !resizeEvenWhenInactive) || !fitWidth || selecting || width <= 0 || height <= 0) return
+        val usableW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
+        val cols = floor(usableW / cellWidth).toInt().coerceIn(24, 400)
+        val f = frame
+        if (f != null && f.cols != cols) {
+            scheduleResize(immediate = true)
+        }
+    }
+
+    fun syncSelectionActive(active: Boolean) {
+        if (!active && selecting) {
+            selecting = false
+            isDraggingSelection = false
+            draggingHandle = null
+            stopSelectionAutoScroll()
+            refreshFrame(force = true)
+            if (pendingResizeAfterSelection) {
+                pendingResizeAfterSelection = false
+                scheduleResize(immediate = false)
+            }
+        }
+    }
+
     fun clearSelection() {
+        stopSelectionAutoScroll()
+        isDraggingSelection = false
+        draggingHandle = null
         if (selecting) {
             selecting = false
             onSelectionModeChanged?.invoke(false)
         }
         RettyNativeBridge.nativeSelectionClear(hostId, blockId)
         refreshFrame(force = true)
+        if (pendingResizeAfterSelection) {
+            pendingResizeAfterSelection = false
+            scheduleResize(immediate = false)
+        }
+    }
+
+    private data class SelBounds(val sc: Int, val sr: Int, val ec: Int, val er: Int)
+
+    private fun normalizedSelectionBounds(f: TerminalFrame): SelBounds? {
+        if (!f.hasSelection) return null
+        var sc = f.selStartCol
+        var sr = f.selStartRow
+        var ec = f.selEndCol
+        var er = f.selEndRow
+        if (sr > er || (sr == er && sc > ec)) {
+            val tr = sr; sr = er; er = tr
+            val tc = sc; sc = ec; ec = tc
+        }
+        return SelBounds(sc, sr, ec, er)
+    }
+
+    private fun selectionHandleCenters(f: TerminalFrame): Pair<Pair<Float, Float>, Pair<Float, Float>>? {
+        val b = normalizedSelectionBounds(f) ?: return null
+        val ox = paddingLeft - panX
+        val oy = effectiveVerticalOriginY(f)
+        val density = resources.displayMetrics.density
+        val knobOffset = 4f * density
+        val startCenter = (ox + b.sc * cellWidth) to (oy + b.sr * cellHeight - knobOffset)
+        val endCenter = (ox + (b.ec + 1) * cellWidth) to (oy + (b.er + 1) * cellHeight + knobOffset)
+        return startCenter to endCenter
+    }
+
+    private fun hitTestSelectionHandle(x: Float, y: Float): SelectionHandle? {
+        val f = frame ?: return null
+        val (s, e) = selectionHandleCenters(f) ?: return null
+        val hitRadius = 30f * resources.displayMetrics.density
+        val dStart = hypot(x - s.first, y - s.second)
+        val dEnd = hypot(x - e.first, y - e.second)
+        return if (dStart <= hitRadius || dEnd <= hitRadius) {
+            if (dStart < dEnd) SelectionHandle.START else SelectionHandle.END
+        } else {
+            null
+        }
+    }
+
+    private fun copyCurrentSelectionIfEnabled() {
+        if (!copyOnSelect) return
+        val txt = RettyNativeBridge.nativeSelectionText(hostId, blockId)
+        if (!txt.isNullOrEmpty()) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Terminal", txt))
+            performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            onTextCopied?.invoke(txt)
+        }
+    }
+
+    private fun updateSelectionAutoScroll(y: Float) {
+        val density = resources.displayMetrics.density
+        val edgeZone = 44f * density
+        val fastZone = 16f * density
+        val delta = when {
+            y < edgeZone -> if (y < fastZone) -2 else -1
+            y > height - edgeZone -> if (y > height - fastZone) 2 else 1
+            else -> 0
+        }
+        selectionAutoScrollDelta = delta
+        if (delta == 0) {
+            stopSelectionAutoScroll()
+            return
+        }
+        if (!selectionAutoScrollScheduled) {
+            selectionAutoScrollScheduled = true
+            handler.postDelayed(selectionAutoScrollRunnable, 75L)
+        }
+    }
+
+    private fun stopSelectionAutoScroll() {
+        handler.removeCallbacks(selectionAutoScrollRunnable)
+        selectionAutoScrollScheduled = false
+        selectionAutoScrollDelta = 0
     }
 
     fun requestFocusAndShowIme() {
         requestFocus()
+        reclaimWidthIfNeeded()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
     }
@@ -402,20 +597,33 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private fun performResizeIfNeeded() {
         if ((!isActivePane && !resizeEvenWhenInactive) || !fitWidth || width <= 0 || height <= 0) return
         if (hostId.isEmpty() || sessionId.isEmpty() || blockId.isEmpty()) return
+        // Never resize remote PTY while the user is selecting text in scrollback,
+        // because PTY reflow snaps the viewport back to the bottom.
+        if (selecting) {
+            pendingResizeAfterSelection = true
+            return
+        }
         val usableW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val usableH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
         val cols = floor(usableW / cellWidth).toInt().coerceIn(24, 400)
         val rows = floor(usableH / cellHeight).toInt().coerceIn(4, 200)
-        val frameMatches = frame?.let { it.cols == cols && it.rows == rows } ?: false
-        if (cols == lastSentCols && rows == lastSentRows && frameMatches) return
+        val remoteColsMatch = frame?.let { it.cols == cols } ?: (lastSentCols == cols)
+        // Skip height-only PTY resize while the soft keyboard is up and remote width ALREADY matches,
+        // preventing full-screen TUI/shell clear+redraw flashes on keyboard open/close.
+        if (keyboardVisible && remoteColsMatch && lastSentCols == cols && lastSentRows > 0) {
+            return
+        }
+        val targetRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else rows
+        val frameMatches = frame?.let { it.cols == cols && it.rows == targetRows } ?: false
+        if (cols == lastSentCols && targetRows == lastSentRows && frameMatches) return
         lastSentCols = cols
-        lastSentRows = rows
+        lastSentRows = targetRows
         RettyNativeBridge.nativeResizeTerminal(
             hostId = hostId,
             sessionId = sessionId,
             blockId = blockId,
             cols = cols,
-            rows = rows,
+            rows = targetRows,
             cellW = cellWidth.roundToInt().coerceAtLeast(4),
             cellH = cellHeight.roundToInt().coerceAtLeast(8),
             takeOver = true,
@@ -432,6 +640,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(resizeRunnable)
+        stopSelectionAutoScroll()
         super.onDetachedFromWindow()
     }
 
@@ -461,6 +670,58 @@ class TerminalSurfaceView(context: Context) : View(context) {
             parent?.requestDisallowInterceptTouchEvent(true)
             return true
         }
+
+        // Handle direct selection handle dragging & continuous drag immediately after long-press
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (selecting) {
+                    val handle = hitTestSelectionHandle(event.x, event.y)
+                    if (handle != null) {
+                        if (!scroller.isFinished) scroller.forceFinished(true)
+                        isDraggingSelection = true
+                        draggingHandle = handle
+                        lastSelectionDragX = event.x
+                        lastSelectionDragY = event.y
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        if (handle == SelectionHandle.START) {
+                            val f = frame
+                            val b = if (f != null) normalizedSelectionBounds(f) else null
+                            if (b != null) {
+                                RettyNativeBridge.nativeSelectionBegin(hostId, blockId, b.ec, b.er, 0)
+                                val (col, row) = pixelToCell(event.x, event.y)
+                                RettyNativeBridge.nativeSelectionUpdate(hostId, blockId, col, row)
+                                refreshFrame(force = true)
+                            }
+                        }
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isDraggingSelection) {
+                    lastSelectionDragX = event.x
+                    lastSelectionDragY = event.y
+                    val (col, row) = pixelToCell(event.x, event.y)
+                    RettyNativeBridge.nativeSelectionUpdate(hostId, blockId, col, row)
+                    refreshFrame(force = true)
+                    updateSelectionAutoScroll(event.y)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isDraggingSelection) {
+                    stopSelectionAutoScroll()
+                    isDraggingSelection = false
+                    draggingHandle = null
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        copyCurrentSelectionIfEnabled()
+                    }
+                    return true
+                }
+            }
+        }
+
         val handled = gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             if (scroller.isFinished) {
@@ -470,23 +731,66 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     invalidate()
                 }
             }
-            if (!selecting) {
-                parent?.requestDisallowInterceptTouchEvent(false)
-            }
+            parent?.requestDisallowInterceptTouchEvent(false)
         }
         return handled || super.onTouchEvent(event)
     }
 
+    private fun lastNonEmptyRow(f: TerminalFrame): Int {
+        val cols = f.cols
+        val rows = f.rows
+        val totalCells = f.cellOffsets.size
+        if (cols <= 0 || rows <= 0 || totalCells <= 0) return -1
+        for (r in rows - 1 downTo 0) {
+            val rowStart = r * cols
+            for (c in 0 until cols) {
+                val idx = rowStart + c
+                if (idx >= totalCells) break
+                val flags = f.cellFlags[idx]
+                if ((flags and CellFlags.INVERSE) != 0) return r
+                if ((flags and CellFlags.BG_CUSTOM) != 0 && f.cellBg[idx] != f.defaultBg) return r
+                if ((flags and CellFlags.INVISIBLE) == 0 && f.cellLens[idx] > 0) {
+                    val len = f.cellLens[idx]
+                    val off = f.cellOffsets[idx]
+                    if (len == 1 && off >= 0 && off < f.utf8.size && f.utf8[off] == 0x20.toByte()) continue
+                    return r
+                }
+            }
+        }
+        return -1
+    }
+
+    private fun maxKeyboardOverflowY(f: TerminalFrame): Float {
+        if (!f.viewportActive || height <= 0 || f.rows <= 0) return 0f
+        val usableBottom = (height - paddingBottom).toFloat()
+        if (usableBottom <= paddingTop) return 0f
+        val contentH = f.rows * cellHeight
+        if (paddingTop + contentH <= usableBottom + 1f) return 0f
+        val visibleRows = floor((usableBottom - paddingTop) / cellHeight).toInt().coerceAtLeast(1)
+        val lastContent = lastNonEmptyRow(f)
+        val cursorRow = f.cursorY.coerceIn(0, f.rows - 1)
+        val targetRow = if (f.cursorVisible) {
+            val bottomRow = max(cursorRow, lastContent)
+            if (bottomRow - cursorRow < (visibleRows - 1).coerceAtLeast(1)) {
+                bottomRow
+            } else {
+                (cursorRow + if (f.isAltScreen) 2 else 1).coerceIn(0, f.rows - 1)
+            }
+        } else {
+            if (lastContent >= 0) lastContent else cursorRow
+        }
+        val targetBottom = paddingTop + (targetRow + 1) * cellHeight
+        return (targetBottom - usableBottom).coerceAtLeast(0f)
+    }
+
     private fun effectiveVerticalOriginY(f: TerminalFrame): Float {
         var oy = paddingTop.toFloat() + if (smoothScrolling) visualScrollOffsetY else 0f
-        // When a remote pane is taller than our visible viewport (e.g., mid split-drag or keyboard popup),
-        // pin the active cursor row inside the visible area so the prompt is never clipped below the bottom.
-        if (f.viewportActive && f.cursorY >= 0 && height > 0) {
-            val usableBottom = (height - paddingBottom).toFloat()
-            val cursorBottom = paddingTop + (f.cursorY + 1) * cellHeight
-            if (cursorBottom > usableBottom) {
-                oy -= (cursorBottom - usableBottom)
-            }
+        // Keep the active cursor / bottom prompt visible when the remote PTY is taller than the
+        // current visible viewport (e.g. while the soft keyboard is up) without flashing PTY resizes.
+        val overflow = maxKeyboardOverflowY(f)
+        if (overflow > 0f) {
+            val clampedPan = keyboardPanOffsetY.coerceIn(0f, overflow)
+            oy -= (overflow - clampedPan)
         }
         return oy
     }
@@ -515,6 +819,11 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     private fun sendTextWithStickyMods(rawText: String) {
         if (rawText.isEmpty() || hostId.isEmpty() || blockId.isEmpty()) return
+        reclaimWidthIfNeeded()
+        if (keyboardPanOffsetY != 0f) {
+            keyboardPanOffsetY = 0f
+            invalidate()
+        }
         val text = rawText.replace("\r\n", "\r").replace('\n', '\r')
         if ((ctrlArmed || altArmed) && text.length == 1) {
             val ch = text[0]
@@ -693,6 +1002,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
         val ox = paddingLeft - panX
         val oy = effectiveVerticalOriginY(f)
 
+        // Clip terminal grid strictly above bottom padding so no partial line bleeds into the bottom strip
+        val contentClipSave = canvas.save()
+        canvas.clipRect(0f, 0f, width.toFloat(), (height - paddingBottom).toFloat().coerceAtLeast(0f))
+
         // Layer 0: Kitty images below cell backgrounds
         drawKittyLayer(canvas, f, 0, ox, oy)
 
@@ -773,7 +1086,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
             }
         }
 
-        // Pass 3: Selection highlight
+        // Pass 3: Selection highlight (handles drawn after restoring clip so knobs on last row stay crisp)
         if (f.hasSelection) {
             for (r in 0 until rows) {
                 var c = 0
@@ -921,6 +1234,41 @@ class TerminalSurfaceView(context: Context) : View(context) {
                         canvas.drawRect(rectF, cursorPaint)
                     }
                 }
+            }
+        }
+
+        // Restore bottom clip before drawing selection handles & scrollback thumb
+        canvas.restoreToCount(contentClipSave)
+
+        if (f.hasSelection && selecting) {
+            val b = normalizedSelectionBounds(f)
+            val centers = selectionHandleCenters(f)
+            if (b != null && centers != null) {
+                val density = resources.displayMetrics.density
+                val stemHalfW = 1f * density
+                val dotR = 5f * density
+                selHandleStrokePaint.strokeWidth = 1.25f * density
+                val (startC, endC) = centers
+
+                rectF.set(
+                    startC.first - stemHalfW,
+                    oy + b.sr * cellHeight,
+                    startC.first + stemHalfW,
+                    oy + (b.sr + 1) * cellHeight,
+                )
+                canvas.drawRect(rectF, selHandleFillPaint)
+                canvas.drawCircle(startC.first, startC.second, dotR, selHandleFillPaint)
+                canvas.drawCircle(startC.first, startC.second, dotR - 0.6f * density, selHandleStrokePaint)
+
+                rectF.set(
+                    endC.first - stemHalfW,
+                    oy + b.er * cellHeight,
+                    endC.first + stemHalfW,
+                    oy + (b.er + 1) * cellHeight,
+                )
+                canvas.drawRect(rectF, selHandleFillPaint)
+                canvas.drawCircle(endC.first, endC.second, dotR, selHandleFillPaint)
+                canvas.drawCircle(endC.first, endC.second, dotR - 0.6f * density, selHandleStrokePaint)
             }
         }
 
