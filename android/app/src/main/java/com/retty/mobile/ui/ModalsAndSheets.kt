@@ -3,21 +3,30 @@ package com.retty.mobile.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Typeface
+import android.net.Uri
+import android.text.format.Formatter
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,17 +60,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.retty.mobile.model.HostState
 import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.rgbColor
+import kotlinx.coroutines.delay
 
 private data class JumpHopRowDraft(
     val id: Int,
@@ -1344,4 +1364,301 @@ fun RenameDialog(
             TextButton(onClick = onDismiss) { Text(L10n.tr("common.cancel", lang)) }
         },
     )
+}
+
+@Composable
+fun ImagePreviewDialog(
+    preview: ImagePreviewState,
+    lang: AppLanguage,
+    viewModel: RettyViewModel,
+) {
+    val context = LocalContext.current
+    var scale by remember(preview.requestId) { mutableFloatStateOf(1f) }
+    var offset by remember(preview.requestId) { mutableStateOf(Offset.Zero) }
+    var showChrome by remember(preview.requestId) { mutableStateOf(true) }
+    var copied by remember(preview.requestId) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { viewModel.closeImagePreview() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f)),
+        ) {
+            // Main stage: loading / zoomable image / error
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(preview.requestId, preview.bitmap != null) {
+                        if (preview.bitmap != null) {
+                            detectTapGestures(
+                                onTap = { showChrome = !showChrome },
+                                onDoubleTap = {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    .pointerInput(preview.requestId, preview.bitmap != null) {
+                        if (preview.bitmap != null) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 8f)
+                                scale = nextScale
+                                offset = if (nextScale <= 1.02f) {
+                                    Offset.Zero
+                                } else {
+                                    offset + pan
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    preview.isLoading -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 28.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                text = L10n.tr("preview.loading", lang),
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            if (preview.subtitle.isNotBlank()) {
+                                Text(
+                                    text = preview.subtitle,
+                                    color = Color.White.copy(alpha = 0.52f),
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+
+                    preview.bitmap != null -> {
+                        val imageBitmap = remember(preview.bitmap) { preview.bitmap.asImageBitmap() }
+                        Image(
+                            bitmap = imageBitmap,
+                            contentDescription = preview.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y,
+                                ),
+                        )
+                    }
+
+                    else -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 32.dp),
+                        ) {
+                            Text(
+                                text = L10n.tr("preview.failed", lang),
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (!preview.errorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = preview.errorMessage,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            if (preview.subtitle.isNotBlank()) {
+                                Text(
+                                    text = preview.subtitle,
+                                    color = Color.White.copy(alpha = 0.45f),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.18f))
+                                    .clickable { viewModel.retryImagePreview() }
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = L10n.tr("preview.retry", lang),
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Top & bottom translucent chrome overlays
+            if (showChrome) {
+                // Top bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                            )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = preview.title,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val meta = buildString {
+                            preview.bitmap?.let { b ->
+                                append("${b.width} × ${b.height}")
+                            }
+                            preview.rawBytes?.size?.takeIf { it > 0 }?.let { sz ->
+                                if (isNotEmpty()) append(" · ")
+                                append(Formatter.formatShortFileSize(context, sz.toLong()))
+                            }
+                            if (preview.subtitle.isNotBlank() && preview.subtitle != preview.title) {
+                                if (isNotEmpty()) append(" · ")
+                                append(preview.subtitle)
+                            }
+                        }
+                        if (meta.isNotBlank()) {
+                            Text(
+                                text = meta,
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .clickable { viewModel.closeImagePreview() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RettyIcons.Close(tint = Color.White, size = 14.dp)
+                    }
+                }
+
+                // Bottom action bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
+                            )
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (preview.bitmap != null) {
+                        PreviewActionPill(
+                            label = L10n.tr("preview.save", lang),
+                            onClick = { viewModel.savePreviewImageToGallery() },
+                        )
+                    }
+                    val target = preview.copyableTarget
+                    if (!target.isNullOrBlank()) {
+                        PreviewActionPill(
+                            label = if (copied) L10n.tr("preview.copied", lang) else L10n.tr("preview.copy_path", lang),
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Image", target))
+                                copied = true
+                            },
+                        )
+                    }
+                    val extUrl = preview.externalUrl
+                    if (!extUrl.isNullOrBlank()) {
+                        PreviewActionPill(
+                            label = L10n.tr("preview.open_browser", lang),
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(extUrl)))
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewActionPill(
+    label: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.17f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
 }

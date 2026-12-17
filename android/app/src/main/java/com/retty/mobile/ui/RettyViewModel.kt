@@ -3,9 +3,17 @@ package com.retty.mobile.ui
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.retty.mobile.model.HostState
@@ -15,6 +23,8 @@ import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.WaitingItem
 import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.WorkspaceSnapshot
+import com.retty.mobile.nativebridge.DetectedLinkKind
+import com.retty.mobile.nativebridge.DetectedTerminalLink
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.security.SshKeyStore
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +37,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
 
 enum class CompactLevel {
     SIDEBAR,
@@ -74,6 +88,7 @@ data class UiState(
     val showShortcutsSheet: Boolean = false,
     val showSessionPanesSheet: Boolean = false,
     val renameTarget: RenameTarget? = null,
+    val imagePreview: ImagePreviewState? = null,
     val toastMessage: String? = null,
 ) {
     val theme: ThemePalette
@@ -120,6 +135,33 @@ data class PublicKeyInfo(
     val publicKey: String,
     val fingerprint: String,
 )
+
+sealed class ImagePreviewSource {
+    data class RemoteFile(val hostId: String, val blockId: String, val rawPath: String) : ImagePreviewSource()
+    data class RemoteUrl(val urlString: String) : ImagePreviewSource()
+    data class InlineKitty(val title: String) : ImagePreviewSource()
+}
+
+data class ImagePreviewState(
+    val requestId: String = UUID.randomUUID().toString(),
+    val source: ImagePreviewSource,
+    val title: String,
+    val subtitle: String,
+    val isLoading: Boolean,
+    val bitmap: Bitmap? = null,
+    val rawBytes: ByteArray? = null,
+    val errorMessage: String? = null,
+) {
+    val copyableTarget: String?
+        get() = when (source) {
+            is ImagePreviewSource.RemoteFile -> subtitle.ifBlank { source.rawPath }
+            is ImagePreviewSource.RemoteUrl -> source.urlString
+            is ImagePreviewSource.InlineKitty -> null
+        }
+
+    val externalUrl: String?
+        get() = (source as? ImagePreviewSource.RemoteUrl)?.urlString
+}
 
 sealed class RenameTarget {
     data class Session(val hostId: String, val sessionId: String, val current: String) : RenameTarget()
@@ -1114,6 +1156,252 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun openSettingsSheet(show: Boolean) = _ui.update { it.copy(showSettingsSheet = show) }
     fun openSessionPanesSheet(show: Boolean) = _ui.update { it.copy(showSessionPanesSheet = show) }
     fun setRenameTarget(target: RenameTarget?) = _ui.update { it.copy(renameTarget = target) }
+    fun closeImagePreview() = _ui.update { it.copy(imagePreview = null) }
+
+    // Terminal Link Opening & Zoomable Image Preview (Desktop Parity)
+    fun openTerminalLink(hostId: String, blockId: String, link: DetectedTerminalLink) {
+        val target = link.target.trim()
+        val lang = _ui.value.appLanguage
+        when (link.kind) {
+            DetectedLinkKind.URL -> {
+                val ok = runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    getApplication<Application>().startActivity(intent)
+                }.isSuccess
+                if (!ok) {
+                    _ui.update { it.copy(toastMessage = L10n.tr("preview.open_failed", lang)) }
+                }
+            }
+            DetectedLinkKind.IMAGE_URL -> {
+                val req = ImagePreviewState(
+                    source = ImagePreviewSource.RemoteUrl(target),
+                    title = extractDisplayFilename(target),
+                    subtitle = target,
+                    isLoading = true,
+                )
+                _ui.update { it.copy(imagePreview = req) }
+                loadRemoteUrlImage(req.requestId, target)
+            }
+            DetectedLinkKind.IMAGE_PATH -> {
+                val req = ImagePreviewState(
+                    source = ImagePreviewSource.RemoteFile(hostId, blockId, target),
+                    title = extractDisplayFilename(target),
+                    subtitle = target,
+                    isLoading = true,
+                )
+                _ui.update { it.copy(imagePreview = req) }
+                loadRemoteFileImage(req.requestId, hostId, blockId, target)
+            }
+        }
+    }
+
+    fun openKittyImage(bitmap: Bitmap, title: String) {
+        val req = ImagePreviewState(
+            source = ImagePreviewSource.InlineKitty(title),
+            title = title,
+            subtitle = "",
+            isLoading = false,
+            bitmap = bitmap,
+            rawBytes = null,
+            errorMessage = null,
+        )
+        _ui.update { it.copy(imagePreview = req) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val png = runCatching {
+                ByteArrayOutputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.toByteArray()
+                }
+            }.getOrNull()
+            if (png != null) {
+                _ui.update { cur ->
+                    if (cur.imagePreview?.requestId == req.requestId) {
+                        cur.copy(imagePreview = cur.imagePreview.copy(rawBytes = png))
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryImagePreview() {
+        val current = _ui.value.imagePreview ?: return
+        val next = current.copy(isLoading = true, bitmap = null, rawBytes = null, errorMessage = null)
+        _ui.update { it.copy(imagePreview = next) }
+        when (val src = next.source) {
+            is ImagePreviewSource.RemoteUrl -> loadRemoteUrlImage(next.requestId, src.urlString)
+            is ImagePreviewSource.RemoteFile -> loadRemoteFileImage(next.requestId, src.hostId, src.blockId, src.rawPath)
+            is ImagePreviewSource.InlineKitty -> Unit
+        }
+    }
+
+    fun savePreviewImageToGallery() {
+        val preview = _ui.value.imagePreview ?: return
+        val bmp = preview.bitmap ?: return
+        val raw = preview.rawBytes
+        val filename = preview.title.ifBlank { "retty-image.png" }
+        val lang = _ui.value.appLanguage
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val app = getApplication<Application>()
+                val mime = guessImageMime(filename)
+                val bytesToWrite = raw ?: ByteArrayOutputStream().use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.toByteArray()
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Retty")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+                val resolver = app.contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: error("Could not create MediaStore entry")
+                resolver.openOutputStream(uri)?.use { os ->
+                    os.write(bytesToWrite)
+                } ?: error("Could not open output stream")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+            }
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) {
+                        L10n.tr("preview.saved", lang)
+                    } else {
+                        res.exceptionOrNull()?.message ?: L10n.tr("preview.save_failed", lang)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun loadRemoteUrlImage(requestId: String, urlString: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val maxBytes = 25 * 1024 * 1024
+            var decoded: Bitmap? = null
+            var bytes: ByteArray? = null
+            var errMsg: String? = null
+            try {
+                val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 20_000
+                    instanceFollowRedirects = true
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        errMsg = "HTTP $code"
+                    } else {
+                        val out = ByteArrayOutputStream()
+                        conn.inputStream.use { input ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                if (out.size() + n > maxBytes) {
+                                    throw IllegalStateException("Image exceeds 25 MB preview limit")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        val data = out.toByteArray()
+                        val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
+                        if (bmp != null) {
+                            decoded = bmp
+                            bytes = data
+                        } else {
+                            errMsg = "Unsupported or corrupted image data"
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Throwable) {
+                errMsg = e.message ?: "Failed to load image"
+            }
+            _ui.update { cur ->
+                if (cur.imagePreview?.requestId == requestId) {
+                    cur.copy(
+                        imagePreview = cur.imagePreview.copy(
+                            isLoading = false,
+                            bitmap = decoded,
+                            rawBytes = bytes,
+                            errorMessage = errMsg,
+                        )
+                    )
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    private fun loadRemoteFileImage(requestId: String, hostId: String, blockId: String, rawPath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = RettyNativeBridge.fetchRemoteImage(hostId, blockId, rawPath)
+            var title: String? = null
+            var subtitle: String? = null
+            var decoded: Bitmap? = null
+            var bytes: ByteArray? = null
+            var errMsg: String? = null
+
+            res.onSuccess { imgRes ->
+                title = imgRes.filename.ifBlank { extractDisplayFilename(imgRes.resolvedPath) }
+                subtitle = imgRes.resolvedPath
+                val bmp = BitmapFactory.decodeByteArray(imgRes.bytes, 0, imgRes.bytes.size)
+                if (bmp != null) {
+                    decoded = bmp
+                    bytes = imgRes.bytes
+                } else {
+                    errMsg = "Unsupported or corrupted image file"
+                }
+            }.onFailure { err ->
+                errMsg = err.message ?: "Failed to load remote image"
+            }
+
+            _ui.update { cur ->
+                val active = cur.imagePreview
+                if (active?.requestId == requestId) {
+                    cur.copy(
+                        imagePreview = active.copy(
+                            title = title ?: active.title,
+                            subtitle = subtitle ?: active.subtitle,
+                            isLoading = false,
+                            bitmap = decoded,
+                            rawBytes = bytes,
+                            errorMessage = errMsg,
+                        )
+                    )
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    private fun extractDisplayFilename(pathOrUrl: String): String {
+        val noFrag = pathOrUrl.substringBefore('#')
+        val noQuery = noFrag.substringBefore('?')
+        val last = noQuery.substringAfterLast('/').substringAfterLast('\\')
+        return last.ifBlank { "Image" }
+    }
+
+    private fun guessImageMime(filename: String): String = when (filename.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "bmp" -> "image/bmp"
+        else -> "image/png"
+    }
     fun setSearchOpen(open: Boolean) = _ui.update {
         if (!open) {
             val h = it.selectedHostId

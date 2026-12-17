@@ -211,6 +211,16 @@ object L10n {
         "shortcuts.clear" to "Clear",
         "shortcuts.use_default" to "Default",
         "shortcuts.reset_all" to "Reset All Shortcuts to Defaults",
+        "preview.loading" to "Loading image…",
+        "preview.failed" to "Could not load image",
+        "preview.retry" to "Retry",
+        "preview.save" to "Save",
+        "preview.saved" to "Saved to Photos",
+        "preview.save_failed" to "Could not save image",
+        "preview.copy_path" to "Copy",
+        "preview.copied" to "Copied",
+        "preview.open_browser" to "Open",
+        "preview.open_failed" to "Could not open link",
     )
 
     private val zhHans: Map<String, String> = mapOf(
@@ -357,6 +367,16 @@ object L10n {
         "shortcuts.clear" to "清除",
         "shortcuts.use_default" to "恢复默认",
         "shortcuts.reset_all" to "重置全部快捷键为默认",
+        "preview.loading" to "正在加载图片…",
+        "preview.failed" to "无法加载图片",
+        "preview.retry" to "重试",
+        "preview.save" to "保存图片",
+        "preview.saved" to "已保存到相册",
+        "preview.save_failed" to "保存图片失败",
+        "preview.copy_path" to "复制",
+        "preview.copied" to "已复制",
+        "preview.open_browser" to "浏览器打开",
+        "preview.open_failed" to "无法打开链接",
     )
 
     private val ko: Map<String, String> = mapOf(
@@ -503,6 +523,16 @@ object L10n {
         "shortcuts.clear" to "지우기",
         "shortcuts.use_default" to "기본값",
         "shortcuts.reset_all" to "모든 단축키 기본값으로 재설정",
+        "preview.loading" to "이미지 불러오는 중…",
+        "preview.failed" to "이미지를 불러올 수 없습니다",
+        "preview.retry" to "다시 시도",
+        "preview.save" to "저장",
+        "preview.saved" to "갤러리에 저장됨",
+        "preview.save_failed" to "이미지를 저장할 수 없습니다",
+        "preview.copy_path" to "복사",
+        "preview.copied" to "복사됨",
+        "preview.open_browser" to "열기",
+        "preview.open_failed" to "링크를 열 수 없습니다",
     )
 
     private val ja: Map<String, String> = mapOf(
@@ -649,5 +679,15 @@ object L10n {
         "shortcuts.clear" to "クリア",
         "shortcuts.use_default" to "デフォルト",
         "shortcuts.reset_all" to "すべてのショートカットをデフォルトに戻す",
+        "preview.loading" to "画像を読み込み中…",
+        "preview.failed" to "画像を読み込めませんでした",
+        "preview.retry" to "再試行",
+        "preview.save" to "保存",
+        "preview.saved" to "ギャラリーに保存しました",
+        "preview.save_failed" to "画像を保存できませんでした",
+        "preview.copy_path" to "コピー",
+        "preview.copied" to "コピーしました",
+        "preview.open_browser" to "開く",
+        "preview.open_failed" to "リンクを開けませんでした",
     )
 }

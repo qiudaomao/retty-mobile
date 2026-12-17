@@ -1,13 +1,38 @@
 package com.retty.mobile.nativebridge
 
+import android.util.Base64
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import org.json.JSONObject
 
 data class TerminalDirtyEvent(
     val hostId: String,
     val blockId: String,
+)
+
+enum class DetectedLinkKind(val raw: String) {
+    URL("url"),
+    IMAGE_URL("image_url"),
+    IMAGE_PATH("image_path");
+
+    companion object {
+        fun fromRaw(raw: String?): DetectedLinkKind? = entries.firstOrNull { it.raw == raw }
+    }
+}
+
+data class DetectedTerminalLink(
+    val kind: DetectedLinkKind,
+    val target: String,
+    val startCol: Int,
+    val endCol: Int,
+)
+
+data class RemoteImageResult(
+    val bytes: ByteArray,
+    val resolvedPath: String,
+    val filename: String,
 )
 
 object RettyNativeBridge {
@@ -87,4 +112,57 @@ object RettyNativeBridge {
     external fun nativeSearchSet(hostId: String, blockId: String, query: String)
     external fun nativeSearchStep(hostId: String, blockId: String, next: Boolean)
     external fun nativeHyperlinkAt(hostId: String, blockId: String, col: Int, row: Int): String?
+
+    fun detectLinkAt(hostId: String, blockId: String, col: Int, row: Int): DetectedTerminalLink? {
+        if (hostId.isBlank() || blockId.isBlank()) return null
+        return runCatching {
+            val payload = JSONObject()
+                .put("type", "detect_link_at")
+                .put("host_id", hostId)
+                .put("block_id", blockId)
+                .put("col", col)
+                .put("row", row)
+                .toString()
+            val outer = JSONObject(nativeDispatch(payload))
+            if (!outer.optBoolean("ok", false)) return null
+            val valueStr = outer.optString("value", "")
+            if (valueStr.isBlank()) return null
+            val inner = JSONObject(valueStr)
+            val kind = DetectedLinkKind.fromRaw(inner.optString("kind", "")) ?: return null
+            val target = inner.optString("target", "")
+            if (target.isBlank()) return null
+            DetectedTerminalLink(
+                kind = kind,
+                target = target,
+                startCol = inner.optInt("start_col", col),
+                endCol = inner.optInt("end_col", col),
+            )
+        }.getOrNull()
+    }
+
+    fun fetchRemoteImage(hostId: String, blockId: String, rawPath: String): Result<RemoteImageResult> {
+        return runCatching {
+            val payload = JSONObject()
+                .put("type", "fetch_remote_image")
+                .put("host_id", hostId)
+                .put("block_id", blockId)
+                .put("raw_path", rawPath)
+                .toString()
+            val outer = JSONObject(nativeDispatch(payload))
+            if (!outer.optBoolean("ok", false)) {
+                error(outer.optString("error", "Failed to load remote image"))
+            }
+            val valueStr = outer.optString("value", "")
+            if (valueStr.isBlank()) error("Empty image payload")
+            val inner = JSONObject(valueStr)
+            val b64 = inner.optString("base64", "")
+            if (b64.isBlank()) error("Missing image data")
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val resolvedPath = inner.optString("resolved_path", rawPath)
+            val filename = inner.optString("filename", "").ifBlank {
+                resolvedPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image.png" }
+            }
+            RemoteImageResult(bytes = bytes, resolvedPath = resolvedPath, filename = filename)
+        }
+    }
 }

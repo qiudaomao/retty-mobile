@@ -38,6 +38,7 @@ import com.retty.mobile.ui.ActionMenuOverlay
 import com.retty.mobile.ui.ActiveShortcutRegistry
 import com.retty.mobile.ui.CompactLevel
 import com.retty.mobile.ui.HostConfigDialog
+import com.retty.mobile.ui.ImagePreviewDialog
 import com.retty.mobile.ui.KeyboardShortcutsSheet
 import com.retty.mobile.ui.PhonePanePagerScreen
 import com.retty.mobile.ui.RenameDialog
@@ -112,8 +113,12 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             val uiState = viewModel.ui.value
+            if (uiState.imagePreview != null && event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                viewModel.closeImagePreview()
+                return true
+            }
             // When recording a shortcut or editing text inside a dialog, let the dialog handle keys
-            if (!uiState.showShortcutsSheet && !uiState.showHostDialog && uiState.renameTarget == null) {
+            if (uiState.imagePreview == null && !uiState.showShortcutsSheet && !uiState.showHostDialog && uiState.renameTarget == null) {
                 val matched = ActiveShortcutRegistry.matchAction(event)
                 if (matched != null) {
                     viewModel.runAction(matched)
@@ -250,6 +255,14 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
                 lang = state.appLanguage,
                 onSubmit = { label -> viewModel.submitRename(target, label) },
                 onDismiss = { viewModel.setRenameTarget(null) },
+            )
+        }
+
+        state.imagePreview?.let { preview ->
+            ImagePreviewDialog(
+                preview = preview,
+                lang = state.appLanguage,
+                viewModel = viewModel,
             )
         }
     }

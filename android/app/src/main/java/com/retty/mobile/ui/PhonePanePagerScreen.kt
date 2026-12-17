@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
@@ -79,6 +80,7 @@ import com.retty.mobile.model.SessionState
 import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.nativebridge.DetectedTerminalLink
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.terminal.TerminalSurfaceView
 import kotlinx.coroutines.Job
@@ -371,6 +373,12 @@ fun PhonePanePagerScreen(
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }
                         },
+                        onOpenTerminalLink = { link ->
+                            viewModel.openTerminalLink(pane.hostId, pane.blockId, link)
+                        },
+                        onOpenKittyImage = { bmp, title ->
+                            viewModel.openKittyImage(bmp, title)
+                        },
                         onViewReady = { v ->
                             if (active) activeSurfaceRef[0] = v
                         },
@@ -398,7 +406,9 @@ fun PhonePanePagerScreen(
         // Modernized Symbol Keyboard Accessory Bar with merged 4-way Arrow Joystick & pinned-right Hide Keyboard
         if (currentPane != null) {
             TerminalAccessoryBar(
-                pane = currentPane,
+                hostId = currentPane.hostId,
+                sessionId = currentPane.sessionId,
+                blockId = currentPane.blockId,
                 theme = theme,
                 lang = lang,
                 ctrlArmed = state.ctrlArmed,
@@ -407,14 +417,18 @@ fun PhonePanePagerScreen(
                 onToggleCtrl = { viewModel.toggleCtrlArmed() },
                 onToggleAlt = { viewModel.toggleAltArmed() },
                 onSendKey = { keyName, mods ->
+                    val effectiveMods = mods or (if (state.ctrlArmed) 2 else 0) or (if (state.altArmed) 4 else 0)
                     RettyNativeBridge.nativeSendKey(
                         currentPane.hostId,
                         currentPane.sessionId,
                         currentPane.blockId,
                         keyName,
-                        mods,
+                        effectiveMods,
                         "",
                     )
+                    if (mods == 0 && (state.ctrlArmed || state.altArmed)) {
+                        viewModel.clearStickyMods()
+                    }
                 },
                 onCopySelection = {
                     val txt = RettyNativeBridge.nativeSelectionText(currentPane.hostId, currentPane.blockId)
@@ -752,6 +766,8 @@ fun LiveTerminalSurface(
     onSelectionModeChanged: (Boolean) -> Unit,
     onFontSizeChanged: (Float) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenTerminalLink: ((DetectedTerminalLink) -> Unit)? = null,
+    onOpenKittyImage: ((Bitmap, String) -> Unit)? = null,
     onFocusRequested: (() -> Unit)? = null,
     onViewReady: ((TerminalSurfaceView) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -793,6 +809,8 @@ fun LiveTerminalSurface(
             v.onSelectionModeChanged = onSelectionModeChanged
             v.onFontSizeChanged = onFontSizeChanged
             v.onOpenUrl = onOpenUrl
+            v.onOpenTerminalLink = onOpenTerminalLink
+            v.onOpenKittyImage = onOpenKittyImage
             v.onFocusRequested = onFocusRequested
             v.setFontSizeSp(fontSizeSp)
             v.bind(pane.hostId, pane.sessionId, pane.blockId, active = isActive)
@@ -806,8 +824,10 @@ fun LiveTerminalSurface(
  * with Hide Keyboard pinned flush to the right edge.
  */
 @Composable
-private fun TerminalAccessoryBar(
-    pane: OrderedPaneRef,
+internal fun TerminalAccessoryBar(
+    hostId: String,
+    sessionId: String,
+    blockId: String,
     theme: ThemePalette,
     lang: AppLanguage,
     ctrlArmed: Boolean,
@@ -820,13 +840,14 @@ private fun TerminalAccessoryBar(
     onPaste: () -> Unit,
     onClear: () -> Unit,
     onHideKeyboard: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val scroll = rememberScrollState()
     val barBg = rgbColor(theme.sidebarBg)
     val dividerColor = if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(barBg)
             .border(0.5.dp, dividerColor)
@@ -869,13 +890,13 @@ private fun TerminalAccessoryBar(
                 RettyIcons.Eraser(tint = tint, size = 15.dp)
             }
             AccessoryTextChip("/", theme) {
-                RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "/")
+                RettyNativeBridge.nativeSendText(hostId, sessionId, blockId, "/")
             }
             AccessoryTextChip("-", theme) {
-                RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "-")
+                RettyNativeBridge.nativeSendText(hostId, sessionId, blockId, "-")
             }
             AccessoryTextChip("|", theme) {
-                RettyNativeBridge.nativeSendText(pane.hostId, pane.sessionId, pane.blockId, "|")
+                RettyNativeBridge.nativeSendText(hostId, sessionId, blockId, "|")
             }
         }
 

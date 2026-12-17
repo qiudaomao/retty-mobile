@@ -24,6 +24,8 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
 import com.retty.mobile.nativebridge.CellFlags
+import com.retty.mobile.nativebridge.DetectedLinkKind
+import com.retty.mobile.nativebridge.DetectedTerminalLink
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.nativebridge.TerminalFrame
 import com.retty.mobile.ui.ActiveShortcutRegistry
@@ -79,6 +81,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onSelectionModeChanged: ((Boolean) -> Unit)? = null
     var onFontSizeChanged: ((Float) -> Unit)? = null
     var onOpenUrl: ((String) -> Unit)? = null
+    var onOpenTerminalLink: ((DetectedTerminalLink) -> Unit)? = null
+    var onOpenKittyImage: ((Bitmap, String) -> Unit)? = null
     var onFocusRequested: (() -> Unit)? = null
 
     private var frame: TerminalFrame? = null
@@ -158,10 +162,24 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     clearSelection()
                     return true
                 }
+                // 1. Check inline Kitty Graphics image hit first
+                val kittyHit = hitTestKittyImage(e.x, e.y)
+                if (kittyHit != null) {
+                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    onOpenKittyImage?.invoke(kittyHit.first, kittyHit.second)
+                    return true
+                }
+                // 2. Check OSC 8 hyperlink, plain-text URL, image URL, or remote/local image path
                 val (col, row) = pixelToCell(e.x, e.y)
-                val url = RettyNativeBridge.nativeHyperlinkAt(hostId, blockId, col, row)
-                if (!url.isNullOrBlank()) {
-                    onOpenUrl?.invoke(url)
+                val detected = RettyNativeBridge.detectLinkAt(hostId, blockId, col, row)
+                if (detected != null) {
+                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    val linkCb = onOpenTerminalLink
+                    if (linkCb != null) {
+                        linkCb(detected)
+                    } else if (detected.kind != DetectedLinkKind.IMAGE_PATH) {
+                        onOpenUrl?.invoke(detected.target)
+                    }
                     return true
                 }
                 requestFocusAndShowIme()
@@ -592,6 +610,37 @@ class TerminalSurfaceView(context: Context) : View(context) {
             }
             return true
         }
+    }
+
+    private fun hitTestKittyImage(x: Float, y: Float): Pair<Bitmap, String>? {
+        val f = frame ?: return null
+        if (f.images.isEmpty()) return null
+        val ox = paddingLeft - panX
+        val oy = effectiveVerticalOriginY(f)
+        for (targetLayer in intArrayOf(2, 1, 0)) {
+            for (i in f.images.indices.reversed()) {
+                val p = f.images[i]
+                if (p.layer != targetLayer) continue
+                val bmp = getOrLoadKittyBitmap(p.imageId, p.generation) ?: continue
+                val left = ox + p.viewportCol * cellWidth + p.cellOffsetX
+                val top = oy + p.viewportRow * cellHeight + p.cellOffsetY
+                val w = if (p.pixelWidth > 0) p.pixelWidth.toFloat() else bmp.width.toFloat()
+                val h = if (p.pixelHeight > 0) p.pixelHeight.toFloat() else bmp.height.toFloat()
+                if (x >= left && x <= left + w && y >= top && y <= top + h) {
+                    val outBmp = if (p.srcW > 0 && p.srcH > 0) {
+                        val sx = p.srcX.coerceIn(0, (bmp.width - 1).coerceAtLeast(0))
+                        val sy = p.srcY.coerceIn(0, (bmp.height - 1).coerceAtLeast(0))
+                        val sw = p.srcW.coerceIn(1, (bmp.width - sx).coerceAtLeast(1))
+                        val sh = p.srcH.coerceIn(1, (bmp.height - sy).coerceAtLeast(1))
+                        runCatching { Bitmap.createBitmap(bmp, sx, sy, sw, sh) }.getOrDefault(bmp)
+                    } else {
+                        bmp
+                    }
+                    return outBmp to "image-${p.imageId}.png"
+                }
+            }
+        }
+        return null
     }
 
     private fun getOrLoadKittyBitmap(imageId: Int, generation: Long): Bitmap? {

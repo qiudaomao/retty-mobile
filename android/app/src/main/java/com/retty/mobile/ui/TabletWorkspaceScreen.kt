@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.view.HapticFeedbackConstants
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +62,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +77,7 @@ import com.retty.mobile.model.OrderedPaneRef
 import com.retty.mobile.model.SessionState
 import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.nativebridge.RettyNativeBridge
 import kotlin.math.roundToInt
 
 private enum class PaneDropZone {
@@ -358,6 +362,16 @@ fun TabletWorkspaceScreen(
     val activeWindow = state.activeWindow
     val dragController = remember { WorkspaceDragController() }
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val rootView = LocalView.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val activePane = remember(session, activeWindow, state.focusedBlockId) {
+        session?.orderedPanes?.firstOrNull { it.blockId == state.focusedBlockId }
+            ?: session?.orderedPanes?.firstOrNull { it.windowId == activeWindow?.windowId }
+            ?: session?.orderedPanes?.firstOrNull()
+    }
 
     // Clear stale bounds when switching session or tab
     LaunchedEffect(session?.sessionId, activeWindow?.windowId) {
@@ -376,8 +390,9 @@ fun TabletWorkspaceScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            // Level 1: Collapsible macOS-style Left Sidebar (NO split line!)
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // Level 1: Collapsible macOS-style Left Sidebar (NO split line!)
             if (state.sidebarVisibleOnTablet) {
                 SidebarPane(
                     state = state,
@@ -454,7 +469,12 @@ fun TabletWorkspaceScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                        .padding(
+                            start = 6.dp,
+                            end = 8.dp,
+                            top = 2.dp,
+                            bottom = if (activePane != null) 4.dp else 8.dp,
+                        ),
                 ) {
                     if (host == null || session == null || activeWindow == null) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -551,7 +571,70 @@ fun TabletWorkspaceScreen(
                         }
                     }
                 }
+
+                // Keyboard Helper Bar matching iOS (Esc, Tab, Ctrl, Alt, 4-way Arrow Joystick, Paste, ^C, ^D, Clear, /, -, |, Hide Keyboard)
+                // Spans full width above the keyboard in both portrait (vertical) and landscape (horizontal) tablet orientations!
             }
+        }
+
+        if (activePane != null) {
+            TerminalAccessoryBar(
+                hostId = activePane.hostId,
+                sessionId = activePane.sessionId,
+                blockId = activePane.blockId,
+                theme = theme,
+                lang = lang,
+                ctrlArmed = state.ctrlArmed,
+                altArmed = state.altArmed,
+                selectionActive = state.selectionActive,
+                onToggleCtrl = { viewModel.toggleCtrlArmed() },
+                onToggleAlt = { viewModel.toggleAltArmed() },
+                onSendKey = { keyName, mods ->
+                    val effectiveMods = mods or (if (state.ctrlArmed) 2 else 0) or (if (state.altArmed) 4 else 0)
+                    RettyNativeBridge.nativeSendKey(
+                        activePane.hostId,
+                        activePane.sessionId,
+                        activePane.blockId,
+                        keyName,
+                        effectiveMods,
+                        "",
+                    )
+                    if (mods == 0 && (state.ctrlArmed || state.altArmed)) {
+                        viewModel.clearStickyMods()
+                    }
+                },
+                onCopySelection = {
+                    val txt = RettyNativeBridge.nativeSelectionText(activePane.hostId, activePane.blockId)
+                    if (!txt.isNullOrEmpty()) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Terminal", txt))
+                    }
+                    RettyNativeBridge.nativeSelectionClear(activePane.hostId, activePane.blockId)
+                    viewModel.setSelectionActive(false)
+                },
+                onPaste = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                    if (!txt.isNullOrEmpty()) {
+                        RettyNativeBridge.nativeSendPaste(
+                            activePane.hostId,
+                            activePane.sessionId,
+                            activePane.blockId,
+                            txt,
+                        )
+                    }
+                },
+                onClear = {
+                    viewModel.clearPane(activePane.hostId, activePane.sessionId, activePane.blockId)
+                },
+                onHideKeyboard = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(rootView.windowToken, 0)
+                },
+            )
+        }
         }
 
         // Drag-and-Drop Live Preview & Floating Ghost Overlay
@@ -1317,6 +1400,12 @@ private fun TabletPaneCard(
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
+                },
+                onOpenTerminalLink = { link ->
+                    viewModel.openTerminalLink(host.id, blockId, link)
+                },
+                onOpenKittyImage = { bmp, title ->
+                    viewModel.openKittyImage(bmp, title)
                 },
                 onFocusRequested = {
                     if (!focused) {
