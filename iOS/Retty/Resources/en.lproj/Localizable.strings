@@ -138,9 +138,12 @@
 
 "shortcuts.title" = "Keyboard Shortcuts";
 "shortcuts.settings_sub" = "Customize hardware keyboard shortcuts";
-"shortcuts.record_title" = "Record Shortcut";
+"shortcuts.record_title" = "Edit Shortcut";
+"shortcuts.add_title" = "Add Shortcut";
 "shortcuts.press_keys_hint" = "Press a key combination with ⌘, ⌥, or ⌃ on your keyboard.";
+"shortcuts.waiting_input" = "Press shortcut…";
 "shortcuts.none" = "None";
+"shortcuts.remove" = "Remove";
 "shortcuts.clear" = "Clear";
 "shortcuts.use_default" = "Default";
 "shortcuts.reset_all" = "Reset All Shortcuts to Defaults";

@@ -108,6 +108,7 @@ final class RettyViewModel: ObservableObject {
     }() {
         didSet {
             UserDefaults.standard.set(customShortcuts, forKey: "retty.customShortcuts")
+            refreshActiveShortcutRegistry()
             pushPreferencesToICloudIfNeeded()
         }
     }
@@ -186,6 +187,7 @@ final class RettyViewModel: ObservableObject {
 
     func start(systemDark: Bool) {
         self.systemDark = systemDark
+        refreshActiveShortcutRegistry()
         loadPendingRestore()
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dataDir = appSupport.appendingPathComponent("Retty", isDirectory: true)
@@ -988,35 +990,77 @@ final class RettyViewModel: ObservableObject {
         setFontSize(next)
     }
 
-    // MARK: - Customizable Keyboard Shortcuts
-    func shortcut(for action: RettyAction) -> ShortcutBinding? {
+    // MARK: - Customizable Multi-Shortcuts (macOS Retty parity)
+    func shortcuts(for action: RettyAction) -> [ShortcutBinding] {
         if let raw = customShortcuts[action.rawValue] {
-            return ShortcutBinding.parse(raw)
+            return ShortcutBinding.parseList(raw)
         }
-        return action.defaultShortcut
+        return action.defaultShortcuts
     }
 
-    func setShortcut(_ binding: ShortcutBinding?, for action: RettyAction) {
+    func shortcut(for action: RettyAction) -> ShortcutBinding? {
+        shortcuts(for: action).first
+    }
+
+    func setShortcut(_ binding: ShortcutBinding, for action: RettyAction, replacingIndex: Int? = nil) {
         var next = customShortcuts
-        if let binding {
-            // Unbind any conflicting action using the exact same shortcut
-            for other in RettyAction.allCases where other != action {
-                if shortcut(for: other) == binding {
-                    next[other.rawValue] = ""
+
+        // Remove this exact binding from any other action (preserving other actions' remaining bindings)
+        for other in RettyAction.allCases where other != action {
+            let currentOther = shortcuts(for: other)
+            if currentOther.contains(binding) {
+                let filtered = currentOther.filter { $0 != binding }
+                if filtered == other.defaultShortcuts {
+                    next.removeValue(forKey: other.rawValue)
+                } else {
+                    next[other.rawValue] = ShortcutBinding.serializeList(filtered)
                 }
             }
-            if binding == action.defaultShortcut {
-                next.removeValue(forKey: action.rawValue)
-            } else {
-                next[action.rawValue] = binding.serialized
-            }
+        }
+
+        // Insert or replace within the target action
+        var updated = shortcuts(for: action)
+        if let idx = replacingIndex, updated.indices.contains(idx) {
+            updated[idx] = binding
+        } else {
+            updated.append(binding)
+        }
+        // Deduplicate while preserving order
+        var seen = Set<ShortcutBinding>()
+        updated = updated.filter { seen.insert($0).inserted }
+
+        if updated == action.defaultShortcuts {
+            next.removeValue(forKey: action.rawValue)
+        } else {
+            next[action.rawValue] = ShortcutBinding.serializeList(updated)
+        }
+        customShortcuts = next
+    }
+
+    func removeShortcut(at index: Int, for action: RettyAction) {
+        var updated = shortcuts(for: action)
+        guard updated.indices.contains(index) else { return }
+        updated.remove(at: index)
+        var next = customShortcuts
+        if updated == action.defaultShortcuts {
+            next.removeValue(forKey: action.rawValue)
+        } else {
+            next[action.rawValue] = ShortcutBinding.serializeList(updated)
+        }
+        customShortcuts = next
+    }
+
+    func clearShortcuts(for action: RettyAction) {
+        var next = customShortcuts
+        if action.defaultShortcuts.isEmpty {
+            next.removeValue(forKey: action.rawValue)
         } else {
             next[action.rawValue] = ""
         }
         customShortcuts = next
     }
 
-    func resetShortcut(for action: RettyAction) {
+    func resetShortcuts(for action: RettyAction) {
         var next = customShortcuts
         next.removeValue(forKey: action.rawValue)
         customShortcuts = next
@@ -1024,6 +1068,16 @@ final class RettyViewModel: ObservableObject {
 
     func resetAllShortcuts() {
         customShortcuts = [:]
+    }
+
+    func refreshActiveShortcutRegistry() {
+        var all = Set<ShortcutBinding>()
+        for action in RettyAction.allCases {
+            for sc in shortcuts(for: action) {
+                all.insert(sc)
+            }
+        }
+        ActiveShortcutRegistry.shared.update(all)
     }
 
     // MARK: - iCloud Sync (Hosts, Keychain Credentials & Preferences)

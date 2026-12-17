@@ -138,34 +138,38 @@ enum RettyAction: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Default macOS Retty shortcut binding (`AppAction::macos_default_shortcuts` in `retty-core`).
-    var defaultShortcut: ShortcutBinding? {
+    /// Default macOS Retty shortcut bindings (`AppAction::macos_default_shortcuts` in `retty-core`).
+    var defaultShortcuts: [ShortcutBinding] {
         switch self {
-        case .openActionMenu: return ShortcutBinding(key: "p", cmd: true, shift: true)
-        case .newTab: return ShortcutBinding(key: "t", cmd: true)
-        case .newFloatingPane: return ShortcutBinding(key: "f", cmd: true, shift: true)
-        case .toggleFloatPane: return ShortcutBinding(key: "f", cmd: true, opt: true)
-        case .splitRight: return ShortcutBinding(key: "d", cmd: true)
-        case .splitDown: return ShortcutBinding(key: "d", cmd: true, shift: true)
-        case .zoomPane: return ShortcutBinding(key: "z", cmd: true, shift: true)
-        case .findInTerminal: return ShortcutBinding(key: "f", cmd: true)
-        case .copyCurrentPath: return ShortcutBinding(key: "c", cmd: true, shift: true)
-        case .clearTerminal: return ShortcutBinding(key: "k", cmd: true)
-        case .closePane: return ShortcutBinding(key: "w", cmd: true)
-        case .closeTab: return ShortcutBinding(key: "w", cmd: true, shift: true)
-        case .nextPane: return ShortcutBinding(key: "]", cmd: true)
-        case .prevPane: return ShortcutBinding(key: "[", cmd: true)
-        case .nextTab: return ShortcutBinding(key: "]", cmd: true, shift: true)
-        case .prevTab: return ShortcutBinding(key: "[", cmd: true, shift: true)
-        case .newSession: return ShortcutBinding(key: "n", cmd: true)
-        case .addHost: return ShortcutBinding(key: "h", cmd: true, shift: true)
-        case .showWaiting: return ShortcutBinding(key: "a", cmd: true, shift: true)
-        case .toggleSidebar: return ShortcutBinding(key: "b", cmd: true)
-        case .fontIncrease: return ShortcutBinding(key: "=", cmd: true)
-        case .fontDecrease: return ShortcutBinding(key: "-", cmd: true)
-        case .fontReset: return ShortcutBinding(key: "0", cmd: true)
-        case .openSettings: return ShortcutBinding(key: ",", cmd: true)
-        case .renameSession, .renameTab, .renamePane, .reconnectAll: return nil
+        case .openActionMenu: return [ShortcutBinding(key: "p", cmd: true, shift: true)]
+        case .newTab: return [ShortcutBinding(key: "t", cmd: true)]
+        case .newFloatingPane: return [ShortcutBinding(key: "f", cmd: true, shift: true)]
+        case .toggleFloatPane: return [ShortcutBinding(key: "f", cmd: true, opt: true)]
+        case .splitRight: return [ShortcutBinding(key: "d", cmd: true)]
+        case .splitDown: return [ShortcutBinding(key: "d", cmd: true, shift: true)]
+        case .zoomPane: return [ShortcutBinding(key: "z", cmd: true, shift: true)]
+        case .findInTerminal:
+            return [
+                ShortcutBinding(key: "f", cmd: true),
+                ShortcutBinding(key: "f", shift: true, ctrl: true),
+            ]
+        case .copyCurrentPath: return [ShortcutBinding(key: "c", cmd: true, shift: true)]
+        case .clearTerminal: return [ShortcutBinding(key: "k", cmd: true)]
+        case .closePane: return [ShortcutBinding(key: "w", cmd: true)]
+        case .closeTab: return [ShortcutBinding(key: "w", cmd: true, shift: true)]
+        case .nextPane: return [ShortcutBinding(key: "]", cmd: true)]
+        case .prevPane: return [ShortcutBinding(key: "[", cmd: true)]
+        case .nextTab: return [ShortcutBinding(key: "]", cmd: true, shift: true)]
+        case .prevTab: return [ShortcutBinding(key: "[", cmd: true, shift: true)]
+        case .newSession: return [ShortcutBinding(key: "n", cmd: true)]
+        case .addHost: return [ShortcutBinding(key: "h", cmd: true, shift: true)]
+        case .showWaiting: return [ShortcutBinding(key: "a", cmd: true, shift: true)]
+        case .toggleSidebar: return [ShortcutBinding(key: "b", cmd: true)]
+        case .fontIncrease: return [ShortcutBinding(key: "=", cmd: true)]
+        case .fontDecrease: return [ShortcutBinding(key: "-", cmd: true)]
+        case .fontReset: return [ShortcutBinding(key: "0", cmd: true)]
+        case .openSettings: return [ShortcutBinding(key: ",", cmd: true)]
+        case .renameSession, .renameTab, .renamePane, .reconnectAll: return []
         }
     }
 }
@@ -176,7 +180,7 @@ struct ActionMenuOverlay: View {
 
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
-    @State private var editingShortcutFor: RettyAction? = nil
+    @State private var editingShortcutTarget: ShortcutEditTarget? = nil
     @FocusState private var searchFocused: Bool
 
     private var menuActions: [RettyAction] {
@@ -189,13 +193,13 @@ struct ActionMenuOverlay: View {
         guard !q.isEmpty else { return menuActions }
         let tokens = q.split(whereSeparator: \.isWhitespace).map(String.init)
         return menuActions.filter { action in
-            let sc = vm.shortcut(for: action)
+            let scList = vm.shortcuts(for: action)
             let hay = [
                 action.title(lang: lang),
                 action.englishTitle,
                 action.category.title(lang: lang),
-                sc?.searchText ?? "",
-                sc?.keycaps.joined() ?? "",
+                scList.map(\.searchText).joined(separator: " "),
+                scList.map { $0.keycaps.joined() }.joined(separator: " "),
             ].joined(separator: " ").lowercased()
             return tokens.allSatisfy { hay.contains($0) }
         }
@@ -289,7 +293,7 @@ struct ActionMenuOverlay: View {
                                     }
 
                                     let isHighlighted = idx == clampedIndex
-                                    let binding = vm.shortcut(for: action)
+                                    let bindings = vm.shortcuts(for: action)
                                     HStack(spacing: 8) {
                                         Button {
                                             runAndClose(action)
@@ -311,36 +315,19 @@ struct ActionMenuOverlay: View {
                                         }
                                         .buttonStyle(.plain)
 
-                                        // Tap shortcut badge (or pencil) to rebind shortcut
-                                        Button {
-                                            editingShortcutFor = action
-                                        } label: {
-                                            if let binding {
-                                                HStack(spacing: 3) {
-                                                    ForEach(binding.keycaps, id: \.self) { cap in
-                                                        Text(cap)
-                                                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                                                            .foregroundStyle(Color(rgb: theme.textDim))
-                                                            .frame(minWidth: 20, minHeight: 20)
-                                                            .padding(.horizontal, 4)
-                                                            .background(
-                                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                                    .fill(Color(rgb: theme.paneBg))
-                                                                    .overlay(
-                                                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                                            .stroke(Color(rgb: theme.border), lineWidth: 0.6)
-                                                                    )
-                                                            )
-                                                    }
-                                                }
-                                            } else {
-                                                Image(systemName: "plus.circle")
-                                                    .font(.system(size: 13))
-                                                    .foregroundStyle(Color(rgb: theme.textFaint))
-                                                    .frame(width: 24, height: 22)
+                                        // Tap any shortcut pill to edit/remove it, or tap `+` to add another
+                                        ShortcutPillCluster(
+                                            bindings: bindings,
+                                            theme: theme,
+                                            pillBg: Color(rgb: theme.paneBg),
+                                            pillBorder: Color(rgb: theme.border),
+                                            onTapBinding: { sIdx in
+                                                editingShortcutTarget = ShortcutEditTarget(action: action, editingIndex: sIdx)
+                                            },
+                                            onAddBinding: {
+                                                editingShortcutTarget = ShortcutEditTarget(action: action, editingIndex: nil)
                                             }
-                                        }
-                                        .buttonStyle(.plain)
+                                        )
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
@@ -399,9 +386,9 @@ struct ActionMenuOverlay: View {
         .onChange(of: query) { _ in
             selectedIndex = 0
         }
-        .sheet(item: $editingShortcutFor) { action in
-            ShortcutRecorderSheet(action: action, vm: vm)
-                .presentationDetents([.height(290)])
+        .sheet(item: $editingShortcutTarget) { target in
+            ShortcutRecorderSheet(target: target, vm: vm)
+                .presentationDetents([.height(300)])
         }
     }
 

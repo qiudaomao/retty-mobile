@@ -649,8 +649,8 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         var handled = false
         for press in presses {
             guard let key = press.key else { continue }
-            // Let system/app Cmd shortcuts pass through unless Ctrl/Alt terminal combo
-            if key.modifierFlags.contains(.command) { continue }
+            // Let system/app Cmd shortcuts and any user-bound Ctrl/Alt app shortcuts pass through to `.commands`
+            if key.modifierFlags.contains(.command) || ActiveShortcutRegistry.shared.contains(key) { continue }
             var mods: UInt16 = 0
             if key.modifierFlags.contains(.shift) { mods |= 1 }
             if key.modifierFlags.contains(.control) || ctrlArmed { mods |= 2 }

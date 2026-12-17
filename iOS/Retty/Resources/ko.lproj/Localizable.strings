@@ -138,9 +138,12 @@
 
 "shortcuts.title" = "키보드 단축키";
 "shortcuts.settings_sub" = "하드웨어 키보드 단축키 사용자화";
-"shortcuts.record_title" = "단축키 녹화";
+"shortcuts.record_title" = "단축키 편집";
+"shortcuts.add_title" = "단축키 추가";
 "shortcuts.press_keys_hint" = "키보드에서 ⌘, ⌥ 또는 ⌃가 포함된 키 조합을 누르세요.";
+"shortcuts.waiting_input" = "단축키를 누르세요…";
 "shortcuts.none" = "없음";
+"shortcuts.remove" = "제거";
 "shortcuts.clear" = "지우기";
 "shortcuts.use_default" = "기본값";
 "shortcuts.reset_all" = "모든 단축키 기본값으로 재설정";

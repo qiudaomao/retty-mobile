@@ -138,9 +138,12 @@
 
 "shortcuts.title" = "键盘快捷键";
 "shortcuts.settings_sub" = "自定义外接键盘快捷键";
-"shortcuts.record_title" = "录制快捷键";
+"shortcuts.record_title" = "编辑快捷键";
+"shortcuts.add_title" = "添加快捷键";
 "shortcuts.press_keys_hint" = "请在外接键盘上按下包含 ⌘、⌥ 或 ⌃ 的组合键。";
+"shortcuts.waiting_input" = "请按下快捷键…";
 "shortcuts.none" = "未设置";
+"shortcuts.remove" = "移除";
 "shortcuts.clear" = "清除";
 "shortcuts.use_default" = "恢复默认";
 "shortcuts.reset_all" = "重置全部快捷键为默认";

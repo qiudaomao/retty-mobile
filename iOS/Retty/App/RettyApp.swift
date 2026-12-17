@@ -163,6 +163,30 @@ struct RettyMobileApp: App {
                     vm.runAction(.fontReset)
                 }
                 .optionalKeyboardShortcut(vm.shortcut(for: .fontReset))
+
+                // Register any additional (2nd, 3rd, ...) custom shortcuts & unbound-default actions
+                let extraPairs: [(id: String, action: RettyAction, binding: ShortcutBinding)] = RettyAction.allCases.flatMap { act in
+                    let list = vm.shortcuts(for: act)
+                    let primaryRenderedInMenu: Bool = {
+                        switch act {
+                        case .renameSession, .renameTab, .renamePane, .reconnectAll: return false
+                        default: return true
+                        }
+                    }()
+                    let slice = primaryRenderedInMenu ? Array(list.dropFirst()) : list
+                    return slice.enumerated().map { idx, b in
+                        (id: "\(act.rawValue):\(idx):\(b.serialized)", action: act, binding: b)
+                    }
+                }
+                if !extraPairs.isEmpty {
+                    Divider()
+                    ForEach(extraPairs, id: \.id) { entry in
+                        Button(entry.action.title(lang: vm.appLanguage)) {
+                            vm.runAction(entry.action)
+                        }
+                        .optionalKeyboardShortcut(entry.binding)
+                    }
+                }
             }
         }
     }

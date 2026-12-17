@@ -138,9 +138,12 @@
 
 "shortcuts.title" = "キーボードショートカット";
 "shortcuts.settings_sub" = "ハードウェアキーボードのショートカットをカスタマイズ";
-"shortcuts.record_title" = "ショートカットを記録";
+"shortcuts.record_title" = "ショートカットを編集";
+"shortcuts.add_title" = "ショートカットを追加";
 "shortcuts.press_keys_hint" = "キーボードで ⌘・⌥・⌃ を含むキーの組み合わせを押してください。";
+"shortcuts.waiting_input" = "ショートカットを入力…";
 "shortcuts.none" = "なし";
+"shortcuts.remove" = "削除";
 "shortcuts.clear" = "クリア";
 "shortcuts.use_default" = "デフォルト";
 "shortcuts.reset_all" = "すべてのショートカットをデフォルトに戻す";
