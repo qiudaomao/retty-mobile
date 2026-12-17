@@ -52,6 +52,14 @@
 "host_form.ssh_password_optional" = "SSH パスワード（任意）";
 "host_form.ssh_key_pem" = "SSH 秘密鍵 PEM（キーチェーン暗号化）";
 "host_form.key_passphrase" = "鍵のパスフレーズ（任意）";
+"host_form.generate_key" = "SSH 鍵を生成";
+"host_form.copy_public_key" = "公開鍵をコピー";
+"host_form.public_key_copied" = "公開鍵をコピーしました";
+"host_form.copy_key_to_host_toggle" = "保存時にホストへ鍵をコピーして信頼";
+"host_form.copy_key_to_host_sub" = "対象ホストとジャンプホストの ~/.ssh/authorized_keys に公開鍵を追加します";
+"host_form.copy_key_now" = "ホストに鍵をコピーして信頼";
+"host_form.copying_key" = "ホストに鍵をインストール中...";
+"host_form.key_trusted" = "%d 台のホストで鍵を信頼しました";
 
 "waiting.empty" = "現在アクティブまたは待機中のエージェントペインはありません。";
 "waiting.title_count" = "待機・アクティブ (%d)";

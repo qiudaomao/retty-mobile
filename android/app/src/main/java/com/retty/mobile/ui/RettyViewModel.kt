@@ -110,6 +110,17 @@ data class JumpHopDraftInput(
     val password: String = "",
 )
 
+data class GeneratedSshKeyInfo(
+    val privateKeyPem: String,
+    val publicKey: String,
+    val fingerprint: String,
+)
+
+data class PublicKeyInfo(
+    val publicKey: String,
+    val fingerprint: String,
+)
+
 sealed class RenameTarget {
     data class Session(val hostId: String, val sessionId: String, val current: String) : RenameTarget()
     data class Window(val hostId: String, val sessionId: String, val windowId: String, val current: String) : RenameTarget()
@@ -719,6 +730,84 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun getSavedKeyPem(hostId: String): String? = keyStore.getKeyPem(hostId)
     fun getSavedKeyPassphrase(hostId: String): String? = keyStore.getPassphrase(hostId)
 
+    fun generateSshKey(passphrase: String? = null): GeneratedSshKeyInfo? {
+        val obj = JSONObject()
+            .put("type", "generate_ssh_key")
+            .put("comment", "retty-android")
+            .put("passphrase", passphrase?.takeIf { it.isNotEmpty() })
+        val raw = RettyNativeBridge.nativeDispatch(obj.toString())
+        val outer = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (!outer.optBoolean("ok", false)) return null
+        val inner = runCatching { JSONObject(outer.optString("value", "")) }.getOrNull() ?: return null
+        val pem = inner.optString("private_key_pem")
+        val pub = inner.optString("public_key")
+        val fp = inner.optString("fingerprint")
+        if (pem.isBlank() || pub.isBlank()) return null
+        return GeneratedSshKeyInfo(pem, pub, fp)
+    }
+
+    fun deriveSshPublicKey(privateKeyPem: String, passphrase: String? = null): PublicKeyInfo? {
+        val clean = privateKeyPem.trim()
+        if (clean.isEmpty()) return null
+        val obj = JSONObject()
+            .put("type", "derive_ssh_public_key")
+            .put("private_key_pem", clean)
+            .put("passphrase", passphrase?.takeIf { it.isNotEmpty() })
+        val raw = RettyNativeBridge.nativeDispatch(obj.toString())
+        val outer = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (!outer.optBoolean("ok", false)) return null
+        val inner = runCatching { JSONObject(outer.optString("value", "")) }.getOrNull() ?: return null
+        val pub = inner.optString("public_key")
+        val fp = inner.optString("fingerprint")
+        if (pub.isBlank()) return null
+        return PublicKeyInfo(pub, fp)
+    }
+
+    fun copyKeyToHostAndTrust(
+        hostId: String?,
+        url: String,
+        jumpHops: List<JumpHopDraftInput>,
+        sshPassword: String?,
+        sshPrivateKeyPem: String,
+        sshKeyPassphrase: String?,
+        onComplete: (Result<Int>) -> Unit,
+    ) {
+        val cleanHops = jumpHops
+            .map { JumpHopDraftInput(it.host.trim(), it.password) }
+            .filter { it.host.isNotEmpty() }
+        val hopsJson = JSONArray().apply {
+            cleanHops.forEach { hop ->
+                val jo = JSONObject().put("host", hop.host)
+                if (hop.password.isNotEmpty()) jo.put("password", hop.password)
+                put(jo)
+            }
+        }
+        val obj = JSONObject()
+            .put("type", "copy_key_to_host")
+            .put("host_id", hostId)
+            .put("url", url.trim())
+            .put("jump_hops", hopsJson)
+            .put("ssh_password", sshPassword?.takeIf { it.isNotEmpty() })
+            .put("ssh_private_key", sshPrivateKeyPem.trim())
+            .put("ssh_key_passphrase", sshKeyPassphrase?.takeIf { it.isNotEmpty() })
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val raw = RettyNativeBridge.nativeDispatch(obj.toString())
+            val outer = runCatching { JSONObject(raw) }.getOrNull()
+            val result = if (outer != null && outer.optBoolean("ok", false)) {
+                val inner = runCatching { JSONObject(outer.optString("value", "")) }.getOrNull()
+                Result.success(inner?.optInt("trusted_count", 1) ?: 1)
+            } else {
+                val err = outer?.optString("error")?.takeIf { it.isNotBlank() }
+                    ?: "Failed to copy key to host"
+                Result.failure(IllegalStateException(err))
+            }
+            launch(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
+    }
+
     fun saveHost(
         editingId: String?,
         label: String,
@@ -728,6 +817,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         sshPassword: String?,
         sshPrivateKeyPem: String?,
         sshKeyPassphrase: String?,
+        copyKeyToHostAndTrustOnSave: Boolean = false,
     ) {
         val cleanHops = jumpHops
             .map { JumpHopDraftInput(it.host.trim(), it.password) }
@@ -760,6 +850,24 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             val targetId = editingId ?: newId
             if (targetId.isNotBlank()) {
                 keyStore.saveKey(targetId, sshPrivateKeyPem, sshKeyPassphrase)
+            }
+            if (copyKeyToHostAndTrustOnSave && !sshPrivateKeyPem.isNullOrBlank()) {
+                val lang = _ui.value.appLanguage
+                copyKeyToHostAndTrust(
+                    hostId = targetId.takeIf { it.isNotBlank() },
+                    url = url,
+                    jumpHops = cleanHops,
+                    sshPassword = sshPassword,
+                    sshPrivateKeyPem = sshPrivateKeyPem,
+                    sshKeyPassphrase = sshKeyPassphrase,
+                ) { res ->
+                    res.onSuccess { count ->
+                        _ui.update { it.copy(toastMessage = L10n.fmt("host_form.key_trusted", lang, count)) }
+                        if (targetId.isNotBlank()) reconnectHost(targetId)
+                    }.onFailure { err ->
+                        _ui.update { it.copy(toastMessage = err.message ?: "Failed to copy key") }
+                    }
+                }
             }
         }
     }

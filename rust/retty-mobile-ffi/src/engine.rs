@@ -169,6 +169,23 @@ pub enum MobileCommand {
     SetLanguage {
         language: String,
     },
+    GenerateSshKey {
+        comment: Option<String>,
+        passphrase: Option<String>,
+    },
+    DeriveSshPublicKey {
+        private_key_pem: String,
+        passphrase: Option<String>,
+    },
+    CopyKeyToHost {
+        host_id: Option<String>,
+        url: String,
+        #[serde(default)]
+        jump_hops: Vec<JumpHopInput>,
+        ssh_password: Option<String>,
+        ssh_private_key: String,
+        ssh_key_passphrase: Option<String>,
+    },
 }
 
 fn parse_backend(s: &str) -> HostBackend {
@@ -657,6 +674,107 @@ impl MobileEngine {
                     self.save_config(&cfg);
                 }
                 self.backend.notify_ui();
+            }
+            MobileCommand::GenerateSshKey { comment, passphrase } => {
+                let c = comment
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("retty-mobile");
+                let gen = retty_core::ssh_russh::generate_ed25519_key(c, passphrase.as_deref())?;
+                return Ok(serde_json::to_string(&gen)?);
+            }
+            MobileCommand::DeriveSshPublicKey {
+                private_key_pem,
+                passphrase,
+            } => {
+                let (public_key, fingerprint) = retty_core::ssh_russh::derive_public_key(
+                    &private_key_pem,
+                    passphrase.as_deref(),
+                )?;
+                let val = serde_json::json!({
+                    "public_key": public_key,
+                    "fingerprint": fingerprint,
+                });
+                return Ok(val.to_string());
+            }
+            MobileCommand::CopyKeyToHost {
+                host_id,
+                url,
+                jump_hops,
+                ssh_password,
+                ssh_private_key,
+                ssh_key_passphrase,
+            } => {
+                let (public_key, fingerprint) = retty_core::ssh_russh::derive_public_key(
+                    &ssh_private_key,
+                    ssh_key_passphrase.as_deref(),
+                )?;
+
+                // Fall back to saved host/hop passwords and any existing key if editing an existing host
+                let (saved_pw, saved_hops, saved_transport_url) = host_id
+                    .as_deref()
+                    .and_then(|hid| {
+                        self.config.lock().ok().and_then(|c| {
+                            c.hosts.iter().find(|h| h.id == hid).map(|h| {
+                                (
+                                    h.ssh_password.clone(),
+                                    h.effective_jump_hops(),
+                                    Some(h.transport_url()),
+                                )
+                            })
+                        })
+                    })
+                    .unwrap_or((None, Vec::new(), None));
+
+                let effective_target_pw = ssh_password
+                    .filter(|p| !p.is_empty())
+                    .or(saved_pw);
+
+                let pairs: Vec<(String, String)> = jump_hops
+                    .into_iter()
+                    .map(|h| (h.host, h.password.unwrap_or_default()))
+                    .collect();
+                let mut normalized_hops = normalize_jump_hops(&pairs).map_err(|e| anyhow!(e))?;
+                for hop in &mut normalized_hops {
+                    if hop.password.as_deref().is_none_or(|p| p.is_empty()) {
+                        if let Some(prev) = saved_hops.iter().find(|p| p.host == hop.host) {
+                            hop.password = prev.password.clone();
+                        }
+                    }
+                }
+                let hop_tuples: Vec<(String, Option<String>)> = normalized_hops
+                    .into_iter()
+                    .map(|h| (h.host, h.password))
+                    .collect();
+
+                let existing_key = saved_transport_url
+                    .as_deref()
+                    .and_then(retty_core::ssh::lookup_host_private_key);
+                let existing_pem = existing_key.as_ref().map(|k| k.private_key_pem.as_str());
+                let existing_pass = existing_key.as_ref().and_then(|k| k.passphrase.as_deref());
+
+                let trusted_count = self.backend.rt.block_on(
+                    retty_core::ssh_russh::copy_key_to_host_and_trust(
+                        &url,
+                        &hop_tuples,
+                        effective_target_pw.as_deref(),
+                        existing_pem,
+                        existing_pass,
+                        &public_key,
+                    ),
+                )?;
+
+                if let Some(hid) = host_id {
+                    self.backend.send(HostCommand::Reconnect { host_id: hid });
+                }
+
+                let val = serde_json::json!({
+                    "trusted_count": trusted_count,
+                    "public_key": public_key,
+                    "fingerprint": fingerprint,
+                });
+                return Ok(val.to_string());
             }
         }
         Ok(String::new())

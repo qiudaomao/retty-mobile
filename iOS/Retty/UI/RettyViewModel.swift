@@ -140,6 +140,23 @@ final class RettyViewModel: ObservableObject {
     @Published var sessionPanesSheetOpen: Bool = false
     @Published var actionMenuOpen: Bool = false
     @Published var renameTarget: RenameTarget? = nil
+    @Published var toastMessage: String? = nil
+
+    private var toastDismissWorkItem: DispatchWorkItem? = nil
+
+    func showToast(_ message: String) {
+        toastDismissWorkItem?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            toastMessage = message
+        }
+        let item = DispatchWorkItem { [weak self] in
+            withAnimation(.easeInOut(duration: 0.25)) {
+                self?.toastMessage = nil
+            }
+        }
+        toastDismissWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: item)
+    }
 
     private var cancellables = Set<AnyCancellable>()
     private var hydratedHosts: Set<String> = []
@@ -464,6 +481,103 @@ final class RettyViewModel: ObservableObject {
         hostDialogOpen = true
     }
 
+    func generateSshKey(passphrase: String? = nil) -> (privateKeyPem: String, publicKey: String, fingerprint: String)? {
+        var payload: [String: Any] = [
+            "type": "generate_ssh_key",
+            "comment": "retty-ios",
+        ]
+        if let passphrase, !passphrase.isEmpty {
+            payload["passphrase"] = passphrase
+        }
+        let respStr = RettyBridge.shared.dispatch(payload)
+        guard let data = respStr.data(using: .utf8),
+              let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              outer["ok"] as? Bool == true,
+              let valStr = outer["value"] as? String,
+              let valData = valStr.data(using: .utf8),
+              let inner = try? JSONSerialization.jsonObject(with: valData) as? [String: Any],
+              let pem = inner["private_key_pem"] as? String,
+              let pub = inner["public_key"] as? String,
+              let fp = inner["fingerprint"] as? String
+        else { return nil }
+        return (pem, pub, fp)
+    }
+
+    func deriveSshPublicKey(privateKeyPem: String, passphrase: String? = nil) -> (publicKey: String, fingerprint: String)? {
+        let clean = privateKeyPem.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        var payload: [String: Any] = [
+            "type": "derive_ssh_public_key",
+            "private_key_pem": clean,
+        ]
+        if let passphrase, !passphrase.isEmpty {
+            payload["passphrase"] = passphrase
+        }
+        let respStr = RettyBridge.shared.dispatch(payload)
+        guard let data = respStr.data(using: .utf8),
+              let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              outer["ok"] as? Bool == true,
+              let valStr = outer["value"] as? String,
+              let valData = valStr.data(using: .utf8),
+              let inner = try? JSONSerialization.jsonObject(with: valData) as? [String: Any],
+              let pub = inner["public_key"] as? String,
+              let fp = inner["fingerprint"] as? String
+        else { return nil }
+        return (pub, fp)
+    }
+
+    func copyKeyToHostAndTrust(
+        hostId: String?,
+        url: String,
+        jumpHops: [(host: String, password: String)],
+        sshPassword: String?,
+        sshPrivateKeyPem: String,
+        sshKeyPassphrase: String,
+        completion: @escaping (Result<Int, Error>) -> Void
+    ) {
+        let cleanPem = sshPrivateKeyPem.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHops: [[String: Any]] = jumpHops.compactMap { hop in
+            let h = hop.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !h.isEmpty else { return nil }
+            var dict: [String: Any] = ["host": h]
+            if !hop.password.isEmpty { dict["password"] = hop.password }
+            return dict
+        }
+        var payload: [String: Any] = [
+            "type": "copy_key_to_host",
+            "url": cleanUrl,
+            "jump_hops": cleanHops,
+            "ssh_private_key": cleanPem,
+        ]
+        if let hostId { payload["host_id"] = hostId }
+        if let pw = sshPassword, !pw.isEmpty { payload["ssh_password"] = pw }
+        if !sshKeyPassphrase.isEmpty { payload["ssh_key_passphrase"] = sshKeyPassphrase }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let respStr = RettyBridge.shared.dispatch(payload)
+            let result: Result<Int, Error> = {
+                guard let data = respStr.data(using: .utf8),
+                      let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                else {
+                    return .failure(NSError(domain: "Retty", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid FFI response"]))
+                }
+                if outer["ok"] as? Bool == true,
+                   let valStr = outer["value"] as? String,
+                   let valData = valStr.data(using: .utf8),
+                   let inner = try? JSONSerialization.jsonObject(with: valData) as? [String: Any],
+                   let count = inner["trusted_count"] as? Int {
+                    return .success(count)
+                }
+                let errMsg = (outer["error"] as? String) ?? "Failed to copy key to host"
+                return .failure(NSError(domain: "Retty", code: -2, userInfo: [NSLocalizedDescriptionKey: errMsg]))
+            }()
+            DispatchQueue.main.async {
+                completion(result)
+            }
+        }
+    }
+
     func saveHost(
         editingId: String?,
         label: String,
@@ -472,7 +586,8 @@ final class RettyViewModel: ObservableObject {
         jumpHops: [(host: String, password: String)],
         sshPassword: String?,
         sshPrivateKeyPem: String,
-        sshKeyPassphrase: String
+        sshKeyPassphrase: String,
+        copyKeyToHostAndTrustOnSave: Bool = false
     ) {
         let cleanPem = sshPrivateKeyPem.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -570,6 +685,29 @@ final class RettyViewModel: ObservableObject {
         hostDialogOpen = false
         editingHost = nil
         refreshWorkspace()
+
+        if copyKeyToHostAndTrustOnSave && !cleanPem.isEmpty {
+            let lang = appLanguage
+            copyKeyToHostAndTrust(
+                hostId: resolvedId,
+                url: cleanUrl,
+                jumpHops: jumpHops,
+                sshPassword: sshPassword,
+                sshPrivateKeyPem: cleanPem,
+                sshKeyPassphrase: sshKeyPassphrase
+            ) { [weak self] res in
+                guard let self else { return }
+                switch res {
+                case .success(let count):
+                    self.showToast(L10n.fmt("host_form.key_trusted", lang: lang, count))
+                    if let hid = resolvedId {
+                        self.reconnectHost(hid)
+                    }
+                case .failure(let err):
+                    self.showToast(err.localizedDescription)
+                }
+            }
+        }
     }
 
     func removeHost(_ hostId: String) {

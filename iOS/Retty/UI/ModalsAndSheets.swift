@@ -19,10 +19,31 @@ struct HostConfigSheet: View {
     @State private var sshPassword: String = ""
     @State private var sshPrivateKey: String = ""
     @State private var sshKeyPassphrase: String = ""
+    @State private var derivedPublicKey: String? = nil
+    @State private var derivedFingerprint: String? = nil
+    @State private var copyKeyToHostOnSave: Bool = false
+    @State private var isCopyingKey: Bool = false
+    @State private var copyKeyFeedback: String? = nil
+    @State private var copyKeySucceeded: Bool = false
+    @State private var publicKeyCopiedBadge: Bool = false
 
     private var isHttp: Bool {
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return u.hasPrefix("http://") || u.hasPrefix("https://")
+    }
+
+    private var hasPrivateKey: Bool {
+        !sshPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func refreshDerivedPublicKey() {
+        if let info = vm.deriveSshPublicKey(privateKeyPem: sshPrivateKey, passphrase: sshKeyPassphrase) {
+            derivedPublicKey = info.publicKey
+            derivedFingerprint = info.fingerprint
+        } else {
+            derivedPublicKey = nil
+            derivedFingerprint = nil
+        }
     }
 
     var body: some View {
@@ -109,19 +130,134 @@ struct HostConfigSheet: View {
                             text: $sshPassword
                         )
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L10n.tr("host_form.ssh_key_pem", lang: lang))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(L10n.tr("host_form.ssh_key_pem", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    if let gen = vm.generateSshKey(passphrase: sshKeyPassphrase.isEmpty ? nil : sshKeyPassphrase) {
+                                        sshPrivateKey = gen.privateKeyPem
+                                        derivedPublicKey = gen.publicKey
+                                        derivedFingerprint = gen.fingerprint
+                                        copyKeyToHostOnSave = true
+                                        copyKeyFeedback = nil
+                                        copyKeySucceeded = false
+                                    }
+                                } label: {
+                                    Label(L10n.tr("host_form.generate_key", lang: lang), systemImage: "key.fill")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+
                             TextEditor(text: $sshPrivateKey)
                                 .font(.system(size: 11, design: .monospaced))
                                 .frame(minHeight: 88)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
+                                .onChange(of: sshPrivateKey) { _ in
+                                    refreshDerivedPublicKey()
+                                }
                         }
 
-                        if !sshPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if hasPrivateKey {
                             SecureField(L10n.tr("host_form.key_passphrase", lang: lang), text: $sshKeyPassphrase)
+                                .onChange(of: sshKeyPassphrase) { _ in
+                                    refreshDerivedPublicKey()
+                                }
+
+                            if let pub = derivedPublicKey, let fp = derivedFingerprint {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(fp)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        Button {
+                                            UIPasteboard.general.string = pub
+                                            publicKeyCopiedBadge = true
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                                publicKeyCopiedBadge = false
+                                            }
+                                        } label: {
+                                            Text(
+                                                publicKeyCopiedBadge
+                                                    ? L10n.tr("host_form.public_key_copied", lang: lang)
+                                                    : L10n.tr("host_form.copy_public_key", lang: lang)
+                                            )
+                                            .font(.caption2.weight(.medium))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                            }
+
+                            Toggle(isOn: $copyKeyToHostOnSave) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.tr("host_form.copy_key_to_host_toggle", lang: lang))
+                                        .font(.subheadline)
+                                    Text(L10n.tr("host_form.copy_key_to_host_sub", lang: lang))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Button {
+                                isCopyingKey = true
+                                copyKeyFeedback = nil
+                                copyKeySucceeded = false
+                                let hopInputs = jumpHops
+                                    .map { (host: $0.host.trimmingCharacters(in: .whitespacesAndNewlines), password: $0.password) }
+                                    .filter { !$0.host.isEmpty }
+                                vm.copyKeyToHostAndTrust(
+                                    hostId: editing?.id,
+                                    url: url,
+                                    jumpHops: hopInputs,
+                                    sshPassword: sshPassword.isEmpty ? nil : sshPassword,
+                                    sshPrivateKeyPem: sshPrivateKey,
+                                    sshKeyPassphrase: sshKeyPassphrase
+                                ) { res in
+                                    isCopyingKey = false
+                                    switch res {
+                                    case .success(let count):
+                                        copyKeySucceeded = true
+                                        copyKeyFeedback = L10n.fmt("host_form.key_trusted", lang: lang, count)
+                                        // Already copied & trusted, no need to copy a second time on Save
+                                        copyKeyToHostOnSave = false
+                                    case .failure(let err):
+                                        copyKeySucceeded = false
+                                        copyKeyFeedback = err.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if isCopyingKey {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text(L10n.tr("host_form.copying_key", lang: lang))
+                                    } else {
+                                        Image(systemName: "arrow.up.doc.on.clipboard")
+                                        Text(L10n.tr("host_form.copy_key_now", lang: lang))
+                                    }
+                                }
+                            }
+                            .disabled(isCopyingKey || url.trimmingCharacters(in: .whitespacesAndNewlines).count <= 4)
+
+                            if let fb = copyKeyFeedback {
+                                HStack(spacing: 6) {
+                                    Image(systemName: copyKeySucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                        .foregroundStyle(copyKeySucceeded ? Color(rgb: theme.online) : Color(rgb: theme.error))
+                                    Text(fb)
+                                        .font(.caption)
+                                        .foregroundStyle(copyKeySucceeded ? Color(rgb: theme.online) : Color(rgb: theme.error))
+                                }
+                            }
                         }
                     }
                 }
@@ -154,7 +290,8 @@ struct HostConfigSheet: View {
                             jumpHops: hopInputs,
                             sshPassword: sshPassword.isEmpty ? nil : sshPassword,
                             sshPrivateKeyPem: sshPrivateKey,
-                            sshKeyPassphrase: sshKeyPassphrase
+                            sshKeyPassphrase: sshKeyPassphrase,
+                            copyKeyToHostAndTrustOnSave: copyKeyToHostOnSave
                         )
                         dismiss()
                     }
@@ -181,6 +318,7 @@ struct HostConfigSheet: View {
                     }
                     sshPrivateKey = KeychainStore.shared.getKeyPem(hostId: editing.id, url: editing.url) ?? ""
                     sshKeyPassphrase = KeychainStore.shared.getPassphrase(hostId: editing.id, url: editing.url) ?? ""
+                    refreshDerivedPublicKey()
                 }
             }
         }

@@ -1,5 +1,8 @@
 package com.retty.mobile.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,6 +103,17 @@ fun HostConfigDialog(
     var sshKeyPassphrase by remember(editing) {
         mutableStateOf(editing?.let { viewModel.getSavedKeyPassphrase(it.id) } ?: "")
     }
+    var derivedPubKey by remember(editing) {
+        mutableStateOf(
+            sshPrivateKey.takeIf { it.isNotBlank() }?.let { viewModel.deriveSshPublicKey(it, sshKeyPassphrase) }
+        )
+    }
+    var copyKeyToHostOnSave by remember(editing) { mutableStateOf(false) }
+    var isCopyingKey by remember(editing) { mutableStateOf(false) }
+    var copyKeyFeedback by remember(editing) { mutableStateOf<String?>(null) }
+    var copyKeySucceeded by remember(editing) { mutableStateOf(false) }
+    var copiedPubBadge by remember(editing) { mutableStateOf(false) }
+    val ctx = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -289,23 +304,180 @@ fun HostConfigDialog(
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = L10n.tr("host_form.ssh_key_pem", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(rgbColor(theme.accent).copy(alpha = 0.16f))
+                                .clickable {
+                                    viewModel.generateSshKey(sshKeyPassphrase.takeIf { it.isNotEmpty() })?.let { gen ->
+                                        sshPrivateKey = gen.privateKeyPem
+                                        derivedPubKey = PublicKeyInfo(gen.publicKey, gen.fingerprint)
+                                        copyKeyToHostOnSave = true
+                                        copyKeyFeedback = null
+                                        copyKeySucceeded = false
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RettyIcons.Plus(tint = rgbColor(theme.accent), size = 11.dp)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = L10n.tr("host_form.generate_key", lang),
+                                color = rgbColor(theme.accent),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = sshPrivateKey,
-                        onValueChange = { sshPrivateKey = it },
-                        label = { Text(L10n.tr("host_form.ssh_key_pem", lang)) },
-                        placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
+                        onValueChange = { next ->
+                            sshPrivateKey = next
+                            derivedPubKey = viewModel.deriveSshPublicKey(next, sshKeyPassphrase)
+                        },
+                        placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----", fontSize = 11.sp) },
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (sshPrivateKey.isNotBlank()) {
                         OutlinedTextField(
                             value = sshKeyPassphrase,
-                            onValueChange = { sshKeyPassphrase = it },
+                            onValueChange = { next ->
+                                sshKeyPassphrase = next
+                                derivedPubKey = viewModel.deriveSshPublicKey(sshPrivateKey, next)
+                            },
                             label = { Text(L10n.tr("host_form.key_passphrase", lang)) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
+
+                        derivedPubKey?.let { info ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(rgbColor(theme.sidebarHover).copy(alpha = 0.6f))
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = info.fingerprint,
+                                    color = rgbColor(theme.textDim),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = L10n.tr(
+                                        if (copiedPubBadge) "host_form.public_key_copied" else "host_form.copy_public_key",
+                                        lang,
+                                    ),
+                                    color = rgbColor(theme.accent),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .clickable {
+                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("SSH Public Key", info.publicKey))
+                                            copiedPubBadge = true
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+
+                        // Copy key to host & trust toggle on Save
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { copyKeyToHostOnSave = !copyKeyToHostOnSave }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = L10n.tr("host_form.copy_key_to_host_toggle", lang),
+                                    color = rgbColor(theme.text),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = L10n.tr("host_form.copy_key_to_host_sub", lang),
+                                    color = rgbColor(theme.textDim),
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(checked = copyKeyToHostOnSave, onCheckedChange = { copyKeyToHostOnSave = it })
+                        }
+
+                        // Immediate "Copy Key to Host & Trust" button
+                        OutlinedButton(
+                            enabled = !isCopyingKey && url.trim().length > 4,
+                            onClick = {
+                                isCopyingKey = true
+                                copyKeyFeedback = null
+                                copyKeySucceeded = false
+                                viewModel.copyKeyToHostAndTrust(
+                                    hostId = editing?.id,
+                                    url = url,
+                                    jumpHops = jumpHops.map { JumpHopDraftInput(it.host, it.password) },
+                                    sshPassword = sshPassword.takeIf { it.isNotEmpty() },
+                                    sshPrivateKeyPem = sshPrivateKey,
+                                    sshKeyPassphrase = sshKeyPassphrase,
+                                ) { res ->
+                                    isCopyingKey = false
+                                    res.onSuccess { count ->
+                                        copyKeySucceeded = true
+                                        copyKeyFeedback = L10n.fmt("host_form.key_trusted", lang, count)
+                                        copyKeyToHostOnSave = false
+                                    }.onFailure { err ->
+                                        copyKeySucceeded = false
+                                        copyKeyFeedback = err.message ?: "Failed to copy key"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (isCopyingKey) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(L10n.tr("host_form.copying_key", lang), fontSize = 12.5.sp)
+                            } else {
+                                RettyIcons.Copy(tint = rgbColor(theme.accent), size = 14.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(L10n.tr("host_form.copy_key_now", lang), fontSize = 12.5.sp)
+                            }
+                        }
+
+                        copyKeyFeedback?.let { fb ->
+                            Text(
+                                text = fb,
+                                color = if (copyKeySucceeded) rgbColor(theme.online) else rgbColor(theme.error),
+                                fontSize = 11.5.sp,
+                            )
+                        }
                     }
                 }
 
@@ -338,6 +510,7 @@ fun HostConfigDialog(
                         sshPassword = sshPassword.takeIf { it.isNotEmpty() },
                         sshPrivateKeyPem = sshPrivateKey,
                         sshKeyPassphrase = sshKeyPassphrase,
+                        copyKeyToHostAndTrustOnSave = copyKeyToHostOnSave,
                     )
                 },
             ) {

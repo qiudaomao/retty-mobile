@@ -52,6 +52,14 @@
 "host_form.ssh_password_optional" = "SSH Password (optional)";
 "host_form.ssh_key_pem" = "SSH Private Key PEM (Keychain-encrypted)";
 "host_form.key_passphrase" = "Key Passphrase (optional)";
+"host_form.generate_key" = "Generate SSH Key";
+"host_form.copy_public_key" = "Copy Public Key";
+"host_form.public_key_copied" = "Public key copied";
+"host_form.copy_key_to_host_toggle" = "Copy key to host & trust on save";
+"host_form.copy_key_to_host_sub" = "Installs this public key into ~/.ssh/authorized_keys on the target host and jump hops";
+"host_form.copy_key_now" = "Copy Key to Host & Trust";
+"host_form.copying_key" = "Installing key on host...";
+"host_form.key_trusted" = "Key trusted on %d host(s)";
 
 "waiting.empty" = "No active or waiting agent panes right now.";
 "waiting.title_count" = "Waiting & Active (%d)";

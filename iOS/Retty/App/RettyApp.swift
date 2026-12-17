@@ -222,6 +222,32 @@ struct RettyRootView: View {
                     .transition(.opacity)
                     .zIndex(100)
             }
+
+            if let toast = vm.toastMessage {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(rgb: vm.theme.text))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(
+                            Capsule()
+                                .fill(.ultraThinMaterial)
+                                .overlay(
+                                    Capsule()
+                                        .stroke(Color.primary.opacity(0.12), lineWidth: 0.75)
+                                )
+                        )
+                        .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 28)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .zIndex(200)
+            }
         }
         .background(
             GeometryReader { geo in

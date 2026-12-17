@@ -52,6 +52,14 @@
 "host_form.ssh_password_optional" = "SSH 密码（可选）";
 "host_form.ssh_key_pem" = "SSH 私钥 PEM（钥匙串加密存储）";
 "host_form.key_passphrase" = "私钥密码短语（可选）";
+"host_form.generate_key" = "生成 SSH 密钥";
+"host_form.copy_public_key" = "复制公钥";
+"host_form.public_key_copied" = "已复制公钥";
+"host_form.copy_key_to_host_toggle" = "保存时将公钥复制到主机并信任";
+"host_form.copy_key_to_host_sub" = "自动将公钥写入目标主机与跳板机的 ~/.ssh/authorized_keys";
+"host_form.copy_key_now" = "复制公钥到主机并信任";
+"host_form.copying_key" = "正在将公钥写入主机...";
+"host_form.key_trusted" = "已在 %d 台主机上信任此密钥";
 
 "waiting.empty" = "当前没有运行中或等待响应的智能体窗格。";
 "waiting.title_count" = "等待与活跃 (%d)";
