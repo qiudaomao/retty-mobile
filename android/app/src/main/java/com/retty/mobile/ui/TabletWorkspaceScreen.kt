@@ -374,7 +374,7 @@ fun TabletWorkspaceScreen(
             ?: session?.orderedPanes?.firstOrNull { it.windowId == activeWindow?.windowId }
             ?: session?.orderedPanes?.firstOrNull()
     }
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(density) > 0
     val showAccessoryBar = activePane != null && (imeVisible || state.selectionActive)
 
     // Clear stale bounds when switching session or tab

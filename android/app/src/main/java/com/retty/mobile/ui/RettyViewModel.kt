@@ -78,6 +78,7 @@ data class UiState(
     val ctrlArmed: Boolean = false,
     val altArmed: Boolean = false,
     val selectionActive: Boolean = false,
+    val imeVisible: Boolean = false,
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
     val actionMenuOpen: Boolean = false,
@@ -1156,6 +1157,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun openSettingsSheet(show: Boolean) = _ui.update { it.copy(showSettingsSheet = show) }
     fun openSessionPanesSheet(show: Boolean) = _ui.update { it.copy(showSessionPanesSheet = show) }
     fun setRenameTarget(target: RenameTarget?) = _ui.update { it.copy(renameTarget = target) }
+    fun setImeVisible(visible: Boolean) {
+        if (_ui.value.imeVisible != visible) {
+            _ui.update { it.copy(imeVisible = visible) }
+        }
+    }
     fun closeImagePreview() = _ui.update { it.copy(imagePreview = null) }
 
     // Terminal Link Opening & Zoomable Image Preview (Desktop Parity)

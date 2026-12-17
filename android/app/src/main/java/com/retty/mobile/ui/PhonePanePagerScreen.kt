@@ -407,7 +407,7 @@ fun PhonePanePagerScreen(
         }
 
         // Modernized Symbol Keyboard Accessory Bar (auto-hides when soft keyboard is dismissed unless text selection is active)
-        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
         if (currentPane != null && (imeVisible || state.selectionActive)) {
             TerminalAccessoryBar(
                 hostId = currentPane.hostId,

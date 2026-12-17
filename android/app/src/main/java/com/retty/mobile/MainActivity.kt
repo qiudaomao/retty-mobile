@@ -3,6 +3,8 @@ package com.retty.mobile
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -32,7 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.retty.mobile.model.rgbColor
 import com.retty.mobile.ui.ActionMenuOverlay
 import com.retty.mobile.ui.ActiveShortcutRegistry
@@ -156,6 +162,33 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
         val isCompact = maxWidth < 700.dp
 
         Box(modifier = Modifier.fillMaxSize()) {
+            // Native 0x0 WindowInsets observer so both docked and floating keyboards
+            // (where ime.bottom == 0 while Type.ime() isVisible == true) are detected reliably.
+            AndroidView(
+                modifier = Modifier.size(0.dp),
+                factory = { ctx ->
+                    object : View(ctx) {
+                        override fun onAttachedToWindow() {
+                            super.onAttachedToWindow()
+                            ViewCompat.getRootWindowInsets(this)?.let { compat ->
+                                val vis = compat.isVisible(WindowInsetsCompat.Type.ime()) ||
+                                    compat.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0
+                                viewModel.setImeVisible(vis)
+                            }
+                            requestApplyInsets()
+                        }
+
+                        override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+                            val compat = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+                            val vis = compat.isVisible(WindowInsetsCompat.Type.ime()) ||
+                                compat.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0
+                            viewModel.setImeVisible(vis)
+                            return super.onApplyWindowInsets(insets)
+                        }
+                    }
+                },
+            )
+
             if (isCompact) {
                 AnimatedContent(
                     targetState = state.compactLevel,
