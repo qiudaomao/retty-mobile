@@ -387,12 +387,12 @@ fun TabletWorkspaceScreen(
         modifier = modifier
             .fillMaxSize()
             .background(rgbColor(theme.workspaceBg))
-            .onGloballyPositioned { coords ->
-                dragController.rootOrigin = coords.positionInRoot()
-            }
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .onGloballyPositioned { coords ->
+                dragController.rootOrigin = coords.positionInRoot()
+            },
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -650,14 +650,15 @@ fun TabletWorkspaceScreen(
             // 1. Tab reorder vertical insertion indicator
             if (activeDrag is ActiveWorkspaceDrag.Tab) {
                 activeDrag.insertIndicatorRootRect?.let { r ->
-                    val localLeft = (r.left - origin.x).roundToInt()
+                    val barW = 3.dp
+                    val barWPx = with(density) { barW.toPx() }
+                    val localLeft = (r.center.x - origin.x - barWPx * 0.5f).roundToInt()
                     val localTop = (r.top - origin.y).roundToInt()
-                    val wDp = with(density) { r.width.coerceAtLeast(3f).toDp() }
-                    val hDp = with(density) { r.height.coerceAtLeast(16f).toDp() }
+                    val hDp = with(density) { r.height.coerceAtLeast(18f).toDp() }
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(localLeft, localTop) }
-                            .size(wDp, hDp)
+                            .size(barW, hDp)
                             .clip(CircleShape)
                             .background(accentColor),
                     )
