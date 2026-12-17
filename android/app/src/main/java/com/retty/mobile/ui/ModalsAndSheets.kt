@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.retty.mobile.BuildConfig
 import com.retty.mobile.model.HostState
 import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.rgbColor
@@ -1157,6 +1158,7 @@ fun SettingsBottomSheet(
                 }
                 SettingsDivider(theme)
 
+                if (BuildConfig.ENABLE_SELF_UPDATE) {
                 // Check / Download / Install Update Row
                 Column(
                     modifier = Modifier
@@ -1349,6 +1351,7 @@ fun SettingsBottomSheet(
                     }
                 }
                 SettingsDivider(theme)
+                }
 
                 Row(
                     modifier = Modifier

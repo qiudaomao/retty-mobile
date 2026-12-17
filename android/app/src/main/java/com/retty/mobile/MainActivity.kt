@@ -292,7 +292,7 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
             )
         }
 
-        if (state.showUpdateDialog) {
+        if (BuildConfig.ENABLE_SELF_UPDATE && state.showUpdateDialog) {
             UpdateAvailableDialog(
                 state = state,
                 viewModel = viewModel,

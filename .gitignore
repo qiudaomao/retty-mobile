@@ -17,8 +17,12 @@
 /android/build/
 /android/app/build/
 /android/local.properties
+/android/keystore.properties
 /android/.idea/
 *.iml
+*.jks
+*.keystore
+*play-service-account*.json
 
 # Xcode / iOS
 /iOS/Retty.xcodeproj/xcuserdata/

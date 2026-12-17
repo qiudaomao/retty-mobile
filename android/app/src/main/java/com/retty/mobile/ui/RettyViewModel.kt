@@ -16,6 +16,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.retty.mobile.BuildConfig
 import com.retty.mobile.model.HostState
 import com.retty.mobile.model.OrderedPaneRef
 import com.retty.mobile.model.SessionState
@@ -206,8 +207,8 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // Silent background update check shortly after launch (at most once every 6 hours)
-        if (initial.autoCheckUpdates) {
+        // Silent background update check shortly after launch (only in direct GitHub builds)
+        if (BuildConfig.ENABLE_SELF_UPDATE && initial.autoCheckUpdates) {
             viewModelScope.launch {
                 delay(2_500)
                 val lastCheck = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
@@ -672,9 +673,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         updateSystemDark(isSystemDark(getApplication()))
 
         // If the user just returned from granting "Install unknown apps", resume installation immediately
-        val st = _ui.value.updateStatus
-        if (st is UpdateStatus.NeedsInstallPermission && ApkUpdater.canInstallPackages(getApplication())) {
-            installDownloadedApk(st.update, st.apkFile)
+        if (BuildConfig.ENABLE_SELF_UPDATE) {
+            val st = _ui.value.updateStatus
+            if (st is UpdateStatus.NeedsInstallPermission && ApkUpdater.canInstallPackages(getApplication())) {
+                installDownloadedApk(st.update, st.apkFile)
+            }
         }
 
         val leftAt = backgroundEnteredAtMs
@@ -1258,6 +1261,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun checkForUpdates(manual: Boolean = true) {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) return
         if (_ui.value.updateStatus is UpdateStatus.Checking ||
             _ui.value.updateStatus is UpdateStatus.Downloading ||
             _ui.value.updateStatus is UpdateStatus.Verifying
@@ -1308,6 +1312,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadAndInstallUpdate(update: ReleaseUpdate) {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) return
         if (_ui.value.updateStatus is UpdateStatus.Downloading ||
             _ui.value.updateStatus is UpdateStatus.Verifying
         ) {
@@ -1352,6 +1357,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun installDownloadedApk(update: ReleaseUpdate, apkFile: java.io.File) {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) return
         val lang = _ui.value.appLanguage
         val launched = runCatching { ApkUpdater.launchApkInstaller(getApplication(), apkFile) }
         launched.onSuccess { ok ->
