@@ -61,4 +61,16 @@ class SshKeyStore(context: Context) {
             }
         }
     }
+
+    fun saveUpdateToken(token: String?) {
+        val edit = prefs.edit()
+        if (token.isNullOrBlank()) {
+            edit.remove("github_update_token")
+        } else {
+            edit.putString("github_update_token", token.trim())
+        }
+        edit.apply()
+    }
+
+    fun getUpdateToken(): String? = prefs.getString("github_update_token", null)
 }

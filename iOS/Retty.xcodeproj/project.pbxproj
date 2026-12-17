@@ -28,6 +28,7 @@
 		789B4B254D47DFF50B570D23 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B3FD7270D68C1DE808A07BA6 /* QuartzCore.framework */; };
 		7F412FBE8660A7EE46C9D392 /* ja.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 4CAAA1899BA0059F3E03DDE9 /* ja.lproj */; };
 		8899B958C366B55E0DF799AC /* PaneEffectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B525CEE1A905E99419C5923F /* PaneEffectsView.swift */; };
+		92001DCA0501FE405A9289B5 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 0F694C5948851751D08212B2 /* PrivacyInfo.xcprivacy */; };
 		94D4756433ED5840FEE92388 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D55D18BC3FDA8DCC56CADB8C /* UIKit.framework */; };
 		9633179E041EE1D520E80BF1 /* ActionMenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281F8C14D8CCEA731AA63202 /* ActionMenuView.swift */; };
 		ABDDCF504F06468EE172664E /* zh-Hans.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 22C7DC4AD971CEA6882B2819 /* zh-Hans.lproj */; };
@@ -44,6 +45,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		0F694C5948851751D08212B2 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		12D485C78806135B657670A1 /* ModalsAndSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModalsAndSheets.swift; sourceTree = "<group>"; };
 		1631FE1D18B8B702F3FD5DFE /* RettyViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RettyViewModel.swift; sourceTree = "<group>"; };
 		199B465C8B5A73F8EF02DF69 /* ko.lproj */ = {isa = PBXFileReference; path = ko.lproj; sourceTree = "<group>"; };
@@ -130,6 +132,7 @@
 				42FF2261B05D63DE261C9868 /* en.lproj */,
 				4CAAA1899BA0059F3E03DDE9 /* ja.lproj */,
 				199B465C8B5A73F8EF02DF69 /* ko.lproj */,
+				0F694C5948851751D08212B2 /* PrivacyInfo.xcprivacy */,
 				22C7DC4AD971CEA6882B2819 /* zh-Hans.lproj */,
 			);
 			name = Resources;
@@ -276,6 +279,7 @@
 				5451C0DF35A444F74A817A81 /* JetBrainsMono-BoldItalic.ttf in Resources */,
 				B21204CB7D8ADBA69AA6F84C /* JetBrainsMono-Italic.ttf in Resources */,
 				10938C75B1D923588DAB7BEF /* JetBrainsMono-Regular.ttf in Resources */,
+				92001DCA0501FE405A9289B5 /* PrivacyInfo.xcprivacy in Resources */,
 				10DE959E71EDB255EF650484 /* en.lproj in Resources */,
 				7F412FBE8660A7EE46C9D392 /* ja.lproj in Resources */,
 				603E103837F38D75C44D63F9 /* ko.lproj in Resources */,
@@ -459,7 +463,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.6;
+				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lc++",
@@ -493,7 +497,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.6;
+				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lc++",

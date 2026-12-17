@@ -27,6 +27,11 @@ import com.retty.mobile.nativebridge.DetectedLinkKind
 import com.retty.mobile.nativebridge.DetectedTerminalLink
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.security.SshKeyStore
+import com.retty.mobile.update.ApkUpdater
+import com.retty.mobile.update.ReleaseUpdate
+import com.retty.mobile.update.UpdateCheckOutcome
+import com.retty.mobile.update.UpdateStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -90,6 +95,12 @@ data class UiState(
     val showSessionPanesSheet: Boolean = false,
     val renameTarget: RenameTarget? = null,
     val imagePreview: ImagePreviewState? = null,
+    val appVersion: String = "0.1.6",
+    val autoCheckUpdates: Boolean = true,
+    val updateRepo: String = ApkUpdater.DEFAULT_REPO,
+    val hasUpdateToken: Boolean = false,
+    val updateStatus: UpdateStatus = UpdateStatus.Idle,
+    val showUpdateDialog: Boolean = false,
     val toastMessage: String? = null,
 ) {
     val theme: ThemePalette
@@ -174,6 +185,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     private val keyStore = SshKeyStore(app)
     private val prefs: SharedPreferences = app.getSharedPreferences("retty_prefs", Context.MODE_PRIVATE)
     private val hostTimeoutJobs = mutableMapOf<String, Job>()
+    private var updateJob: Job? = null
     private var pendingRestore: SavedSelectionState? = loadSavedSelection()
     private var backgroundEnteredAtMs: Long? = null
 
@@ -193,6 +205,17 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 refreshWorkspace(hydrateKeys = false)
             }
         }
+
+        // Silent background update check shortly after launch (at most once every 6 hours)
+        if (initial.autoCheckUpdates) {
+            viewModelScope.launch {
+                delay(2_500)
+                val lastCheck = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+                if (System.currentTimeMillis() - lastCheck >= UPDATE_CHECK_INTERVAL_MS) {
+                    checkForUpdates(manual = false)
+                }
+            }
+        }
     }
 
     private fun loadInitialUiState(app: Application): UiState {
@@ -208,6 +231,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             workingIconEffect = glow,
             appLanguage = lang,
             customShortcuts = customShortcuts,
+            appVersion = ApkUpdater.currentAppVersion(app),
+            autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
+            updateRepo = prefs.getString(KEY_UPDATE_REPO, null)?.takeIf { it.isNotBlank() }
+                ?: ApkUpdater.DEFAULT_REPO,
+            hasUpdateToken = !keyStore.getUpdateToken().isNullOrBlank(),
         )
     }
 
@@ -256,7 +284,20 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSystemDark(dark: Boolean) {
+        val prev = _ui.value
+        if (prev.systemDark == dark) return
         _ui.update { it.copy(systemDark = dark) }
+        val ws = prev.workspace
+        if (ws.appearance.equals("system", ignoreCase = true)) {
+            dispatch(
+                JSONObject()
+                    .put("type", "set_appearance")
+                    .put("appearance", ws.appearance)
+                    .put("light_theme", ws.lightTheme)
+                    .put("dark_theme", ws.darkTheme)
+                    .put("system_dark", dark)
+            )
+        }
     }
 
     fun refreshWorkspace(hydrateKeys: Boolean = false) {
@@ -627,6 +668,15 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onForeground() {
+        // Re-sync system dark/light mode in case the user toggled it while backgrounded
+        updateSystemDark(isSystemDark(getApplication()))
+
+        // If the user just returned from granting "Install unknown apps", resume installation immediately
+        val st = _ui.value.updateStatus
+        if (st is UpdateStatus.NeedsInstallPermission && ApkUpdater.canInstallPackages(getApplication())) {
+            installDownloadedApk(st.update, st.apkFile)
+        }
+
         val leftAt = backgroundEnteredAtMs
         backgroundEnteredAtMs = null
         val elapsed = if (leftAt != null) System.currentTimeMillis() - leftAt else Long.MAX_VALUE
@@ -1164,6 +1214,168 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun closeImagePreview() = _ui.update { it.copy(imagePreview = null) }
 
+    // GitHub APK Auto-Updater
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
+        _ui.update { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    fun saveUpdateConfig(repoRaw: String, token: String?, clearToken: Boolean = false) {
+        val repo = ApkUpdater.normalizeRepo(repoRaw)
+        prefs.edit().putString(KEY_UPDATE_REPO, repo).apply()
+        if (clearToken) {
+            keyStore.saveUpdateToken(null)
+        } else if (!token.isNullOrBlank()) {
+            keyStore.saveUpdateToken(token)
+        }
+        _ui.update {
+            it.copy(
+                updateRepo = repo,
+                hasUpdateToken = !keyStore.getUpdateToken().isNullOrBlank(),
+            )
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _ui.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun skipUpdateVersion(version: String) {
+        prefs.edit().putString(KEY_SKIPPED_VERSION, version).apply()
+        _ui.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun cancelUpdateDownload() {
+        updateJob?.cancel()
+        updateJob = null
+        val cur = _ui.value.updateStatus
+        val restored = when (cur) {
+            is UpdateStatus.Downloading -> UpdateStatus.Available(cur.update)
+            is UpdateStatus.Verifying -> UpdateStatus.Available(cur.update)
+            else -> UpdateStatus.Idle
+        }
+        _ui.update { it.copy(updateStatus = restored) }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_ui.value.updateStatus is UpdateStatus.Checking ||
+            _ui.value.updateStatus is UpdateStatus.Downloading ||
+            _ui.value.updateStatus is UpdateStatus.Verifying
+        ) {
+            return
+        }
+        val repo = _ui.value.updateRepo
+        val token = keyStore.getUpdateToken()
+        val lang = _ui.value.appLanguage
+        _ui.update { it.copy(updateStatus = UpdateStatus.Checking) }
+
+        updateJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val outcome = ApkUpdater.checkLatestRelease(getApplication(), repo, token)
+                prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, System.currentTimeMillis()).apply()
+                when (outcome) {
+                    is UpdateCheckOutcome.UpToDate -> {
+                        _ui.update {
+                            it.copy(
+                                updateStatus = UpdateStatus.UpToDate(outcome.latest),
+                                toastMessage = if (manual) L10n.tr("update.up_to_date", lang) else it.toastMessage,
+                            )
+                        }
+                    }
+                    is UpdateCheckOutcome.Available -> {
+                        val skipped = prefs.getString(KEY_SKIPPED_VERSION, null)
+                        val shouldShowDialog = manual || skipped != outcome.update.version
+                        _ui.update {
+                            it.copy(
+                                updateStatus = UpdateStatus.Available(outcome.update),
+                                showUpdateDialog = shouldShowDialog,
+                            )
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Ignore user cancellation
+            } catch (e: Throwable) {
+                val msg = e.message ?: L10n.tr("update.check_failed", lang)
+                _ui.update {
+                    it.copy(
+                        updateStatus = if (manual) UpdateStatus.Error(msg) else UpdateStatus.Idle,
+                        toastMessage = if (manual) msg else it.toastMessage,
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(update: ReleaseUpdate) {
+        if (_ui.value.updateStatus is UpdateStatus.Downloading ||
+            _ui.value.updateStatus is UpdateStatus.Verifying
+        ) {
+            return
+        }
+        val token = keyStore.getUpdateToken()
+        val lang = _ui.value.appLanguage
+        _ui.update {
+            it.copy(
+                updateStatus = UpdateStatus.Downloading(update, 0L, update.assetSize),
+                showUpdateDialog = true,
+            )
+        }
+        updateJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val apkFile = ApkUpdater.downloadAndVerifyApk(
+                    context = getApplication(),
+                    update = update,
+                    token = token,
+                    onProgress = { downloaded, total ->
+                        _ui.update {
+                            it.copy(updateStatus = UpdateStatus.Downloading(update, downloaded, total))
+                        }
+                    },
+                    onVerifying = {
+                        _ui.update { it.copy(updateStatus = UpdateStatus.Verifying(update)) }
+                    },
+                )
+                installDownloadedApk(update, apkFile)
+            } catch (_: CancellationException) {
+                // Handled by cancelUpdateDownload
+            } catch (e: Throwable) {
+                val msg = e.message ?: L10n.tr("update.download_failed", lang)
+                _ui.update {
+                    it.copy(
+                        updateStatus = UpdateStatus.Error(msg),
+                        toastMessage = msg,
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedApk(update: ReleaseUpdate, apkFile: java.io.File) {
+        val lang = _ui.value.appLanguage
+        val launched = runCatching { ApkUpdater.launchApkInstaller(getApplication(), apkFile) }
+        launched.onSuccess { ok ->
+            if (ok) {
+                _ui.update { it.copy(updateStatus = UpdateStatus.ReadyToInstall(update, apkFile)) }
+            } else {
+                _ui.update {
+                    it.copy(
+                        updateStatus = UpdateStatus.NeedsInstallPermission(update, apkFile),
+                        toastMessage = L10n.tr("update.grant_permission_hint", lang),
+                    )
+                }
+            }
+        }.onFailure { err ->
+            val msg = err.message ?: L10n.tr("update.install_failed", lang)
+            _ui.update {
+                it.copy(
+                    updateStatus = UpdateStatus.Error(msg),
+                    toastMessage = msg,
+                )
+            }
+        }
+    }
+
     // Terminal Link Opening & Zoomable Image Preview (Desktop Parity)
     fun openTerminalLink(hostId: String, blockId: String, link: DetectedTerminalLink) {
         val target = link.target.trim()
@@ -1447,5 +1659,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_LAST_WINDOW_ID = "last_window_id"
         private const val KEY_LAST_BLOCK_ID = "last_block_id"
         private const val KEY_LAST_IN_PANE = "last_in_compact_pane"
+
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_UPDATE_REPO = "update_github_repo"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_SKIPPED_VERSION = "skipped_update_version"
+        private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
     }
 }

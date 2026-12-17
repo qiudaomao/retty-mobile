@@ -1,0 +1,449 @@
+package com.retty.mobile.update
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+data class ReleaseUpdate(
+    val version: String,
+    val tagName: String,
+    val releaseName: String,
+    val notes: String,
+    val htmlUrl: String,
+    val assetName: String,
+    val assetApiUrl: String,
+    val assetBrowserUrl: String,
+    val assetSize: Long,
+    val sha256AssetApiUrl: String?,
+    val sha256AssetBrowserUrl: String?,
+)
+
+sealed class UpdateCheckOutcome {
+    data class UpToDate(val current: String, val latest: String) : UpdateCheckOutcome()
+    data class Available(val update: ReleaseUpdate) : UpdateCheckOutcome()
+}
+
+sealed class UpdateStatus {
+    data object Idle : UpdateStatus()
+    data object Checking : UpdateStatus()
+    data class UpToDate(val latest: String) : UpdateStatus()
+    data class Available(val update: ReleaseUpdate) : UpdateStatus()
+    data class Downloading(
+        val update: ReleaseUpdate,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : UpdateStatus()
+    data class Verifying(val update: ReleaseUpdate) : UpdateStatus()
+    data class ReadyToInstall(val update: ReleaseUpdate, val apkFile: File) : UpdateStatus()
+    data class NeedsInstallPermission(val update: ReleaseUpdate, val apkFile: File) : UpdateStatus()
+    data class Error(val message: String) : UpdateStatus()
+}
+
+data class SemVer(
+    val major: Long,
+    val minor: Long,
+    val patch: Long,
+    val pre: String?,
+) : Comparable<SemVer> {
+    override fun compareTo(other: SemVer): Int {
+        if (major != other.major) return major.compareTo(other.major)
+        if (minor != other.minor) return minor.compareTo(other.minor)
+        if (patch != other.patch) return patch.compareTo(other.patch)
+        return when {
+            pre == null && other.pre == null -> 0
+            pre == null -> 1 // stable > pre-release
+            other.pre == null -> -1
+            else -> pre.compareTo(other.pre)
+        }
+    }
+
+    companion object {
+        fun parse(raw: String): SemVer? {
+            val cleaned = raw.trim().trimStart('v', 'V').substringBefore('+')
+            if (cleaned.isEmpty()) return null
+            val dashIdx = cleaned.indexOf('-')
+            val core = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
+            val pre = if (dashIdx >= 0) cleaned.substring(dashIdx + 1).ifBlank { null } else null
+            val parts = core.split('.')
+            val major = parts.getOrNull(0)?.toLongOrNull() ?: return null
+            val minor = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+            val patch = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+            return SemVer(major, minor, patch, pre)
+        }
+    }
+}
+
+object ApkUpdater {
+    const val DEFAULT_REPO = "qiudaomao/retty-mobile"
+    private const val USER_AGENT = "Retty-Android-Updater"
+    private const val MAX_APK_BYTES = 250L * 1024L * 1024L
+
+    fun currentAppVersion(context: Context): String {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            info.versionName?.takeIf { it.isNotBlank() } ?: "0.1.6"
+        }.getOrDefault("0.1.6")
+    }
+
+    fun isNewerVersion(current: String, candidate: String): Boolean {
+        val cur = SemVer.parse(current)
+        val cand = SemVer.parse(candidate)
+        return if (cur != null && cand != null) {
+            cand > cur
+        } else {
+            val a = current.trim().trimStart('v', 'V')
+            val b = candidate.trim().trimStart('v', 'V')
+            b.isNotEmpty() && b != a
+        }
+    }
+
+    fun normalizeRepo(raw: String): String {
+        val trimmed = raw.trim()
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .removeSuffix(".git")
+            .trim('/')
+        val parts = trimmed.split('/').filter { it.isNotBlank() }
+        return if (parts.size >= 2) "${parts[0]}/${parts[1]}" else DEFAULT_REPO
+    }
+
+    fun checkLatestRelease(
+        context: Context,
+        repoRaw: String,
+        token: String?,
+    ): UpdateCheckOutcome {
+        val repo = normalizeRepo(repoRaw)
+        val current = currentAppVersion(context)
+        val releaseJson = fetchLatestReleaseJson(repo, token)
+        val tagName = releaseJson.optString("tag_name", "").trim()
+        if (tagName.isEmpty()) error("GitHub release has no tag_name")
+        val latestVersion = tagName.trimStart('v', 'V')
+
+        if (!isNewerVersion(current, latestVersion)) {
+            return UpdateCheckOutcome.UpToDate(current = current, latest = latestVersion)
+        }
+
+        val assets = releaseJson.optJSONArray("assets") ?: JSONArray()
+        val bestApk = pickBestApkAsset(assets)
+            ?: error("Release $tagName does not contain an .apk asset")
+        val shaAsset = findSha256Asset(assets)
+
+        val update = ReleaseUpdate(
+            version = latestVersion,
+            tagName = tagName,
+            releaseName = releaseJson.optString("name", "").ifBlank { tagName },
+            notes = releaseJson.optString("body", "").trim(),
+            htmlUrl = releaseJson.optString("html_url", "https://github.com/$repo/releases/tag/$tagName"),
+            assetName = bestApk.optString("name", "Retty.apk"),
+            assetApiUrl = bestApk.optString("url", ""),
+            assetBrowserUrl = bestApk.optString("browser_download_url", ""),
+            assetSize = bestApk.optLong("size", 0L),
+            sha256AssetApiUrl = shaAsset?.optString("url", "")?.takeIf { it.isNotBlank() },
+            sha256AssetBrowserUrl = shaAsset?.optString("browser_download_url", "")?.takeIf { it.isNotBlank() },
+        )
+        return UpdateCheckOutcome.Available(update)
+    }
+
+    private fun fetchLatestReleaseJson(repo: String, token: String?): JSONObject {
+        val latestUrl = "https://api.github.com/repos/$repo/releases/latest"
+        val (code, body) = httpGetText(latestUrl, token = token, accept = "application/vnd.github+json")
+        if (code in 200..299) {
+            return JSONObject(body)
+        }
+        // Fallback: if /releases/latest is 404 (e.g. only pre-releases published), inspect /releases
+        if (code == 404) {
+            val listUrl = "https://api.github.com/repos/$repo/releases?per_page=8"
+            val (listCode, listBody) = httpGetText(listUrl, token = token, accept = "application/vnd.github+json")
+            if (listCode in 200..299) {
+                val arr = JSONArray(listBody)
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    if (item.optBoolean("draft", false)) continue
+                    val assets = item.optJSONArray("assets") ?: continue
+                    if (pickBestApkAsset(assets) != null) {
+                        return item
+                    }
+                }
+                error("No published Android APK release found in $repo")
+            }
+            if (token.isNullOrBlank()) {
+                error("No public release found in $repo (HTTP 404 — if this repo is private, add a GitHub token in Settings)")
+            }
+            error("Repository or release not found in $repo (HTTP 404)")
+        }
+        if (code == 401 || code == 403) {
+            error("GitHub API authorization/rate-limit error (HTTP $code)")
+        }
+        error("GitHub API error (HTTP $code)")
+    }
+
+    private fun pickBestApkAsset(assets: JSONArray): JSONObject? {
+        val apkAssets = mutableListOf<JSONObject>()
+        for (i in 0 until assets.length()) {
+            val obj = assets.optJSONObject(i) ?: continue
+            val name = obj.optString("name", "")
+            if (name.endsWith(".apk", ignoreCase = true)) {
+                apkAssets.add(obj)
+            }
+        }
+        if (apkAssets.isEmpty()) return null
+        if (apkAssets.size == 1) return apkAssets[0]
+
+        val abis = Build.SUPPORTED_ABIS.map { it.lowercase() }
+        // 1. Exact ABI match (e.g. arm64-v8a)
+        for (abi in abis) {
+            apkAssets.firstOrNull { it.optString("name", "").lowercase().contains(abi) }?.let { return it }
+            if (abi.contains("arm64")) {
+                apkAssets.firstOrNull {
+                    val n = it.optString("name", "").lowercase()
+                    n.contains("arm64") || n.contains("aarch64")
+                }?.let { return it }
+            }
+        }
+        // 2. Universal APK
+        apkAssets.firstOrNull {
+            val n = it.optString("name", "").lowercase()
+            n.contains("universal") || (!n.contains("x86") && !n.contains("armeabi"))
+        }?.let { return it }
+
+        return apkAssets[0]
+    }
+
+    private fun findSha256Asset(assets: JSONArray): JSONObject? {
+        for (i in 0 until assets.length()) {
+            val obj = assets.optJSONObject(i) ?: continue
+            val n = obj.optString("name", "").lowercase()
+            if (n == "sha256sums.txt" || n == "sha256sums" || n.endsWith(".sha256")) {
+                return obj
+            }
+        }
+        return null
+    }
+
+    fun downloadAndVerifyApk(
+        context: Context,
+        update: ReleaseUpdate,
+        token: String?,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        onVerifying: () -> Unit,
+    ): File {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // Clean up older downloaded APKs
+        updatesDir.listFiles()?.forEach { old ->
+            runCatching { old.delete() }
+        }
+
+        val safeName = update.assetName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Retty.apk" }
+        val partFile = File(updatesDir, "$safeName.part")
+        val finalFile = File(updatesDir, safeName)
+
+        val useApiAsset = !token.isNullOrBlank() && update.assetApiUrl.isNotBlank()
+        val downloadUrl = if (useApiAsset) update.assetApiUrl else update.assetBrowserUrl.ifBlank { update.assetApiUrl }
+        val accept = if (useApiAsset) "application/octet-stream" else "*/*"
+
+        val conn = openFollowingRedirects(downloadUrl, token = token, accept = accept)
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("Failed to download APK (HTTP $code)")
+            }
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: update.assetSize
+            var downloaded = 0L
+            var lastReported = 0L
+            onProgress(0L, total)
+
+            conn.inputStream.use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        downloaded += n
+                        if (downloaded > MAX_APK_BYTES) {
+                            error("APK exceeds maximum size limit")
+                        }
+                        sha256.update(buf, 0, n)
+                        output.write(buf, 0, n)
+                        if (downloaded - lastReported >= 64 * 1024 || (total > 0 && downloaded >= total)) {
+                            lastReported = downloaded
+                            onProgress(downloaded, total)
+                        }
+                    }
+                }
+            }
+            onProgress(downloaded, total.coerceAtLeast(downloaded))
+        } catch (t: Throwable) {
+            runCatching { partFile.delete() }
+            throw t
+        } finally {
+            conn.disconnect()
+        }
+
+        // Verify SHA-256 if release includes SHA256SUMS.txt
+        val shaUrl = if (!token.isNullOrBlank() && !update.sha256AssetApiUrl.isNullOrBlank()) {
+            update.sha256AssetApiUrl
+        } else {
+            update.sha256AssetBrowserUrl ?: update.sha256AssetApiUrl
+        }
+        if (!shaUrl.isNullOrBlank()) {
+            onVerifying()
+            val shaAccept = if (!token.isNullOrBlank() && shaUrl == update.sha256AssetApiUrl) {
+                "application/octet-stream"
+            } else {
+                "text/plain"
+            }
+            val (sCode, sBody) = httpGetText(shaUrl, token = token, accept = shaAccept)
+            if (sCode in 200..299) {
+                val expected = parseExpectedSha256(sBody, update.assetName)
+                if (expected != null) {
+                    val actual = sha256.digest().joinToString("") { "%02x".format(it) }
+                    if (!actual.equals(expected, ignoreCase = true)) {
+                        runCatching { partFile.delete() }
+                        error("APK SHA-256 checksum mismatch")
+                    }
+                }
+            }
+        }
+
+        if (finalFile.exists()) finalFile.delete()
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+        return finalFile
+    }
+
+    private fun parseExpectedSha256(sumsText: String, assetName: String): String? {
+        for (rawLine in sumsText.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            if (parts.size == 2) {
+                val hash = parts[0].trim()
+                val file = parts[1].trim().trimStart('*').substringAfterLast('/')
+                if (file == assetName && hash.length == 64 && hash.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                    return hash
+                }
+            }
+        }
+        return null
+    }
+
+    fun canInstallPackages(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
+    }
+
+    fun openInstallPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    /**
+     * Launches Android's native package installer for [apkFile].
+     * Returns `true` if installer launched, or `false` if the user must grant unknown-sources permission first.
+     */
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!canInstallPackages(context)) {
+            openInstallPermissionSettings(context)
+            return false
+        }
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return true
+    }
+
+    private fun httpGetText(urlStr: String, token: String?, accept: String): Pair<Int, String> {
+        val conn = openFollowingRedirects(urlStr, token = token, accept = accept)
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > 2 * 1024 * 1024) break
+                }
+                out.toString(Charsets.UTF_8.name())
+            }.orEmpty()
+            return code to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Follows HTTP redirects manually while stripping `Authorization` when redirected off `api.github.com`
+     * (GitHub private release asset downloads redirect to pre-signed S3/Azure URLs that reject Bearer auth headers).
+     */
+    private fun openFollowingRedirects(
+        startUrl: String,
+        token: String?,
+        accept: String,
+    ): HttpURLConnection {
+        var currentUrl = startUrl
+        var redirects = 0
+        while (true) {
+            val url = URL(currentUrl)
+            val isGitHubApi = url.host.equals("api.github.com", ignoreCase = true) ||
+                url.host.equals("github.com", ignoreCase = true)
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", accept)
+                if (isGitHubApi) {
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer ${token.trim()}")
+                    }
+                }
+            }
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank() || redirects >= 6) {
+                    error("Too many or invalid redirects while downloading update")
+                }
+                currentUrl = URL(url, loc).toString()
+                redirects++
+                continue
+            }
+            return conn
+        }
+    }
+}

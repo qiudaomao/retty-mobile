@@ -43,6 +43,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -80,6 +81,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.retty.mobile.model.HostState
 import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.update.UpdateStatus
 import kotlinx.coroutines.delay
 
 private data class JumpHopRowDraft(
@@ -1134,7 +1136,10 @@ fun SettingsBottomSheet(
                 }
             }
 
-            // 4. ABOUT
+            // 4. ABOUT & UPDATES
+            var showUpdateConfig by remember { mutableStateOf(false) }
+            var repoDraft by remember(state.updateRepo) { mutableStateOf(state.updateRepo) }
+            var tokenDraft by remember { mutableStateOf("") }
             SettingsGroup(title = L10n.tr("settings.about", lang), theme = theme) {
                 Row(
                     modifier = Modifier
@@ -1148,9 +1153,203 @@ fun SettingsBottomSheet(
                         fontSize = 14.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    Text("0.1.6", color = rgbColor(theme.textDim), fontSize = 13.5.sp)
+                    Text("v${state.appVersion}", color = rgbColor(theme.textDim), fontSize = 13.5.sp)
                 }
                 SettingsDivider(theme)
+
+                // Check / Download / Install Update Row
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = L10n.tr("update.title", lang),
+                                color = rgbColor(theme.text),
+                                fontSize = 14.sp,
+                            )
+                            val statusText = when (val st = state.updateStatus) {
+                                is UpdateStatus.Idle -> state.updateRepo
+                                is UpdateStatus.Checking -> L10n.tr("update.checking", lang)
+                                is UpdateStatus.UpToDate -> L10n.fmt("update.up_to_date_ver", lang, st.latest)
+                                is UpdateStatus.Available -> L10n.fmt("update.available_short", lang, st.update.version)
+                                is UpdateStatus.Downloading -> {
+                                    val dl = Formatter.formatShortFileSize(ctx, st.downloadedBytes)
+                                    val tot = if (st.totalBytes > 0) Formatter.formatShortFileSize(ctx, st.totalBytes) else "?"
+                                    "${L10n.tr("update.downloading", lang)} $dl / $tot"
+                                }
+                                is UpdateStatus.Verifying -> L10n.tr("update.verifying", lang)
+                                is UpdateStatus.ReadyToInstall -> L10n.fmt("update.ready_to_install", lang, st.update.version)
+                                is UpdateStatus.NeedsInstallPermission -> L10n.tr("update.grant_permission_hint", lang)
+                                is UpdateStatus.Error -> st.message
+                            }
+                            val statusColor = when (state.updateStatus) {
+                                is UpdateStatus.Available, is UpdateStatus.ReadyToInstall -> rgbColor(theme.accent)
+                                is UpdateStatus.Error -> rgbColor(theme.error)
+                                else -> rgbColor(theme.textDim)
+                            }
+                            Text(
+                                text = statusText,
+                                color = statusColor,
+                                fontSize = 11.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        when (val st = state.updateStatus) {
+                            is UpdateStatus.Checking, is UpdateStatus.Verifying -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = rgbColor(theme.accent),
+                                )
+                            }
+                            is UpdateStatus.Downloading -> {
+                                TextButton(onClick = { viewModel.cancelUpdateDownload() }) {
+                                    Text(L10n.tr("common.cancel", lang), fontSize = 12.5.sp)
+                                }
+                            }
+                            is UpdateStatus.Available -> {
+                                Button(onClick = { viewModel.downloadAndInstallUpdate(st.update) }) {
+                                    Text(L10n.tr("update.install_now", lang), fontSize = 12.5.sp)
+                                }
+                            }
+                            is UpdateStatus.ReadyToInstall -> {
+                                Button(onClick = { viewModel.installDownloadedApk(st.update, st.apkFile) }) {
+                                    Text(L10n.tr("update.install_now", lang), fontSize = 12.5.sp)
+                                }
+                            }
+                            is UpdateStatus.NeedsInstallPermission -> {
+                                Button(onClick = { viewModel.installDownloadedApk(st.update, st.apkFile) }) {
+                                    Text(L10n.tr("update.grant_permission", lang), fontSize = 12.5.sp)
+                                }
+                            }
+                            else -> {
+                                OutlinedButton(onClick = { viewModel.checkForUpdates(manual = true) }) {
+                                    Text(L10n.tr("update.check_now", lang), fontSize = 12.5.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    val dlState = state.updateStatus as? UpdateStatus.Downloading
+                    if (dlState != null) {
+                        if (dlState.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (dlState.downloadedBytes.toFloat() / dlState.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                            )
+                        }
+                    }
+                }
+                SettingsDivider(theme)
+
+                SettingsToggleRow(
+                    title = L10n.tr("update.auto_check", lang),
+                    subtitle = L10n.tr("update.auto_check_sub", lang),
+                    checked = state.autoCheckUpdates,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setAutoCheckUpdates(it) },
+                )
+                SettingsDivider(theme)
+
+                // Expandable GitHub Releases repo & optional token (supports private repos)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showUpdateConfig = !showUpdateConfig }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = L10n.tr("update.source_settings", lang),
+                                color = rgbColor(theme.text),
+                                fontSize = 13.5.sp,
+                            )
+                            Text(
+                                text = if (state.hasUpdateToken) {
+                                    "${state.updateRepo} · ${L10n.tr("update.token_saved_badge", lang)}"
+                                } else {
+                                    state.updateRepo
+                                },
+                                color = rgbColor(theme.textDim),
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        RettyIcons.ChevronRight(tint = rgbColor(theme.textFaint), size = 14.dp)
+                    }
+                    if (showUpdateConfig) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = repoDraft,
+                                onValueChange = { repoDraft = it },
+                                label = { Text(L10n.tr("update.repo_label", lang), fontSize = 12.sp) },
+                                placeholder = { Text("qiudaomao/retty-mobile") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = tokenDraft,
+                                onValueChange = { tokenDraft = it },
+                                label = {
+                                    Text(
+                                        if (state.hasUpdateToken) {
+                                            L10n.tr("update.token_saved_placeholder", lang)
+                                        } else {
+                                            L10n.tr("update.token_optional", lang)
+                                        },
+                                        fontSize = 12.sp,
+                                    )
+                                },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            ) {
+                                if (state.hasUpdateToken) {
+                                    TextButton(onClick = {
+                                        viewModel.saveUpdateConfig(repoDraft, null, clearToken = true)
+                                        tokenDraft = ""
+                                    }) {
+                                        Text(L10n.tr("shortcuts.clear", lang), color = rgbColor(theme.error))
+                                    }
+                                }
+                                Button(onClick = {
+                                    viewModel.saveUpdateConfig(repoDraft, tokenDraft.takeIf { it.isNotBlank() })
+                                    tokenDraft = ""
+                                    showUpdateConfig = false
+                                }) {
+                                    Text(L10n.tr("common.save", lang))
+                                }
+                            }
+                        }
+                    }
+                }
+                SettingsDivider(theme)
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1661,4 +1860,152 @@ private fun PreviewActionPill(
             fontWeight = FontWeight.Medium,
         )
     }
+}
+
+@Composable
+fun UpdateAvailableDialog(
+    state: UiState,
+    viewModel: RettyViewModel,
+    onDismiss: () -> Unit,
+) {
+    val lang = state.appLanguage
+    val theme = state.theme
+    val context = LocalContext.current
+
+    val update = when (val st = state.updateStatus) {
+        is UpdateStatus.Available -> st.update
+        is UpdateStatus.Downloading -> st.update
+        is UpdateStatus.Verifying -> st.update
+        is UpdateStatus.ReadyToInstall -> st.update
+        is UpdateStatus.NeedsInstallPermission -> st.update
+        else -> null
+    } ?: return
+
+    AlertDialog(
+        onDismissRequest = {
+            if (state.updateStatus !is UpdateStatus.Downloading && state.updateStatus !is UpdateStatus.Verifying) {
+                onDismiss()
+            }
+        },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(L10n.tr("update.new_version_title", lang), fontWeight = FontWeight.SemiBold)
+                val sizeStr = if (update.assetSize > 0L) {
+                    " · ${Formatter.formatShortFileSize(context, update.assetSize)}"
+                } else {
+                    ""
+                }
+                Text(
+                    text = "v${state.appVersion} → v${update.version}$sizeStr",
+                    color = rgbColor(theme.accent),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (update.notes.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(rgbColor(theme.paneBg))
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            text = update.notes,
+                            color = rgbColor(theme.text),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+
+                when (val st = state.updateStatus) {
+                    is UpdateStatus.Downloading -> {
+                        val dl = Formatter.formatShortFileSize(context, st.downloadedBytes)
+                        val tot = if (st.totalBytes > 0) Formatter.formatShortFileSize(context, st.totalBytes) else "?"
+                        Text(
+                            text = "${L10n.tr("update.downloading", lang)} $dl / $tot",
+                            color = rgbColor(theme.textDim),
+                            fontSize = 12.5.sp,
+                        )
+                        if (st.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (st.downloadedBytes.toFloat() / st.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            )
+                        }
+                    }
+                    is UpdateStatus.Verifying -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = L10n.tr("update.verifying", lang),
+                                color = rgbColor(theme.textDim),
+                                fontSize = 12.5.sp,
+                            )
+                        }
+                    }
+                    is UpdateStatus.NeedsInstallPermission -> {
+                        Text(
+                            text = L10n.tr("update.grant_permission_hint", lang),
+                            color = rgbColor(theme.accent),
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            when (val st = state.updateStatus) {
+                is UpdateStatus.Downloading, is UpdateStatus.Verifying -> {
+                    TextButton(onClick = { viewModel.cancelUpdateDownload() }) {
+                        Text(L10n.tr("common.cancel", lang))
+                    }
+                }
+                is UpdateStatus.ReadyToInstall -> {
+                    Button(onClick = { viewModel.installDownloadedApk(st.update, st.apkFile) }) {
+                        Text(L10n.tr("update.install_now", lang))
+                    }
+                }
+                is UpdateStatus.NeedsInstallPermission -> {
+                    Button(onClick = { viewModel.installDownloadedApk(st.update, st.apkFile) }) {
+                        Text(L10n.tr("update.grant_permission", lang))
+                    }
+                }
+                else -> {
+                    Button(onClick = { viewModel.downloadAndInstallUpdate(update) }) {
+                        Text(L10n.tr("update.download_install", lang))
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (state.updateStatus !is UpdateStatus.Downloading && state.updateStatus !is UpdateStatus.Verifying) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { viewModel.skipUpdateVersion(update.version) }) {
+                        Text(L10n.tr("update.skip_version", lang), color = rgbColor(theme.textDim))
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(L10n.tr("update.later", lang))
+                    }
+                }
+            }
+        },
+    )
 }

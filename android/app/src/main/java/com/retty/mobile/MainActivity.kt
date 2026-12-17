@@ -49,6 +49,7 @@ import com.retty.mobile.ui.SessionPanesBottomSheet
 import com.retty.mobile.ui.SettingsBottomSheet
 import com.retty.mobile.ui.SidebarPane
 import com.retty.mobile.ui.TabletWorkspaceScreen
+import com.retty.mobile.ui.UpdateAvailableDialog
 import com.retty.mobile.ui.WaitingAgentsSheet
 
 class MainActivity : ComponentActivity() {
@@ -288,6 +289,14 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
                 preview = preview,
                 lang = state.appLanguage,
                 viewModel = viewModel,
+            )
+        }
+
+        if (state.showUpdateDialog) {
+            UpdateAvailableDialog(
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { viewModel.dismissUpdateDialog() },
             )
         }
     }
