@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -64,6 +66,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -403,8 +406,9 @@ fun PhonePanePagerScreen(
             )
         }
 
-        // Modernized Symbol Keyboard Accessory Bar with merged 4-way Arrow Joystick & pinned-right Hide Keyboard
-        if (currentPane != null) {
+        // Modernized Symbol Keyboard Accessory Bar (auto-hides when soft keyboard is dismissed unless text selection is active)
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        if (currentPane != null && (imeVisible || state.selectionActive)) {
             TerminalAccessoryBar(
                 hostId = currentPane.hostId,
                 sessionId = currentPane.sessionId,

@@ -19,10 +19,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -372,6 +374,8 @@ fun TabletWorkspaceScreen(
             ?: session?.orderedPanes?.firstOrNull { it.windowId == activeWindow?.windowId }
             ?: session?.orderedPanes?.firstOrNull()
     }
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val showAccessoryBar = activePane != null && (imeVisible || state.selectionActive)
 
     // Clear stale bounds when switching session or tab
     LaunchedEffect(session?.sessionId, activeWindow?.windowId) {
@@ -473,7 +477,7 @@ fun TabletWorkspaceScreen(
                             start = 6.dp,
                             end = 8.dp,
                             top = 2.dp,
-                            bottom = if (activePane != null) 4.dp else 8.dp,
+                            bottom = if (showAccessoryBar) 4.dp else 8.dp,
                         ),
                 ) {
                     if (host == null || session == null || activeWindow == null) {
@@ -577,7 +581,7 @@ fun TabletWorkspaceScreen(
             }
         }
 
-        if (activePane != null) {
+        if (showAccessoryBar && activePane != null) {
             TerminalAccessoryBar(
                 hostId = activePane.hostId,
                 sessionId = activePane.sessionId,
