@@ -662,6 +662,43 @@ struct SettingsSheet: View {
                     }
                     .padding(.vertical, 6)
 
+                    if UIApplication.shared.supportsAlternateIcons {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.tr("settings.app_icon", lang: lang))
+                                    Text(L10n.tr("settings.app_icon_sub", lang: lang))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                SettingsIconBadge(systemName: "app.dashed", color: .orange)
+                            }
+
+                            LazyVGrid(
+                                columns: [
+                                    GridItem(.flexible(), spacing: 10),
+                                    GridItem(.flexible(), spacing: 10),
+                                    GridItem(.flexible(), spacing: 10),
+                                ],
+                                spacing: 10
+                            ) {
+                                ForEach(AppIconOption.allCases) { option in
+                                    AppIconPreviewCard(
+                                        option: option,
+                                        selected: vm.appIcon == option,
+                                        accentRgb: theme.accent,
+                                        theme: theme,
+                                        lang: lang
+                                    ) {
+                                        vm.selectAppIcon(option)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+
                     VStack(alignment: .leading, spacing: 8) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
@@ -939,6 +976,63 @@ private struct ThemePreviewCard: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(
                         selected ? Color(rgb: accentRgb) : Color(rgb: palette.border),
+                        lineWidth: selected ? 2 : 0.75
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AppIconPreviewCard: View {
+    let option: AppIconOption
+    let selected: Bool
+    let accentRgb: UInt32
+    let theme: ThemePalette
+    let lang: AppLanguage
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 8) {
+                ZStack(alignment: .topTrailing) {
+                    Image(option.previewAssetName)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
+                        )
+                        .shadow(color: Color.black.opacity(0.14), radius: 4, x: 0, y: 2)
+
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Color(rgb: accentRgb))
+                            .background(Circle().fill(Color(UIColor.systemBackground)).padding(2))
+                            .offset(x: 6, y: -6)
+                    }
+                }
+                .padding(.top, 4)
+
+                Text(option.label(lang: lang))
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 6)
+            .background(Color(rgb: theme.paneBg).opacity(0.55))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(
+                        selected ? Color(rgb: accentRgb) : Color(rgb: theme.border),
                         lineWidth: selected ? 2 : 0.75
                     )
             )

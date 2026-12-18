@@ -84,6 +84,11 @@
 "settings.appearance_light" = "Light";
 "settings.appearance_dark" = "Dark";
 "settings.theme" = "Theme";
+"settings.app_icon" = "App Icon";
+"settings.app_icon_sub" = "Choose the Retty icon displayed on your Home Screen";
+"settings.app_icon_classic" = "Classic";
+"settings.app_icon_dino_dark" = "Dino Dark";
+"settings.app_icon_dino_light" = "Dino Light";
 "settings.language" = "Language";
 "settings.language_system" = "System";
 "settings.tab_layout" = "Tab Layout";

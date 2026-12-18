@@ -21,6 +21,8 @@ struct PhoneSessionsView: View {
         let lang = vm.appLanguage
         let query = vm.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let waitingCount = vm.workspace.waitingItems.filter { $0.state == "blocked" || $0.state == "error" }.count
+        let cardBg = theme.dark ? Color.white.opacity(0.06) : Color(rgb: theme.paneBg)
+        let rowDividerColor = theme.dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
 
         ZStack {
             Color(rgb: theme.workspaceBg).ignoresSafeArea()
@@ -124,10 +126,11 @@ struct PhoneSessionsView: View {
                                                 }
                                                 .buttonStyle(.plain)
                                                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                                                .listRowBackground(theme.dark ? Color.white.opacity(0.055) : Color(rgb: theme.sidebarBg))
+                                                .listRowBackground(cardBg)
                                                 .listRowSeparator(.hidden)
                                             } else {
                                                 ForEach(Array(session.windows.enumerated()), id: \.element.windowId) { wIdx, win in
+                                                    let isLastTab = wIdx == session.windows.count - 1
                                                     PhoneVerticalTabRow(
                                                         host: host,
                                                         session: session,
@@ -135,9 +138,17 @@ struct PhoneSessionsView: View {
                                                         tabIndex: wIdx,
                                                         vm: vm
                                                     )
+                                                    .overlay(alignment: .bottom) {
+                                                        if !isLastTab {
+                                                            Rectangle()
+                                                                .fill(rowDividerColor)
+                                                                .frame(height: 0.5)
+                                                                .padding(.leading, 44)
+                                                        }
+                                                    }
                                                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                                                    .listRowBackground(theme.dark ? Color.white.opacity(0.055) : Color(rgb: theme.sidebarBg))
-                                                    .listRowSeparatorTint(Color(rgb: theme.borderSubtle))
+                                                    .listRowBackground(cardBg)
+                                                    .listRowSeparator(.hidden)
                                                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                                         Button(role: .destructive) {
                                                             vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
@@ -203,8 +214,9 @@ struct PhoneSessionsView: View {
                                             .listRowSeparator(.hidden)
                                     }
 
-                                    ForEach(filteredSessions) { session in
+                                    ForEach(Array(filteredSessions.enumerated()), id: \.element.id) { sIdx, session in
                                         let isSelected = vm.selectedHostId == host.id && vm.selectedSessionId == session.sessionId
+                                        let isLastSession = sIdx == filteredSessions.count - 1
                                         PhoneSessionRow(
                                             host: host,
                                             session: session,
@@ -222,9 +234,17 @@ struct PhoneSessionsView: View {
                                                 vm.closeSession(hostId: host.id, sessionId: session.sessionId)
                                             }
                                         )
+                                        .overlay(alignment: .bottom) {
+                                            if !isLastSession {
+                                                Rectangle()
+                                                    .fill(rowDividerColor)
+                                                    .frame(height: 0.5)
+                                                    .padding(.leading, 60)
+                                            }
+                                        }
                                         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                                        .listRowBackground(theme.dark ? Color.white.opacity(0.055) : Color(rgb: theme.sidebarBg))
-                                        .listRowSeparatorTint(Color(rgb: theme.borderSubtle))
+                                        .listRowBackground(cardBg)
+                                        .listRowSeparator(.hidden)
                                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                             Button(role: .destructive) {
                                                 vm.closeSession(hostId: host.id, sessionId: session.sessionId)
@@ -871,6 +891,8 @@ struct SidebarView: View {
         let lang = vm.appLanguage
         let query = vm.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let waitingCount = vm.workspace.waitingItems.filter { $0.state == "blocked" || $0.state == "error" }.count
+        let cardBg = theme.dark ? Color.white.opacity(0.06) : Color(rgb: theme.paneBg)
+        let rowDividerColor = theme.dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
 
         Group {
             // Hosts -> Sessions list (or empty state)

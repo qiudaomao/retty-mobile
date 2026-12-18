@@ -84,6 +84,11 @@
 "settings.appearance_light" = "ライト";
 "settings.appearance_dark" = "ダーク";
 "settings.theme" = "テーマ";
+"settings.app_icon" = "アプリアイコン";
+"settings.app_icon_sub" = "ホーム画面に表示される Retty アイコンを選択";
+"settings.app_icon_classic" = "クラシック";
+"settings.app_icon_dino_dark" = "恐竜ダーク";
+"settings.app_icon_dino_light" = "恐竜ライト";
 "settings.language" = "言語";
 "settings.language_system" = "システム";
 "settings.tab_layout" = "タブレイアウト";

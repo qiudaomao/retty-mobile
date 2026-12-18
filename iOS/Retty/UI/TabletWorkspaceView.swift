@@ -952,43 +952,44 @@ private struct TabletSessionSwitcherButton: View {
         Button {
             vm.sessionSwitcherOpen.toggle()
         } label: {
-            HStack(spacing: 6) {
-                if session != nil {
-                    ProgramGlyphCard(
-                        glyph: leadGlyph,
-                        theme: theme,
-                        size: 16,
-                        ringColor: Color(rgb: theme.sidebarActive)
-                    )
-                } else {
-                    RettyIcons.globe(color: Color(rgb: theme.textDim), size: 13.5)
-                }
+            ClampedWidthLayout(maxWidth: verticalTabs ? 280 : 200) {
+                HStack(spacing: 6) {
+                    if session != nil {
+                        ProgramGlyphCard(
+                            glyph: leadGlyph,
+                            theme: theme,
+                            size: 16,
+                            ringColor: Color(rgb: theme.sidebarActive)
+                        )
+                    } else {
+                        RettyIcons.globe(color: Color(rgb: theme.textDim), size: 13.5)
+                    }
 
-                Text(sessionLabel)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color(rgb: theme.text))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                if let tabLabel {
-                    Text("·")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(rgb: theme.textFaint))
-                    Text(tabLabel)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(rgb: theme.textDim))
+                    Text(sessionLabel)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color(rgb: theme.text))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                }
 
-                RettyIcons.arrowDown(
-                    color: vm.sessionSwitcherOpen ? Color(rgb: theme.text) : Color(rgb: theme.textDim),
-                    size: 11
-                )
+                    if let tabLabel {
+                        Text("·")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                        Text(tabLabel)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    RettyIcons.arrowDown(
+                        color: vm.sessionSwitcherOpen ? Color(rgb: theme.text) : Color(rgb: theme.textDim),
+                        size: 11
+                    )
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 34)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 34)
-            .frame(maxWidth: verticalTabs ? 280 : 200)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -997,6 +998,28 @@ private struct TabletSessionSwitcherButton: View {
             TabletSessionSwitcherPopover(vm: vm)
                 .frame(width: 340, height: 460)
         }
+    }
+}
+
+/// Hugs its child's intrinsic width while capping the proposed width at `maxWidth`
+/// (unlike `.frame(maxWidth:)`, which greedily expands up to `maxWidth` inside flexible containers).
+private struct ClampedWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let clampedW = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        let measured = child.sizeThatFits(ProposedViewSize(width: clampedW, height: proposal.height))
+        return CGSize(width: min(measured.width, clampedW), height: measured.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }
 

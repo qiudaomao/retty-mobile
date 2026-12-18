@@ -257,7 +257,11 @@ struct RettyRootView: View {
             }
             .ignoresSafeArea()
         )
-        .preferredColorScheme(vm.theme.dark ? .dark : .light)
+        .preferredColorScheme(
+            vm.workspace.appearance == "auto"
+                ? nil
+                : (vm.theme.dark ? .dark : .light)
+        )
         .environment(\.locale, vm.appLanguage.locale)
         .sheet(isPresented: $vm.hostDialogOpen) {
             HostConfigSheet(editing: vm.editingHost, vm: vm)
@@ -285,11 +289,14 @@ struct RettyRootView: View {
         .onAppear {
             if !started {
                 started = true
-                vm.start(systemDark: colorScheme == .dark)
+                let osDark = UIScreen.main.traitCollection.userInterfaceStyle == .dark
+                vm.start(systemDark: osDark)
             }
         }
         .onChange(of: colorScheme) { newScheme in
-            vm.updateSystemDark(newScheme == .dark)
+            if vm.workspace.appearance == "auto" {
+                vm.updateSystemDark(newScheme == .dark)
+            }
         }
     }
 }

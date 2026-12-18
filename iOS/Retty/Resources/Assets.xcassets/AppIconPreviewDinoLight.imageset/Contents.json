@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "preview_dino_light.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

@@ -84,6 +84,11 @@
 "settings.appearance_light" = "라이트";
 "settings.appearance_dark" = "다크";
 "settings.theme" = "테마";
+"settings.app_icon" = "앱 아이콘";
+"settings.app_icon_sub" = "홈 화면에 표시되는 Retty 아이콘 선택";
+"settings.app_icon_classic" = "클래식";
+"settings.app_icon_dino_dark" = "공룡 다크";
+"settings.app_icon_dino_light" = "공룡 라이트";
 "settings.language" = "언어";
 "settings.language_system" = "시스템";
 "settings.tab_layout" = "탭 레이아웃";

@@ -997,6 +997,38 @@ fun SettingsBottomSheet(
                 }
                 SettingsDivider(theme)
 
+                // App Icon Picker (Classic / Dino Dark / Dino Light)
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column {
+                        Text(
+                            text = L10n.tr("settings.app_icon", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            text = L10n.tr("settings.app_icon_sub", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppIconOption.entries.forEach { opt ->
+                            AppIconPreviewCard(
+                                option = opt,
+                                selected = state.appIcon == opt,
+                                theme = theme,
+                                lang = lang,
+                                onClick = { viewModel.setAppIcon(opt) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                SettingsDivider(theme)
+
                 // Tab Layout Picker (Horizontal Tabs / Vertical Tabs in Sidebar)
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column {
@@ -1555,6 +1587,90 @@ private fun ThemePreviewCard(
         Text(
             text = palette.name,
             color = rgbColor(palette.text),
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private object AppIconPreviewCache {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, androidx.compose.ui.graphics.ImageBitmap>()
+
+    fun get(context: Context, assetPath: String): androidx.compose.ui.graphics.ImageBitmap? {
+        cache[assetPath]?.let { return it }
+        val loaded = runCatching {
+            context.assets.open(assetPath).use { android.graphics.BitmapFactory.decodeStream(it) }?.asImageBitmap()
+        }.getOrNull()
+        if (loaded != null) {
+            cache[assetPath] = loaded
+        }
+        return loaded
+    }
+}
+
+@Composable
+private fun AppIconPreviewCard(
+    option: AppIconOption,
+    selected: Boolean,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val bmp = remember(option.previewAssetPath) {
+        AppIconPreviewCache.get(context, option.previewAssetPath)
+    }
+    val accent = rgbColor(theme.accent)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(rgbColor(theme.paneBg))
+            .border(
+                width = if (selected) 1.75.dp else 0.75.dp,
+                color = if (selected) accent else rgbColor(theme.border),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = option.label(lang),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(0.5.dp, rgbColor(theme.border), RoundedCornerShape(12.dp)),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(rgbColor(theme.sidebarHover)),
+                )
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .padding(2.dp)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                        .border(1.5.dp, rgbColor(theme.paneBg), CircleShape),
+                )
+            }
+        }
+        Text(
+            text = option.label(lang),
+            color = rgbColor(theme.text),
             fontSize = 11.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,

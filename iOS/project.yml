@@ -52,6 +52,7 @@ targets:
         CFBundleDisplayName: $(DISPLAY_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
         NSLocalNetworkUsageDescription: "Retty connects to SSH servers and terminal hosts on your local network."
         UIAppFonts:
@@ -77,6 +78,7 @@ targets:
         PRODUCT_NAME: Retty
         DISPLAY_NAME: Retty
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Retty/Info.plist

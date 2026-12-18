@@ -53,6 +53,24 @@ enum class CompactLevel {
     PANE_PAGER,
 }
 
+enum class AppIconOption(
+    val id: String,
+    val aliasClassName: String,
+    val previewAssetPath: String,
+    val labelKey: String,
+) {
+    CLASSIC("classic", "com.retty.mobile.LauncherClassic", "app_icons/classic.png", "settings.app_icon_classic"),
+    TRICERATOPS_DARK("triceratops-dark", "com.retty.mobile.LauncherDinoDark", "app_icons/triceratops_dark.png", "settings.app_icon_dino_dark"),
+    TRICERATOPS_LIGHT("triceratops-light", "com.retty.mobile.LauncherDinoLight", "app_icons/triceratops_light.png", "settings.app_icon_dino_light");
+
+    fun label(lang: AppLanguage): String = L10n.tr(labelKey, lang)
+
+    companion object {
+        fun fromId(id: String?): AppIconOption =
+            entries.firstOrNull { it.id == id } ?: CLASSIC
+    }
+}
+
 data class SavedSelectionState(
     val hostId: String?,
     val hostUrl: String?,
@@ -81,6 +99,7 @@ data class UiState(
     val paneIconCutout: Boolean = true,
     val verticalTabs: Boolean = false,
     val workingIconEffect: WorkingIconEffect = WorkingIconEffect.COMET,
+    val appIcon: AppIconOption = AppIconOption.CLASSIC,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val customShortcuts: Map<RettyAction, List<ShortcutBinding>> = emptyMap(),
     val hostErrorTimedOut: Set<String> = emptySet(),
@@ -262,6 +281,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         val sysDark = isSystemDark(app)
         val lang = AppLanguage.fromCode(prefs.getString(KEY_LANGUAGE, null))
         val glow = WorkingIconEffect.fromId(prefs.getString(KEY_WORKING_GLOW, null))
+        val appIcon = detectCurrentAppIcon(app)
         val customShortcuts = loadCustomShortcuts()
         return UiState(
             systemDark = sysDark,
@@ -271,6 +291,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             paneIconCutout = prefs.getBoolean(KEY_PANE_CUTOUT, true),
             verticalTabs = readVerticalTabsPref(),
             workingIconEffect = glow,
+            appIcon = appIcon,
             appLanguage = lang,
             customShortcuts = customShortcuts,
             appVersion = ApkUpdater.currentAppVersion(app),
@@ -330,7 +351,9 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         if (prev.systemDark == dark) return
         _ui.update { it.copy(systemDark = dark) }
         val ws = prev.workspace
-        if (ws.appearance.equals("system", ignoreCase = true)) {
+        if (ws.appearance.equals("auto", ignoreCase = true) ||
+            ws.appearance.equals("system", ignoreCase = true)
+        ) {
             dispatch(
                 JSONObject()
                     .put("type", "set_appearance")
@@ -526,6 +549,43 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun setWorkingIconEffect(effect: WorkingIconEffect) {
         prefs.edit().putString(KEY_WORKING_GLOW, effect.id).apply()
         _ui.update { it.copy(workingIconEffect = effect) }
+    }
+
+    private fun detectCurrentAppIcon(app: Application): AppIconOption {
+        val pm = app.packageManager
+        for (opt in AppIconOption.entries) {
+            val state = runCatching {
+                pm.getComponentEnabledSetting(android.content.ComponentName(app.packageName, opt.aliasClassName))
+            }.getOrDefault(android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            if (state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                return opt
+            }
+        }
+        return AppIconOption.fromId(prefs.getString(KEY_APP_ICON, null))
+    }
+
+    fun setAppIcon(option: AppIconOption) {
+        if (_ui.value.appIcon == option) return
+        val app = getApplication<Application>()
+        val pm = app.packageManager
+        runCatching {
+            // Enable target alias first so there is always an active launcher component.
+            pm.setComponentEnabledSetting(
+                android.content.ComponentName(app.packageName, option.aliasClassName),
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                android.content.pm.PackageManager.DONT_KILL_APP,
+            )
+            for (other in AppIconOption.entries) {
+                if (other == option) continue
+                pm.setComponentEnabledSetting(
+                    android.content.ComponentName(app.packageName, other.aliasClassName),
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP,
+                )
+            }
+            prefs.edit().putString(KEY_APP_ICON, option.id).apply()
+            _ui.update { it.copy(appIcon = option) }
+        }
     }
 
     fun setAppLanguage(lang: AppLanguage) {
@@ -1722,6 +1782,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_VERTICAL_TABS = "vertical_tabs"
         private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_WORKING_GLOW = "working_icon_effect"
+        private const val KEY_APP_ICON = "app_icon"
         private const val KEY_LANGUAGE = "app_language"
         private const val KEY_SHORTCUT_PREFIX = "shortcut_"
 

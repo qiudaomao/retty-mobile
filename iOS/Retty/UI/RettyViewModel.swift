@@ -1,6 +1,49 @@
 import Combine
 import Foundation
 import SwiftUI
+import UIKit
+
+enum AppIconOption: String, CaseIterable, Identifiable {
+    case classic = "classic"
+    case triceratopsDark = "triceratops-dark"
+    case triceratopsLight = "triceratops-light"
+
+    var id: String { rawValue }
+
+    /// Alternate icon name passed to `UIApplication.shared.setAlternateIconName(_:)`.
+    /// `nil` restores the primary `AppIcon`.
+    var alternateIconName: String? {
+        switch self {
+        case .classic: return nil
+        case .triceratopsDark: return "AppIconDinoDark"
+        case .triceratopsLight: return "AppIconDinoLight"
+        }
+    }
+
+    var previewAssetName: String {
+        switch self {
+        case .classic: return "AppIconPreviewClassic"
+        case .triceratopsDark: return "AppIconPreviewDinoDark"
+        case .triceratopsLight: return "AppIconPreviewDinoLight"
+        }
+    }
+
+    func label(lang: AppLanguage) -> String {
+        switch self {
+        case .classic: return L10n.tr("settings.app_icon_classic", lang: lang)
+        case .triceratopsDark: return L10n.tr("settings.app_icon_dino_dark", lang: lang)
+        case .triceratopsLight: return L10n.tr("settings.app_icon_dino_light", lang: lang)
+        }
+    }
+
+    static func fromAlternateIconName(_ name: String?) -> AppIconOption {
+        switch name {
+        case "AppIconDinoDark": return .triceratopsDark
+        case "AppIconDinoLight": return .triceratopsLight
+        default: return .classic
+        }
+    }
+}
 
 struct SavedSelectionState: Codable, Equatable {
     let hostId: String
@@ -180,6 +223,37 @@ final class RettyViewModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(workingIconEffect.rawValue, forKey: "retty.workingIconEffect")
             pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var appIcon: AppIconOption = {
+        if UIApplication.shared.supportsAlternateIcons {
+            return AppIconOption.fromAlternateIconName(UIApplication.shared.alternateIconName)
+        }
+        if let raw = UserDefaults.standard.string(forKey: "retty.appIcon"),
+           let opt = AppIconOption(rawValue: raw) {
+            return opt
+        }
+        return .classic
+    }()
+
+    func selectAppIcon(_ option: AppIconOption) {
+        guard UIApplication.shared.supportsAlternateIcons else { return }
+        let targetName = option.alternateIconName
+        if UIApplication.shared.alternateIconName == targetName {
+            appIcon = option
+            UserDefaults.standard.set(option.rawValue, forKey: "retty.appIcon")
+            return
+        }
+        UIApplication.shared.setAlternateIconName(targetName) { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let error {
+                    self.toastMessage = error.localizedDescription
+                } else {
+                    self.appIcon = option
+                    UserDefaults.standard.set(option.rawValue, forKey: "retty.appIcon")
+                }
+            }
         }
     }
     @Published var customShortcuts: [String: String] = {
@@ -1040,7 +1114,14 @@ final class RettyViewModel: ObservableObject {
     }
 
     // MARK: - Appearance, Search, Lifecycle
+    static func currentSystemDark() -> Bool {
+        UIScreen.main.traitCollection.userInterfaceStyle == .dark
+    }
+
     func setAppearance(_ mode: String, lightTheme: String, darkTheme: String) {
+        if mode == "auto" {
+            systemDark = Self.currentSystemDark()
+        }
         _ = RettyBridge.shared.dispatch([
             "type": "set_appearance",
             "appearance": mode,
@@ -1090,6 +1171,8 @@ final class RettyViewModel: ObservableObject {
 
     func onForeground() {
         endBackgroundKeepAliveTask()
+        // Always re-sync system dark/light mode (including brief Control Center toggles where backgroundEnteredAt is nil).
+        updateSystemDark(Self.currentSystemDark())
         guard let entered = backgroundEnteredAt else {
             // Cold launch or brief Control Center / Face ID `.inactive -> .active` — never disrupt live sockets
             return
