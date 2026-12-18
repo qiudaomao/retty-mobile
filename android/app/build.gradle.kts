@@ -36,6 +36,7 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "0.1.8"
+        manifestPlaceholders["appLabel"] = "Retty"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -67,6 +68,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "Retty Debug"
+        }
         release {
             isMinifyEnabled = false
             signingConfig = if (hasReleaseSigning) {
