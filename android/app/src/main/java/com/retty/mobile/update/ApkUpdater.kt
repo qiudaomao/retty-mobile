@@ -98,12 +98,13 @@ object ApkUpdater {
     }
 
     fun isNewerVersion(current: String, candidate: String): Boolean {
-        val cur = SemVer.parse(current)
+        val normalizedCurrent = current.trim().removeSuffix("-debug")
+        val cur = SemVer.parse(normalizedCurrent)
         val cand = SemVer.parse(candidate)
         return if (cur != null && cand != null) {
             cand > cur
         } else {
-            val a = current.trim().trimStart('v', 'V')
+            val a = normalizedCurrent.trimStart('v', 'V')
             val b = candidate.trim().trimStart('v', 'V')
             b.isNotEmpty() && b != a
         }

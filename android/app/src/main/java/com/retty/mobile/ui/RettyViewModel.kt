@@ -229,8 +229,8 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // Silent background update check shortly after launch (only in direct GitHub builds)
-        if (BuildConfig.ENABLE_SELF_UPDATE && initial.autoCheckUpdates) {
+        // Silent background update check shortly after launch (only in direct GitHub release builds)
+        if (BuildConfig.ENABLE_SELF_UPDATE && !BuildConfig.DEBUG && initial.autoCheckUpdates) {
             viewModelScope.launch {
                 delay(2_500)
                 val lastCheck = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
