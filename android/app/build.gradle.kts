@@ -33,7 +33,7 @@ android {
     defaultConfig {
         applicationId = "com.retty.mobile"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 5
         versionName = "0.1.10"
         manifestPlaceholders["appLabel"] = "Retty"
