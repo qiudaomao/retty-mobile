@@ -9,9 +9,15 @@
 </p>
 
 <p align="center">
+  <a href="https://testflight.apple.com/join/xPNerZht">Join iOS / iPadOS TestFlight</a> ·
   <a href="https://github.com/qiudaomao/retty-mobile/releases">Download Android APK</a> ·
   <a href="https://github.com/qiudaomao/Retty">Retty Desktop (macOS / Windows / Linux)</a>
 </p>
+
+## Download
+
+- **iOS & iPadOS (TestFlight):** https://testflight.apple.com/join/xPNerZht
+- **Android (APK with auto-updater):** [GitHub Releases](https://github.com/qiudaomao/retty-mobile/releases)
 
 ---
 
