@@ -138,6 +138,7 @@ data class BlockMetaState(
     val gitBranch: String?,
     val gitWorktreeCount: Int,
     val peerOwner: String?,
+    val agentChatKind: String? = null,
 )
 
 data class SessionState(
@@ -295,6 +296,7 @@ data class WorkspaceSnapshot(
                             gitBranch = b.optNonNullString("git_branch"),
                             gitWorktreeCount = b.optInt("git_worktree_count", 0),
                             peerOwner = b.optNonNullString("peer_owner"),
+                            agentChatKind = b.optNonNullString("agent_chat_kind"),
                         )
                     }
                 }

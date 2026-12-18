@@ -325,6 +325,39 @@ final class RettyViewModel: ObservableObject {
     @Published var renameTarget: RenameTarget? = nil
     @Published var imagePreview: ImagePreviewState? = nil
     @Published var toastMessage: String? = nil
+    @Published var agentChatPaneKeys: Set<String> = {
+        Set(UserDefaults.standard.stringArray(forKey: "retty.agentChatPaneKeys.v1") ?? [])
+    }() {
+        didSet {
+            UserDefaults.standard.set(Array(agentChatPaneKeys), forKey: "retty.agentChatPaneKeys.v1")
+        }
+    }
+
+    func agentChatKey(hostId: String, blockId: String) -> String {
+        "\(hostId):\(blockId)"
+    }
+
+    func isAgentChatActive(hostId: String, blockId: String) -> Bool {
+        agentChatPaneKeys.contains(agentChatKey(hostId: hostId, blockId: blockId))
+    }
+
+    func setAgentChatActive(_ active: Bool, hostId: String, blockId: String) {
+        let key = agentChatKey(hostId: hostId, blockId: blockId)
+        if active {
+            agentChatPaneKeys.insert(key)
+        } else {
+            agentChatPaneKeys.remove(key)
+        }
+    }
+
+    func toggleAgentChat(hostId: String, blockId: String) {
+        let key = agentChatKey(hostId: hostId, blockId: blockId)
+        if agentChatPaneKeys.contains(key) {
+            agentChatPaneKeys.remove(key)
+        } else {
+            agentChatPaneKeys.insert(key)
+        }
+    }
 
     private var toastDismissWorkItem: DispatchWorkItem? = nil
 

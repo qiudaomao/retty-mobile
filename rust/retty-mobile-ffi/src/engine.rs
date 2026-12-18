@@ -4,6 +4,11 @@ use crate::frame_pack::{pack_frame, pack_kitty_rgba};
 use crate::snapshot::build_workspace_dto;
 use anyhow::{anyhow, Result};
 use base64::Engine as _;
+use retty_core::agent_chat::{
+    detect_agent_from_screen, detect_pane_agent, discover_host_sessions, encode_thumbnail_jpeg,
+    extract_live_activity_lines, extract_screen_fingerprints, fetch_transcript_snapshot, AgentKind,
+    TranscriptTailCache,
+};
 use retty_core::config::{normalize_jump_hops, AppConfig, HostBackend, HostConfig, JumpHopConfig};
 use retty_core::image_preview::{
     decode_file_url_to_path, is_image_extension, is_image_url, ImagePreviewSource,
@@ -22,6 +27,7 @@ pub struct MobileEngine {
     pub backend: Arc<Backend>,
     pub config: Mutex<AppConfig>,
     pub config_path: PathBuf,
+    pub transcript_cache: Arc<TranscriptTailCache>,
 }
 
 static ENGINE: OnceLock<Arc<MobileEngine>> = OnceLock::new();
@@ -227,6 +233,44 @@ pub enum MobileCommand {
         block_id: String,
         raw_path: String,
     },
+    AgentChatListSessions {
+        host_id: String,
+        block_id: Option<String>,
+        agent_hint: Option<String>,
+    },
+    AgentChatSnapshot {
+        host_id: String,
+        block_id: String,
+        session_id: Option<String>,
+        session_path: Option<String>,
+        agent_kind: Option<String>,
+        #[serde(default)]
+        force_reload: bool,
+    },
+    AgentChatSendPrompt {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        text: String,
+    },
+    AgentChatInterrupt {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+    },
+    AgentChatQuickInput {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        sequence: String,
+    },
+    AgentChatFetchThumb {
+        host_id: String,
+        block_id: String,
+        raw_path: String,
+        #[serde(default)]
+        max_dim: Option<u32>,
+    },
 }
 
 fn parse_backend(s: &str) -> HostBackend {
@@ -272,6 +316,7 @@ impl MobileEngine {
                     backend,
                     config: Mutex::new(cfg),
                     config_path,
+                    transcript_cache: Arc::new(TranscriptTailCache::new()),
                 })
             })
             .clone()
@@ -924,6 +969,277 @@ impl MobileEngine {
                     "resolved_path": resolved_path,
                     "filename": filename,
                     "byte_len": bytes.len(),
+                });
+                return Ok(val.to_string());
+            }
+            MobileCommand::AgentChatListSessions {
+                host_id,
+                block_id,
+                agent_hint,
+            } => {
+                let (cwd, detected_agent, pane_title) = {
+                    let snaps = self.backend.snapshots();
+                    let block = snaps
+                        .iter()
+                        .find(|h| h.config.id == host_id)
+                        .and_then(|h| block_id.as_deref().and_then(|b| h.blocks.get(b)));
+                    let cwd = block.and_then(|b| b.pwd.clone());
+                    let detected = detect_pane_agent(block);
+                    let title = block.and_then(|b| {
+                        b.task_title()
+                            .map(String::from)
+                            .or_else(|| (!b.title.trim().is_empty()).then(|| b.title.clone()))
+                    });
+                    (cwd, detected, title)
+                };
+                let (screen_fps, screen_agent) = block_id
+                    .as_deref()
+                    .and_then(|bid| self.backend.terminal_state(&host_id, bid))
+                    .map(|st| {
+                        let txt = st.snapshot_frame().plain_text();
+                        (extract_screen_fingerprints(&txt), detect_agent_from_screen(&txt))
+                    })
+                    .unwrap_or_else(|| (Vec::new(), AgentKind::Unknown));
+
+                let hint = agent_hint
+                    .as_deref()
+                    .map(AgentKind::parse_hint)
+                    .filter(|k| *k != AgentKind::Unknown)
+                    .unwrap_or_else(|| {
+                        if detected_agent != AgentKind::Unknown {
+                            detected_agent
+                        } else {
+                            screen_agent
+                        }
+                    });
+                let backend = self.backend.clone();
+                let sessions = self.backend.rt.block_on(async move {
+                    discover_host_sessions(
+                        &backend,
+                        &host_id,
+                        cwd.as_deref(),
+                        hint,
+                        pane_title.as_deref(),
+                        &screen_fps,
+                    )
+                    .await
+                })?;
+                return Ok(serde_json::json!({ "sessions": sessions }).to_string());
+            }
+            MobileCommand::AgentChatSnapshot {
+                host_id,
+                block_id,
+                session_id,
+                session_path,
+                agent_kind,
+                force_reload,
+            } => {
+                let (cwd, detected_agent, fallback_title, pane_title, is_working, is_blocked) = {
+                    let snaps = self.backend.snapshots();
+                    let block = snaps
+                        .iter()
+                        .find(|h| h.config.id == host_id)
+                        .and_then(|h| h.blocks.get(&block_id));
+                    let cwd = block.and_then(|b| b.pwd.clone());
+                    let detected = detect_pane_agent(block);
+                    let ptitle = block.and_then(|b| {
+                        b.task_title()
+                            .map(String::from)
+                            .or_else(|| (!b.title.trim().is_empty()).then(|| b.title.clone()))
+                    });
+                    let title = ptitle
+                        .clone()
+                        .unwrap_or_else(|| detected.display_name().to_string());
+                    let top_state = block.and_then(|b| b.top_status()).map(|s| s.state.as_str());
+                    let working = top_state == Some("working");
+                    let blocked = top_state == Some("blocked");
+                    (cwd, detected, title, ptitle, working, blocked)
+                };
+
+                let (screen_fps, screen_agent, live_tail) = self
+                    .backend
+                    .terminal_state(&host_id, &block_id)
+                    .map(|st| {
+                        let txt = st.snapshot_frame().plain_text();
+                        let tail = if is_working || is_blocked {
+                            extract_live_activity_lines(&txt, 5)
+                        } else {
+                            Vec::new()
+                        };
+                        (
+                            extract_screen_fingerprints(&txt),
+                            detect_agent_from_screen(&txt),
+                            tail,
+                        )
+                    })
+                    .unwrap_or_else(|| (Vec::new(), AgentKind::Unknown, Vec::new()));
+
+                let hint = agent_kind
+                    .as_deref()
+                    .map(AgentKind::parse_hint)
+                    .filter(|k| *k != AgentKind::Unknown)
+                    .unwrap_or_else(|| {
+                        if detected_agent != AgentKind::Unknown {
+                            detected_agent
+                        } else {
+                            screen_agent
+                        }
+                    });
+
+                let backend = self.backend.clone();
+                let cache = self.transcript_cache.clone();
+                let snap = self.backend.rt.block_on(async move {
+                    let mut available = Vec::new();
+                    let (resolved_id, resolved_path, resolved_agent, resolved_title) =
+                        if let Some(p) = session_path.filter(|s| !s.trim().is_empty()) {
+                            let id = session_id.unwrap_or_else(|| p.clone());
+                            (id, p, hint, fallback_title)
+                        } else {
+                            available = discover_host_sessions(
+                                &backend,
+                                &host_id,
+                                cwd.as_deref(),
+                                hint,
+                                pane_title.as_deref(),
+                                &screen_fps,
+                            )
+                            .await?;
+                            let best = available.first().ok_or_else(|| {
+                                anyhow!(
+                                    "No Claude Code, Codex, or Antigravity sessions found on this host"
+                                )
+                            })?;
+                            (
+                                best.id.clone(),
+                                best.path.clone(),
+                                best.agent,
+                                best.title.clone(),
+                            )
+                        };
+
+                    let mut conv = fetch_transcript_snapshot(
+                        &backend,
+                        &cache,
+                        &host_id,
+                        &resolved_id,
+                        &resolved_path,
+                        resolved_agent,
+                        &resolved_title,
+                        is_working,
+                        force_reload,
+                    )
+                    .await?;
+                    if !available.is_empty() {
+                        conv.available_sessions = available;
+                    }
+                    conv.live_tail_lines = live_tail;
+                    Ok::<_, anyhow::Error>(conv)
+                })?;
+                return Ok(serde_json::to_string(&snap)?);
+            }
+            MobileCommand::AgentChatSendPrompt {
+                host_id,
+                session_id,
+                block_id,
+                text,
+            } => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return Ok(String::new());
+                }
+                let bracketed = self
+                    .backend
+                    .terminal_state(&host_id, &block_id)
+                    .map(|s| s.bracketed_paste())
+                    .unwrap_or(true);
+                let paste_payload =
+                    String::from_utf8_lossy(&encode_bracketed_paste(trimmed, bracketed))
+                        .into_owned();
+                self.backend.send(HostCommand::WriteBlock {
+                    host_id: host_id.clone(),
+                    session_id: session_id.clone(),
+                    block_id: block_id.clone(),
+                    text: paste_payload,
+                });
+                // Submit after a brief delay so TUI composers (Claude Code, Codex, agy)
+                // finish ingesting bracketed paste before receiving Enter (\r).
+                let b = self.backend.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    b.send(HostCommand::WriteBlock {
+                        host_id,
+                        session_id,
+                        block_id,
+                        text: "\r".to_string(),
+                    });
+                });
+                return Ok(String::new());
+            }
+            MobileCommand::AgentChatInterrupt {
+                host_id,
+                session_id,
+                block_id,
+            } => {
+                self.backend.send(HostCommand::WriteBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                    text: "\x03".to_string(),
+                });
+                return Ok(String::new());
+            }
+            MobileCommand::AgentChatQuickInput {
+                host_id,
+                session_id,
+                block_id,
+                sequence,
+            } => {
+                let raw = match sequence.as_str() {
+                    "enter" => "\r",
+                    "esc" => "\x1b",
+                    "yes" => "y\r",
+                    "no" => "n\r",
+                    other => other,
+                };
+                self.backend.send(HostCommand::WriteBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                    text: raw.to_string(),
+                });
+                return Ok(String::new());
+            }
+            MobileCommand::AgentChatFetchThumb {
+                host_id,
+                block_id,
+                raw_path,
+                max_dim,
+            } => {
+                let cwd = self
+                    .backend
+                    .snapshots()
+                    .into_iter()
+                    .find(|h| h.config.id == host_id)
+                    .and_then(|h| h.blocks.get(&block_id).and_then(|b| b.pwd.clone()));
+                let rx = self.backend.fetch_image_preview(
+                    host_id,
+                    ImagePreviewSource::FilePath { raw_path, cwd },
+                    None,
+                    false,
+                );
+                let (bytes, resolved_path) = self
+                    .backend
+                    .rt
+                    .block_on(async { rx.recv().await })
+                    .map_err(|_| anyhow!("Thumbnail loader cancelled"))??;
+                let (thumb_bytes, width, height) =
+                    encode_thumbnail_jpeg(&bytes, max_dim.unwrap_or(280))?;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&thumb_bytes);
+                let val = serde_json::json!({
+                    "base64": b64,
+                    "resolved_path": resolved_path,
+                    "width": width,
+                    "height": height,
                 });
                 return Ok(val.to_string());
             }

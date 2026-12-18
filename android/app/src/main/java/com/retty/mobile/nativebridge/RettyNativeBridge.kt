@@ -1,10 +1,16 @@
 package com.retty.mobile.nativebridge
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
+import com.retty.mobile.model.AgentConversationSnapshot
+import com.retty.mobile.model.AgentSessionCandidate
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 data class TerminalDirtyEvent(
@@ -85,6 +91,7 @@ object RettyNativeBridge {
         utf8: String,
     )
     external fun nativeSendPaste(hostId: String, sessionId: String, blockId: String, text: String)
+    external fun nativeAttachFile(hostId: String, sessionId: String, blockId: String, name: String, data: ByteArray)
     external fun nativeResizeTerminal(
         hostId: String,
         sessionId: String,
@@ -165,5 +172,124 @@ object RettyNativeBridge {
             }
             RemoteImageResult(bytes = bytes, resolvedPath = resolvedPath, filename = filename)
         }
+    }
+
+    private suspend fun dispatchIo(payload: JSONObject): String = withContext(Dispatchers.IO) {
+        val raw = nativeDispatch(payload.toString())
+        val outer = JSONObject(raw)
+        if (!outer.optBoolean("ok", false)) {
+            error(outer.optString("error", "Unknown error"))
+        }
+        outer.optString("value", "")
+    }
+
+    suspend fun listAgentSessions(
+        hostId: String,
+        blockId: String?,
+        agentHint: String?,
+    ): Result<List<AgentSessionCandidate>> = runCatching {
+        val payload = JSONObject()
+            .put("type", "agent_chat_list_sessions")
+            .put("host_id", hostId)
+        if (!blockId.isNullOrBlank()) payload.put("block_id", blockId)
+        if (!agentHint.isNullOrBlank()) payload.put("agent_hint", agentHint)
+        val valStr = dispatchIo(payload)
+        if (valStr.isBlank()) return@runCatching emptyList()
+        val arr = JSONObject(valStr).optJSONArray("sessions") ?: return@runCatching emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { AgentSessionCandidate.fromJson(it) }
+        }
+    }
+
+    suspend fun fetchAgentChatSnapshot(
+        hostId: String,
+        blockId: String,
+        sessionId: String? = null,
+        sessionPath: String? = null,
+        agentKind: String? = null,
+        forceReload: Boolean = false,
+    ): Result<AgentConversationSnapshot> = runCatching {
+        val payload = JSONObject()
+            .put("type", "agent_chat_snapshot")
+            .put("host_id", hostId)
+            .put("block_id", blockId)
+            .put("force_reload", forceReload)
+        if (!sessionId.isNullOrBlank()) payload.put("session_id", sessionId)
+        if (!sessionPath.isNullOrBlank()) payload.put("session_path", sessionPath)
+        if (!agentKind.isNullOrBlank()) payload.put("agent_kind", agentKind)
+        val valStr = dispatchIo(payload)
+        if (valStr.isBlank()) error("Empty conversation response")
+        AgentConversationSnapshot.fromJsonString(valStr)
+    }
+
+    suspend fun sendAgentChatPrompt(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        text: String,
+    ): Result<Unit> = runCatching {
+        dispatchIo(
+            JSONObject()
+                .put("type", "agent_chat_send_prompt")
+                .put("host_id", hostId)
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .put("text", text),
+        )
+        Unit
+    }
+
+    suspend fun interruptAgentChat(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+    ): Result<Unit> = runCatching {
+        dispatchIo(
+            JSONObject()
+                .put("type", "agent_chat_interrupt")
+                .put("host_id", hostId)
+                .put("session_id", sessionId)
+                .put("block_id", blockId),
+        )
+        Unit
+    }
+
+    suspend fun sendAgentQuickInput(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        sequence: String,
+    ): Result<Unit> = runCatching {
+        dispatchIo(
+            JSONObject()
+                .put("type", "agent_chat_quick_input")
+                .put("host_id", hostId)
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .put("sequence", sequence),
+        )
+        Unit
+    }
+
+    suspend fun fetchAgentThumbnail(
+        hostId: String,
+        blockId: String,
+        rawPath: String,
+        maxDim: Int = 260,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("type", "agent_chat_fetch_thumb")
+                .put("host_id", hostId)
+                .put("block_id", blockId)
+                .put("raw_path", rawPath)
+                .put("max_dim", maxDim)
+            val valStr = dispatchIo(payload)
+            if (valStr.isBlank()) return@runCatching null
+            val b64 = JSONObject(valStr).optString("base64", "")
+            if (b64.isBlank()) return@runCatching null
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
     }
 }

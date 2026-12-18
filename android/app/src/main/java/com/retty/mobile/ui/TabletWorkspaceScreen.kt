@@ -41,6 +41,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +86,8 @@ import com.retty.mobile.model.OrderedPaneRef
 import com.retty.mobile.model.SessionState
 import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.nativebridge.DetectedLinkKind
+import com.retty.mobile.nativebridge.DetectedTerminalLink
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import kotlin.math.roundToInt
 
@@ -1873,6 +1879,19 @@ private fun TabletPaneCard(
                         Spacer(Modifier.width(4.dp))
                     }
 
+                    val chatOn = state.isAgentChatActive(host.id, blockId)
+                    val hasAgent = meta?.agentChatKind != null
+                    if (hasAgent || chatOn) {
+                        PaneHeaderIconBtn(onClick = { viewModel.toggleAgentChat(host.id, blockId) }) {
+                            Icon(
+                                imageVector = if (chatOn) Icons.Rounded.Terminal else Icons.Rounded.Forum,
+                                contentDescription = L10n.tr(if (chatOn) "chat.switch_terminal" else "chat.switch_chat", state.appLanguage),
+                                tint = rgbColor(theme.accent),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+
                     PaneHeaderIconBtn(onClick = { viewModel.splitPane(host.id, session.sessionId, blockId, "horizontal") }) {
                         RettyIcons.SplitRight(tint = rgbColor(theme.textDim), size = 14.dp)
                     }
@@ -1901,48 +1920,68 @@ private fun TabletPaneCard(
                 }
             }
 
-            LiveTerminalSurface(
-                pane = paneRef,
-                isActive = focused,
-                resizeEvenWhenInactive = true,
-                peerOwner = meta?.peerOwner,
-                theme = theme,
-                lang = state.appLanguage,
-                smoothScrolling = state.smoothScrolling,
-                copyOnSelect = state.copyOnSelect,
-                selectionActive = state.selectionActive && focused,
-                keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
-                fitWidth = true,
-                fontSizeSp = state.workspace.fontSize,
-                ctrlArmed = state.ctrlArmed,
-                altArmed = state.altArmed,
-                onConsumeStickyMods = { viewModel.clearStickyMods() },
-                onSelectionModeChanged = { active ->
-                    if (active && !focused) {
-                        viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
-                    }
-                    viewModel.setSelectionActive(active)
-                },
-                onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", state.appLanguage)) },
-                onFontSizeChanged = { viewModel.setFontSize(it) },
-                onOpenUrl = { url ->
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    }
-                },
-                onOpenTerminalLink = { link ->
-                    viewModel.openTerminalLink(host.id, blockId, link)
-                },
-                onOpenKittyImage = { bmp, title ->
-                    viewModel.openKittyImage(bmp, title)
-                },
-                onFocusRequested = {
-                    if (!focused) {
-                        viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
-                    }
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
+            if (state.isAgentChatActive(host.id, blockId)) {
+                AgentChatView(
+                    pane = paneRef,
+                    blockMeta = meta,
+                    theme = theme,
+                    lang = state.appLanguage,
+                    isActive = focused,
+                    onSwitchToTerminal = { viewModel.setAgentChatActive(false, host.id, blockId) },
+                    onOpenImagePath = { path ->
+                        viewModel.openTerminalLink(
+                            host.id,
+                            blockId,
+                            DetectedTerminalLink(DetectedLinkKind.IMAGE_PATH, path, 0, 0),
+                        )
+                    },
+                    onToast = { viewModel.showToast(it) },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else {
+                LiveTerminalSurface(
+                    pane = paneRef,
+                    isActive = focused,
+                    resizeEvenWhenInactive = true,
+                    peerOwner = meta?.peerOwner,
+                    theme = theme,
+                    lang = state.appLanguage,
+                    smoothScrolling = state.smoothScrolling,
+                    copyOnSelect = state.copyOnSelect,
+                    selectionActive = state.selectionActive && focused,
+                    keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+                    fitWidth = true,
+                    fontSizeSp = state.workspace.fontSize,
+                    ctrlArmed = state.ctrlArmed,
+                    altArmed = state.altArmed,
+                    onConsumeStickyMods = { viewModel.clearStickyMods() },
+                    onSelectionModeChanged = { active ->
+                        if (active && !focused) {
+                            viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
+                        }
+                        viewModel.setSelectionActive(active)
+                    },
+                    onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", state.appLanguage)) },
+                    onFontSizeChanged = { viewModel.setFontSize(it) },
+                    onOpenUrl = { url ->
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
+                    onOpenTerminalLink = { link ->
+                        viewModel.openTerminalLink(host.id, blockId, link)
+                    },
+                    onOpenKittyImage = { bmp, title ->
+                        viewModel.openKittyImage(bmp, title)
+                    },
+                    onFocusRequested = {
+                        if (!focused) {
+                            viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
         }
 
         // Floating top-left 22×22 corner icon nestled in the notched cutout

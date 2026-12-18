@@ -111,45 +111,83 @@ struct PhonePanePagerView: View {
                     GeometryReader { pagerGeo in
                         TabView(selection: $currentBlockId) {
                             ForEach(panes) { pane in
-                                LiveTerminalView(
-                                    pane: pane,
-                                    isActive: pane.blockId == currentBlockId,
-                                    peerOwner: host?.blocks[pane.blockId]?.peerOwner,
-                                    theme: theme,
-                                    lang: lang,
-                                    fitWidth: vm.fitWidthOnPhone,
-                                    smoothScrolling: vm.smoothScrolling,
-                                    copyOnSelect: vm.copyOnSelect,
-                                    selectionActive: vm.selectionActive,
-                                    keyboardVisible: keyboardBottomInset > 0,
-                                    fontSizePt: vm.workspace.fontSize,
-                                    ctrlArmed: vm.ctrlArmed,
-                                    altArmed: vm.altArmed,
-                                    onConsumeStickyMods: {
-                                        vm.ctrlArmed = false
-                                        vm.altArmed = false
-                                    },
-                                    onSelectionModeChanged: { vm.selectionActive = $0 },
-                                    onTextCopied: { _ in
-                                        vm.showToast(L10n.tr("pane.copied", lang: lang))
-                                    },
-                                    onToastMessage: { msg in
-                                        vm.showToast(msg)
-                                    },
-                                    onFontSizeChanged: { vm.setFontSize($0) },
-                                    onFocusRequested: nil,
-                                    onToggleCtrl: { vm.ctrlArmed.toggle() },
-                                    onToggleAlt: { vm.altArmed.toggle() },
-                                    onClearTerminal: {
-                                        vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
-                                    },
-                                    onOpenTerminalLink: { link in
-                                        vm.openTerminalLink(hostId: pane.hostId, blockId: pane.blockId, link: link)
-                                    },
-                                    onOpenKittyImage: { image, title in
-                                        vm.openKittyImage(image, title: title)
-                                    }
+                                let paneChatActive = vm.isAgentChatActive(
+                                    hostId: pane.hostId,
+                                    blockId: pane.blockId
                                 )
+                                Group {
+                                    if paneChatActive {
+                                        AgentChatView(
+                                            vm: vm,
+                                            pane: pane,
+                                            blockMeta: host?.blocks[pane.blockId],
+                                            theme: theme,
+                                            lang: lang,
+                                            isActive: pane.blockId == currentBlockId,
+                                            onSwitchToTerminal: {
+                                                withAnimation(.easeInOut(duration: 0.18)) {
+                                                    vm.setAgentChatActive(false, hostId: pane.hostId, blockId: pane.blockId)
+                                                }
+                                            },
+                                            onOpenImagePath: { path in
+                                                vm.openTerminalLink(
+                                                    hostId: pane.hostId,
+                                                    blockId: pane.blockId,
+                                                    link: DetectedTerminalLink(
+                                                        kind: .imagePath,
+                                                        target: path,
+                                                        startCol: 0,
+                                                        endCol: 0
+                                                    )
+                                                )
+                                            },
+                                            onToast: { msg in
+                                                vm.showToast(msg)
+                                            }
+                                        )
+                                        .id("chat:\(pane.hostId):\(pane.blockId)")
+                                    } else {
+                                        LiveTerminalView(
+                                            pane: pane,
+                                            isActive: pane.blockId == currentBlockId,
+                                            peerOwner: host?.blocks[pane.blockId]?.peerOwner,
+                                            theme: theme,
+                                            lang: lang,
+                                            fitWidth: vm.fitWidthOnPhone,
+                                            smoothScrolling: vm.smoothScrolling,
+                                            copyOnSelect: vm.copyOnSelect,
+                                            selectionActive: vm.selectionActive,
+                                            keyboardVisible: keyboardBottomInset > 0,
+                                            fontSizePt: vm.workspace.fontSize,
+                                            ctrlArmed: vm.ctrlArmed,
+                                            altArmed: vm.altArmed,
+                                            onConsumeStickyMods: {
+                                                vm.ctrlArmed = false
+                                                vm.altArmed = false
+                                            },
+                                            onSelectionModeChanged: { vm.selectionActive = $0 },
+                                            onTextCopied: { _ in
+                                                vm.showToast(L10n.tr("pane.copied", lang: lang))
+                                            },
+                                            onToastMessage: { msg in
+                                                vm.showToast(msg)
+                                            },
+                                            onFontSizeChanged: { vm.setFontSize($0) },
+                                            onFocusRequested: nil,
+                                            onToggleCtrl: { vm.ctrlArmed.toggle() },
+                                            onToggleAlt: { vm.altArmed.toggle() },
+                                            onClearTerminal: {
+                                                vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
+                                            },
+                                            onOpenTerminalLink: { link in
+                                                vm.openTerminalLink(hostId: pane.hostId, blockId: pane.blockId, link: link)
+                                            },
+                                            onOpenKittyImage: { image, title in
+                                                vm.openKittyImage(image, title: title)
+                                            }
+                                        )
+                                    }
+                                }
                                 .frame(width: pagerGeo.size.width, height: pagerGeo.size.height)
                                 .clipped()
                                 .tag(pane.blockId)
@@ -214,7 +252,7 @@ struct PhonePanePagerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
 
-            // Visual Tab/Pane Mini-Layout Indicator Strip (rides flush above keyboard or at screen bottom)
+            // Visual Tab/Pane Mini-Layout Indicator Strip (always rides flush above keyboard or at screen bottom)
             if let host, let session, !session.windows.isEmpty {
                 SessionLayoutIndicatorBar(
                     host: host,
@@ -276,7 +314,23 @@ struct PhonePanePagerView: View {
                 }
                 .axisBehavior(.horizontalOnly)
 
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let cp = currentPane {
+                        let chatOn = vm.isAgentChatActive(hostId: cp.hostId, blockId: cp.blockId)
+                        let hasAgent = blockMeta?.agentChatKind != nil
+                        if hasAgent || chatOn {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    vm.toggleAgentChat(hostId: cp.hostId, blockId: cp.blockId)
+                                }
+                            } label: {
+                                Image(systemName: chatOn ? "terminal" : "bubble.left.and.text.bubble.right")
+                                    .foregroundStyle(Color(rgb: theme.accent))
+                            }
+                            .accessibilityLabel(L10n.tr(chatOn ? "chat.switch_terminal" : "chat.switch_chat", lang: lang))
+                        }
+                    }
+
                     Button {
                         vm.searchOpen.toggle()
                         if !vm.searchOpen { vm.updateSearchQuery("") }
@@ -297,7 +351,24 @@ struct PhonePanePagerView: View {
                     )
                 }
 
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let cp = currentPane {
+                        let chatOn = vm.isAgentChatActive(hostId: cp.hostId, blockId: cp.blockId)
+                        let hasAgent = blockMeta?.agentChatKind != nil
+                        if hasAgent || chatOn {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    vm.toggleAgentChat(hostId: cp.hostId, blockId: cp.blockId)
+                                }
+                            } label: {
+                                Image(systemName: chatOn ? "terminal" : "bubble.left.and.text.bubble.right")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(Color(rgb: theme.accent))
+                            }
+                            .accessibilityLabel(L10n.tr(chatOn ? "chat.switch_terminal" : "chat.switch_chat", lang: lang))
+                        }
+                    }
+
                     Button {
                         vm.searchOpen.toggle()
                         if !vm.searchOpen { vm.updateSearchQuery("") }

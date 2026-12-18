@@ -42,6 +42,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +88,7 @@ import com.retty.mobile.model.SessionState
 import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.nativebridge.DetectedLinkKind
 import com.retty.mobile.nativebridge.DetectedTerminalLink
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.terminal.TerminalSurfaceView
@@ -257,6 +262,26 @@ fun PhonePanePagerScreen(
 
             Spacer(Modifier.width(8.dp))
 
+            if (currentPane != null) {
+                val chatOn = state.isAgentChatActive(currentPane.hostId, currentPane.blockId)
+                val hasAgent = currentMeta?.agentChatKind != null
+                if (hasAgent || chatOn) {
+                    FrostedGlassCircleButton(
+                        theme = theme,
+                        size = 34.dp,
+                        onClick = { viewModel.toggleAgentChat(currentPane.hostId, currentPane.blockId) },
+                    ) {
+                        Icon(
+                            imageVector = if (chatOn) Icons.Rounded.Terminal else Icons.Rounded.Forum,
+                            contentDescription = L10n.tr(if (chatOn) "chat.switch_terminal" else "chat.switch_chat", lang),
+                            tint = rgbColor(theme.accent),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+            }
+
             FrostedGlassCircleButton(
                 theme = theme,
                 size = 34.dp,
@@ -360,40 +385,63 @@ fun PhonePanePagerScreen(
                 ) { page ->
                     val pane = panes[page]
                     val active = page == pagerState.settledPage
-                    LiveTerminalSurface(
-                        pane = pane,
-                        isActive = active,
-                        resizeEvenWhenInactive = false,
-                        peerOwner = host?.blocks?.get(pane.blockId)?.peerOwner,
-                        theme = theme,
-                        lang = lang,
-                        smoothScrolling = state.smoothScrolling,
-                        copyOnSelect = state.copyOnSelect,
-                        selectionActive = state.selectionActive && active,
-                        keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
-                        fitWidth = state.fitWidthOnPhone,
-                        fontSizeSp = state.workspace.fontSize,
-                        ctrlArmed = state.ctrlArmed,
-                        altArmed = state.altArmed,
-                        onConsumeStickyMods = { viewModel.clearStickyMods() },
-                        onSelectionModeChanged = { viewModel.setSelectionActive(it) },
-                        onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", lang)) },
-                        onFontSizeChanged = { viewModel.setFontSize(it) },
-                        onOpenUrl = { url ->
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
-                        },
-                        onOpenTerminalLink = { link ->
-                            viewModel.openTerminalLink(pane.hostId, pane.blockId, link)
-                        },
-                        onOpenKittyImage = { bmp, title ->
-                            viewModel.openKittyImage(bmp, title)
-                        },
-                        onViewReady = { v ->
-                            if (active) activeSurfaceRef[0] = v
-                        },
-                    )
+                    val chatActive = state.isAgentChatActive(pane.hostId, pane.blockId)
+                    if (chatActive) {
+                        AgentChatView(
+                            pane = pane,
+                            blockMeta = host?.blocks?.get(pane.blockId),
+                            theme = theme,
+                            lang = lang,
+                            isActive = active,
+                            onSwitchToTerminal = {
+                                viewModel.setAgentChatActive(false, pane.hostId, pane.blockId)
+                            },
+                            onOpenImagePath = { path ->
+                                viewModel.openTerminalLink(
+                                    pane.hostId,
+                                    pane.blockId,
+                                    DetectedTerminalLink(DetectedLinkKind.IMAGE_PATH, path, 0, 0),
+                                )
+                            },
+                            onToast = { viewModel.showToast(it) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        LiveTerminalSurface(
+                            pane = pane,
+                            isActive = active,
+                            resizeEvenWhenInactive = false,
+                            peerOwner = host?.blocks?.get(pane.blockId)?.peerOwner,
+                            theme = theme,
+                            lang = lang,
+                            smoothScrolling = state.smoothScrolling,
+                            copyOnSelect = state.copyOnSelect,
+                            selectionActive = state.selectionActive && active,
+                            keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+                            fitWidth = state.fitWidthOnPhone,
+                            fontSizeSp = state.workspace.fontSize,
+                            ctrlArmed = state.ctrlArmed,
+                            altArmed = state.altArmed,
+                            onConsumeStickyMods = { viewModel.clearStickyMods() },
+                            onSelectionModeChanged = { viewModel.setSelectionActive(it) },
+                            onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", lang)) },
+                            onFontSizeChanged = { viewModel.setFontSize(it) },
+                            onOpenUrl = { url ->
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            },
+                            onOpenTerminalLink = { link ->
+                                viewModel.openTerminalLink(pane.hostId, pane.blockId, link)
+                            },
+                            onOpenKittyImage = { bmp, title ->
+                                viewModel.openKittyImage(bmp, title)
+                            },
+                            onViewReady = { v ->
+                                if (active) activeSurfaceRef[0] = v
+                            },
+                        )
+                    }
                 }
             }
 
@@ -439,9 +487,10 @@ fun PhonePanePagerScreen(
             )
         }
 
-        // Modernized Symbol Keyboard Accessory Bar (strictly tied to soft keyboard visibility so text selection never shrinks the terminal!)
+        // Modernized Symbol Keyboard Accessory Bar (terminal mode only; Agent Chat has its own composer + hide keyboard button)
         val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        if (currentPane != null && imeVisible) {
+        val currentChatActive = currentPane != null && state.isAgentChatActive(currentPane.hostId, currentPane.blockId)
+        if (currentPane != null && imeVisible && !currentChatActive) {
             TerminalAccessoryBar(
                 hostId = currentPane.hostId,
                 sessionId = currentPane.sessionId,

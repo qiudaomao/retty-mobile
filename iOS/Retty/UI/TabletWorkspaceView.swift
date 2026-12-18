@@ -1660,6 +1660,20 @@ private struct TabletPaneCardView: View {
                         .padding(.trailing, 4)
                     }
 
+                    let chatOn = vm.isAgentChatActive(hostId: host.id, blockId: blockId)
+                    let hasAgent = meta?.agentChatKind != nil
+                    if hasAgent || chatOn {
+                        paneHeaderBtn {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                vm.toggleAgentChat(hostId: host.id, blockId: blockId)
+                            }
+                        } content: {
+                            Image(systemName: chatOn ? "terminal" : "bubble.left.and.text.bubble.right")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                        }
+                    }
+
                     paneHeaderBtn {
                         vm.splitPane(hostId: host.id, sessionId: session.sessionId, blockId: blockId, direction: "horizontal")
                     } content: {
@@ -1738,56 +1752,89 @@ private struct TabletPaneCardView: View {
                     }
             )
 
-            LiveTerminalView(
-                pane: paneRef,
-                isActive: focused,
-                resizeEvenWhenInactive: true,
-                peerOwner: meta?.peerOwner,
-                theme: theme,
-                lang: vm.appLanguage,
-                fitWidth: true,
-                smoothScrolling: vm.smoothScrolling,
-                copyOnSelect: vm.copyOnSelect,
-                selectionActive: vm.selectionActive && focused,
-                keyboardVisible: keyboardVisible,
-                fontSizePt: vm.workspace.fontSize,
-                ctrlArmed: vm.ctrlArmed,
-                altArmed: vm.altArmed,
-                onConsumeStickyMods: {
-                    vm.ctrlArmed = false
-                    vm.altArmed = false
-                },
-                onSelectionModeChanged: { active in
-                    if active && !focused {
-                        vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId, blockId: blockId)
+            if vm.isAgentChatActive(hostId: host.id, blockId: blockId) {
+                AgentChatView(
+                    vm: vm,
+                    pane: paneRef,
+                    blockMeta: meta,
+                    theme: theme,
+                    lang: vm.appLanguage,
+                    isActive: focused,
+                    onSwitchToTerminal: {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.setAgentChatActive(false, hostId: host.id, blockId: blockId)
+                        }
+                    },
+                    onOpenImagePath: { path in
+                        vm.openTerminalLink(
+                            hostId: host.id,
+                            blockId: blockId,
+                            link: DetectedTerminalLink(
+                                kind: .imagePath,
+                                target: path,
+                                startCol: 0,
+                                endCol: 0
+                            )
+                        )
+                    },
+                    onToast: { msg in
+                        vm.showToast(msg)
                     }
-                    vm.selectionActive = active
-                },
-                onTextCopied: { _ in
-                    vm.showToast(L10n.tr("pane.copied", lang: vm.appLanguage))
-                },
-                onToastMessage: { msg in
-                    vm.showToast(msg)
-                },
-                onFontSizeChanged: { vm.setFontSize($0) },
-                onFocusRequested: {
-                    if !focused {
-                        vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId, blockId: blockId)
+                )
+                .id("chat:\(host.id):\(blockId)")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                LiveTerminalView(
+                    pane: paneRef,
+                    isActive: focused,
+                    resizeEvenWhenInactive: true,
+                    peerOwner: meta?.peerOwner,
+                    theme: theme,
+                    lang: vm.appLanguage,
+                    fitWidth: true,
+                    smoothScrolling: vm.smoothScrolling,
+                    copyOnSelect: vm.copyOnSelect,
+                    selectionActive: vm.selectionActive && focused,
+                    keyboardVisible: keyboardVisible,
+                    fontSizePt: vm.workspace.fontSize,
+                    ctrlArmed: vm.ctrlArmed,
+                    altArmed: vm.altArmed,
+                    onConsumeStickyMods: {
+                        vm.ctrlArmed = false
+                        vm.altArmed = false
+                    },
+                    onSelectionModeChanged: { active in
+                        if active && !focused {
+                            vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId, blockId: blockId)
+                        }
+                        vm.selectionActive = active
+                    },
+                    onTextCopied: { _ in
+                        vm.showToast(L10n.tr("pane.copied", lang: vm.appLanguage))
+                    },
+                    onToastMessage: { msg in
+                        vm.showToast(msg)
+                    },
+                    onFontSizeChanged: { vm.setFontSize($0) },
+                    onFocusRequested: {
+                        if !focused {
+                            vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId, blockId: blockId)
+                        }
+                    },
+                    onToggleCtrl: { vm.ctrlArmed.toggle() },
+                    onToggleAlt: { vm.altArmed.toggle() },
+                    onClearTerminal: {
+                        vm.clearPane(hostId: host.id, sessionId: session.sessionId, blockId: blockId)
+                    },
+                    onOpenTerminalLink: { link in
+                        vm.openTerminalLink(hostId: host.id, blockId: blockId, link: link)
+                    },
+                    onOpenKittyImage: { image, title in
+                        vm.openKittyImage(image, title: title)
                     }
-                },
-                onToggleCtrl: { vm.ctrlArmed.toggle() },
-                onToggleAlt: { vm.altArmed.toggle() },
-                onClearTerminal: {
-                    vm.clearPane(hostId: host.id, sessionId: session.sessionId, blockId: blockId)
-                },
-                onOpenTerminalLink: { link in
-                    vm.openTerminalLink(hostId: host.id, blockId: blockId, link: link)
-                },
-                onOpenKittyImage: { image, title in
-                    vm.openKittyImage(image, title: title)
-                }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
 
         let isBeingDragged: Bool = {

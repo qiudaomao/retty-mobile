@@ -1,0 +1,2201 @@
+package com.retty.mobile.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.automirrored.rounded.Notes
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.retty.mobile.model.AgentConversationSnapshot
+import com.retty.mobile.model.AgentImageRef
+import com.retty.mobile.model.AgentSessionCandidate
+import com.retty.mobile.model.AgentToolCall
+import com.retty.mobile.model.AgentTurn
+import com.retty.mobile.model.BlockMetaState
+import com.retty.mobile.model.OrderedPaneRef
+import com.retty.mobile.model.ThemePalette
+import com.retty.mobile.model.TimelineBlock
+import com.retty.mobile.model.rgbColor
+import com.retty.mobile.nativebridge.RettyNativeBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+private data class PendingUserPrompt(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val turnCountBefore: Int,
+    val sentAtMs: Long = System.currentTimeMillis(),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgentChatView(
+    pane: OrderedPaneRef,
+    blockMeta: BlockMetaState?,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    isActive: Boolean,
+    onSwitchToTerminal: () -> Unit,
+    onOpenImagePath: (String) -> Unit,
+    onToast: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+
+    val paneKey = "${pane.hostId}:${pane.blockId}"
+
+    var snapshot by remember(paneKey) { mutableStateOf<AgentConversationSnapshot?>(null) }
+    var availableSessions by remember(paneKey) { mutableStateOf<List<AgentSessionCandidate>>(emptyList()) }
+    var selectedSessionId by remember(paneKey) { mutableStateOf<String?>(null) }
+    var selectedSessionPath by remember(paneKey) { mutableStateOf<String?>(null) }
+    var selectedAgentKind by remember(paneKey) { mutableStateOf<String?>(null) }
+    var isLoading by remember(paneKey) { mutableStateOf(false) }
+    var isRefreshing by remember(paneKey) { mutableStateOf(false) }
+    var errorMessage by remember(paneKey) { mutableStateOf<String?>(null) }
+    var draftText by remember(paneKey) { mutableStateOf("") }
+    var isSending by remember(paneKey) { mutableStateOf(false) }
+    var composerFocused by remember(paneKey) { mutableStateOf(false) }
+    var burstUntilMs by remember(paneKey) { mutableLongStateOf(0L) }
+    var didAutoExpandTurnId by remember(paneKey) { mutableStateOf<String?>(null) }
+    var inspectedGroup by remember(paneKey) { mutableStateOf<TimelineBlock.StepGroup?>(null) }
+    var sessionMenuExpanded by remember(paneKey) { mutableStateOf(false) }
+    var attachMenuExpanded by remember(paneKey) { mutableStateOf(false) }
+
+    val pendingPrompts = remember(paneKey) { mutableStateListOf<PendingUserPrompt>() }
+    val expandedTurnIds = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
+    val thumbBitmaps = remember(paneKey) { mutableStateMapOf<String, Bitmap>() }
+    val inFlightThumbs = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
+
+    val statusState = blockMeta?.statusState ?: pane.statusState
+    val isWorking = statusState == "working"
+    val isBlocked = statusState == "blocked"
+    val agentKindHint = blockMeta?.agentChatKind
+
+    val activeAgentName = remember(snapshot?.agent, agentKindHint, lang) {
+        snapshot?.agentDisplayName ?: when (agentKindHint) {
+            "claude" -> "Claude Code"
+            "codex" -> "Codex"
+            "agy" -> "Antigravity"
+            else -> L10n.tr("chat.agent_fallback", lang)
+        }
+    }
+    val activeAgentGlyph = snapshot?.agentGlyph ?: blockMeta?.glyph ?: "terminal"
+
+    fun copyToClipboard(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Retty", text))
+        onToast(L10n.tr("pane.copied", lang))
+    }
+
+    suspend fun performRefresh(forceReload: Boolean, initial: Boolean) {
+        if (initial) isLoading = true else isRefreshing = true
+        try {
+            val res = RettyNativeBridge.fetchAgentChatSnapshot(
+                hostId = pane.hostId,
+                blockId = pane.blockId,
+                sessionId = selectedSessionId,
+                sessionPath = selectedSessionPath,
+                agentKind = selectedAgentKind ?: agentKindHint,
+                forceReload = forceReload,
+            )
+            res.onSuccess { snap ->
+                errorMessage = null
+                if (snap.availableSessions.isNotEmpty()) {
+                    availableSessions = snap.availableSessions
+                } else if (availableSessions.isEmpty()) {
+                    scope.launch {
+                        RettyNativeBridge.listAgentSessions(pane.hostId, pane.blockId, agentKindHint)
+                            .onSuccess { list -> if (list.isNotEmpty()) availableSessions = list }
+                    }
+                }
+                if (selectedSessionPath == null) {
+                    selectedSessionId = snap.sessionId
+                    selectedSessionPath = snap.sessionPath
+                    selectedAgentKind = snap.agent
+                }
+                if (snapshot != snap) {
+                    snapshot = snap
+                }
+                if (pendingPrompts.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    val recentTexts = snap.turns.takeLast(4).map { it.userText.trim() }.toSet()
+                    pendingPrompts.removeAll { p ->
+                        snap.turns.size > p.turnCountBefore ||
+                            recentTexts.contains(p.text) ||
+                            (now - p.sentAtMs) > 35_000L
+                    }
+                }
+                val lastTurn = snap.turns.lastOrNull()
+                if (lastTurn != null && didAutoExpandTurnId != lastTurn.id) {
+                    didAutoExpandTurnId = lastTurn.id
+                    if (lastTurn.workSummary != null) {
+                        expandedTurnIds[lastTurn.id] = true
+                    }
+                }
+            }.onFailure { err ->
+                if (snapshot == null) {
+                    errorMessage = err.message ?: "Failed to load conversation"
+                }
+            }
+        } finally {
+            isLoading = false
+            isRefreshing = false
+        }
+    }
+
+    fun requestThumb(img: AgentImageRef) {
+        if (thumbBitmaps.containsKey(img.path) || inFlightThumbs[img.path] == true) return
+        inFlightThumbs[img.path] = true
+        scope.launch {
+            val bmp = RettyNativeBridge.fetchAgentThumbnail(pane.hostId, pane.blockId, img.path, 260)
+            inFlightThumbs.remove(img.path)
+            if (bmp != null) {
+                thumbBitmaps[img.path] = bmp
+            }
+        }
+    }
+
+    fun uploadUri(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            val data = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull() ?: return@launch
+            if (data.isEmpty()) return@launch
+            val name = runCatching {
+                var display: String? = null
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) display = c.getString(0)
+                }
+                display
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "upload_${System.currentTimeMillis()}.bin"
+            RettyNativeBridge.nativeAttachFile(pane.hostId, pane.sessionId, pane.blockId, name, data)
+            withContext(Dispatchers.Main) {
+                onToast(L10n.tr("chat.attachment_sent", lang))
+            }
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri -> if (uri != null) uploadUri(uri) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) uploadUri(uri) }
+
+    // Ensure underlying terminal stream is attached + adaptive live polling
+    LaunchedEffect(paneKey, isActive) {
+        RettyNativeBridge.nativeEnsureTerminal(pane.hostId, pane.sessionId, pane.blockId)
+        if (!isActive) return@LaunchedEffect
+        performRefresh(forceReload = false, initial = snapshot == null)
+        while (isActive) {
+            val inBurst = System.currentTimeMillis() < burstUntilMs || pendingPrompts.isNotEmpty()
+            val delayMs = when {
+                inBurst -> 500L
+                isWorking || isBlocked -> 850L
+                else -> 3_000L
+            }
+            delay(delayMs)
+            performRefresh(forceReload = false, initial = false)
+        }
+    }
+
+    fun submitPrompt() {
+        val text = draftText.trim()
+        if (text.isEmpty() || isSending) return
+        draftText = ""
+        isSending = true
+        pendingPrompts.add(
+            PendingUserPrompt(
+                text = text,
+                turnCountBefore = snapshot?.turns?.size ?: 0,
+            ),
+        )
+        burstUntilMs = System.currentTimeMillis() + 18_000L
+        scope.launch {
+            RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, text)
+                .onFailure { onToast(it.message ?: "Send failed") }
+            delay(450L)
+            performRefresh(forceReload = false, initial = false)
+            isSending = false
+        }
+    }
+
+    fun sendQuickInput(seq: String) {
+        burstUntilMs = System.currentTimeMillis() + 12_000L
+        scope.launch {
+            RettyNativeBridge.sendAgentQuickInput(pane.hostId, pane.sessionId, pane.blockId, seq)
+                .onFailure { onToast(it.message ?: "Input failed") }
+            delay(350L)
+            performRefresh(forceReload = false, initial = false)
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) true
+            else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= total - 2
+        }
+    }
+
+    val liveSignature = remember(snapshot, pendingPrompts.size) {
+        val s = snapshot
+        val last = s?.turns?.lastOrNull()
+        "${s?.turns?.size ?: 0}:${last?.timeline?.size ?: 0}:${last?.finalResponse?.length ?: 0}:${s?.liveTailLines?.lastOrNull() ?: ""}:${pendingPrompts.size}"
+    }
+
+    LaunchedEffect(liveSignature) {
+        val count = listState.layoutInfo.totalItemsCount
+        if (count > 0 && (isNearBottom || pendingPrompts.isNotEmpty())) {
+            runCatching { listState.animateScrollToItem(count - 1) }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(rgbColor(theme.paneBg)),
+    ) {
+        // 1. Compact Context & Session Switcher Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(rgbColor(theme.paneHeaderBg))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            sessionMenuExpanded = true
+                            scope.launch {
+                                RettyNativeBridge.listAgentSessions(pane.hostId, pane.blockId, agentKindHint)
+                                    .onSuccess { if (it.isNotEmpty()) availableSessions = it }
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProgramGlyphCard(
+                        glyph = activeAgentGlyph,
+                        theme = theme,
+                        size = 20.dp,
+                        statusColor = if (isWorking) rgbColor(theme.working) else null,
+                        ringColor = rgbColor(theme.paneHeaderBg),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = snapshot?.title ?: activeAgentName,
+                                color = rgbColor(theme.text),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = rgbColor(theme.textDim),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        val sub = snapshot?.model?.takeIf { it.isNotBlank() }
+                            ?: (snapshot?.cwd ?: pane.pwd)?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                        if (sub != null || isRefreshing) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (sub != null) {
+                                    Text(
+                                        text = sub,
+                                        color = rgbColor(theme.textDim),
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isRefreshing) {
+                                    Spacer(Modifier.width(6.dp))
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(9.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = rgbColor(theme.accent),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = sessionMenuExpanded,
+                    onDismissRequest = { sessionMenuExpanded = false },
+                    modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
+                ) {
+                    if (availableSessions.isEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text(L10n.tr("chat.no_other_sessions", lang), color = rgbColor(theme.textDim), fontSize = 13.sp) },
+                            onClick = { sessionMenuExpanded = false },
+                        )
+                    } else {
+                        availableSessions.forEach { cand ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "${cand.agentDisplayName} · ${cand.title}",
+                                            color = rgbColor(theme.text),
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (cand.path == selectedSessionPath) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = rgbColor(theme.accent),
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    sessionMenuExpanded = false
+                                    selectedSessionId = cand.id
+                                    selectedSessionPath = cand.path
+                                    selectedAgentKind = cand.agent
+                                    didAutoExpandTurnId = null
+                                    expandedTurnIds.clear()
+                                    snapshot = null
+                                    errorMessage = null
+                                    scope.launch { performRefresh(forceReload = true, initial = true) }
+                                },
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = rgbColor(theme.borderSubtle))
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = rgbColor(theme.textDim),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(L10n.tr("chat.reload_transcript", lang), color = rgbColor(theme.text), fontSize = 13.sp)
+                            }
+                        },
+                        onClick = {
+                            sessionMenuExpanded = false
+                            selectedSessionId = null
+                            selectedSessionPath = null
+                            selectedAgentKind = null
+                            scope.launch { performRefresh(forceReload = true, initial = false) }
+                        },
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                    .clickable { onSwitchToTerminal() }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Terminal,
+                    contentDescription = null,
+                    tint = rgbColor(theme.text),
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = L10n.tr("common.terminal", lang),
+                    color = rgbColor(theme.text),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.borderSubtle))
+
+        // 2. Blocked / Permission Prompt Banner with Live Terminal Preview + 1-Tap Quick Actions
+        if (isBlocked) {
+            val tailLines = snapshot?.liveTailLines.orEmpty()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.14f else 0.10f))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = rgbColor(theme.blocked),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = blockMeta?.statusTitle ?: L10n.tr("chat.waiting_approval", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val msg = blockMeta?.statusMsg
+                        if (!msg.isNullOrBlank()) {
+                            Text(
+                                text = msg,
+                                color = rgbColor(theme.textDim),
+                                fontSize = 11.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = L10n.tr("chat.open_terminal", lang),
+                        color = rgbColor(theme.text),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f))
+                            .clickable { onSwitchToTerminal() }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
+
+                if (tailLines.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(rgbColor(theme.paneBg).copy(alpha = 0.78f))
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        tailLines.takeLast(3).forEach { line ->
+                            Text(
+                                text = line,
+                                color = rgbColor(theme.textDim),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuickActionPill(
+                        title = L10n.tr("chat.quick_confirm", lang),
+                        icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                        tint = rgbColor(theme.online),
+                        filled = true,
+                        dark = theme.dark,
+                    ) { sendQuickInput("enter") }
+                    QuickActionPill(
+                        title = L10n.tr("chat.quick_yes", lang),
+                        icon = Icons.Rounded.Check,
+                        tint = rgbColor(theme.accent),
+                        filled = false,
+                        dark = theme.dark,
+                    ) { sendQuickInput("yes") }
+                    QuickActionPill(
+                        title = L10n.tr("chat.quick_no", lang),
+                        icon = Icons.Rounded.Close,
+                        tint = rgbColor(theme.error),
+                        filled = false,
+                        dark = theme.dark,
+                    ) { sendQuickInput("no") }
+                    QuickActionPill(
+                        title = "Esc",
+                        icon = null,
+                        tint = rgbColor(theme.textDim),
+                        filled = false,
+                        dark = theme.dark,
+                    ) { sendQuickInput("esc") }
+                }
+            }
+            HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.blocked).copy(alpha = 0.35f))
+        }
+
+        // 3. Main Conversation Feed + Floating Scroll-to-Bottom
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            val snap = snapshot
+            when {
+                isLoading && snap == null -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(26.dp),
+                            strokeWidth = 2.5.dp,
+                            color = rgbColor(theme.accent),
+                        )
+                        Text(
+                            text = L10n.tr("chat.loading_transcript", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+                errorMessage != null && snap == null -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = errorMessage ?: "",
+                            color = rgbColor(theme.textDim),
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = L10n.tr("chat.retry", lang),
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(rgbColor(theme.accent))
+                                    .clickable {
+                                        scope.launch { performRefresh(forceReload = true, initial = true) }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                            Text(
+                                text = L10n.tr("chat.open_terminal", lang),
+                                color = rgbColor(theme.text),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                                    .clickable { onSwitchToTerminal() }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+                snap != null && snap.turns.isEmpty() && pendingPrompts.isEmpty() -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProgramGlyphCard(
+                            glyph = snap.agentGlyph,
+                            theme = theme,
+                            size = 38.dp,
+                            statusColor = null,
+                            ringColor = rgbColor(theme.paneBg),
+                        )
+                        Text(
+                            text = L10n.tr("chat.empty_session", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 14.5.sp,
+                        )
+                    }
+                }
+                snap != null -> {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(snap.turns, key = { it.id }) { turn ->
+                            AgentTurnItem(
+                                turn = turn,
+                                agentGlyph = snap.agentGlyph,
+                                theme = theme,
+                                lang = lang,
+                                isTimelineExpanded = expandedTurnIds[turn.id] == true,
+                                thumbBitmaps = thumbBitmaps,
+                                onToggleTimeline = {
+                                    expandedTurnIds[turn.id] = !(expandedTurnIds[turn.id] == true)
+                                },
+                                onInspectGroup = { inspectedGroup = it },
+                                onNeedThumb = { requestThumb(it) },
+                                onTapImage = { onOpenImagePath(it.path) },
+                                onCopy = { copyToClipboard(it) },
+                            )
+                        }
+
+                        items(pendingPrompts, key = { it.id }) { pending ->
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Spacer(Modifier.weight(1f).widthIn(min = 42.dp))
+                                    Text(
+                                        text = pending.text,
+                                        color = rgbColor(theme.text),
+                                        fontSize = 15.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(if (theme.dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.055f))
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = rgbColor(theme.accent),
+                                    )
+                                    Text(
+                                        text = L10n.tr("chat.thinking", lang),
+                                        color = rgbColor(theme.textDim),
+                                        fontSize = 13.5.sp,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isWorking && snap.liveTailLines.isNotEmpty()) {
+                            item(key = "agent_live_activity") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(rgbColor(theme.paneHeaderBg))
+                                        .border(0.8.dp, rgbColor(theme.working).copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                                        .clickable { onSwitchToTerminal() }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = rgbColor(theme.working),
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = L10n.tr("chat.live_terminal_activity", lang),
+                                            color = rgbColor(theme.working),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Terminal,
+                                            contentDescription = null,
+                                            tint = rgbColor(theme.textFaint),
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                    snap.liveTailLines.takeLast(3).forEach { line ->
+                                        Text(
+                                            text = line,
+                                            color = rgbColor(theme.textDim),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isNearBottom) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 14.dp, bottom = 12.dp)
+                                .size(36.dp)
+                                .shadow(6.dp, CircleShape)
+                                .clip(CircleShape)
+                                .background(rgbColor(theme.paneHeaderBg))
+                                .border(0.8.dp, rgbColor(theme.border), CircleShape)
+                                .clickable {
+                                    val count = listState.layoutInfo.totalItemsCount
+                                    if (count > 0) {
+                                        scope.launch { listState.animateScrollToItem(count - 1) }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDownward,
+                                contentDescription = null,
+                                tint = rgbColor(theme.text),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Bottom Pill Composer (+ Attach, Multiline Input, Hide Keyboard, Send / Stop)
+        val trimmedDraft = draftText.trim()
+        val canSend = trimmedDraft.isNotEmpty() && !isSending
+        val imeOpen = composerFocused || WindowInsets.ime.getBottom(density) > 0
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 7.dp)
+                .shadow(4.dp, RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(24.dp))
+                .background(rgbColor(theme.paneHeaderBg))
+                .border(0.8.dp, rgbColor(theme.border), RoundedCornerShape(24.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
+                        .clickable { attachMenuExpanded = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = rgbColor(theme.text),
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = attachMenuExpanded,
+                    onDismissRequest = { attachMenuExpanded = false },
+                    modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Image, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(L10n.tr("chat.attach_photo", lang), color = rgbColor(theme.text), fontSize = 13.5.sp)
+                            }
+                        },
+                        onClick = {
+                            attachMenuExpanded = false
+                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Description, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(L10n.tr("chat.attach_file", lang), color = rgbColor(theme.text), fontSize = 13.5.sp)
+                            }
+                        },
+                        onClick = {
+                            attachMenuExpanded = false
+                            filePickerLauncher.launch(arrayOf("*/*"))
+                        },
+                    )
+                }
+            }
+
+            BasicTextField(
+                value = draftText,
+                onValueChange = { draftText = it },
+                maxLines = 5,
+                textStyle = TextStyle(
+                    color = rgbColor(theme.text),
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                ),
+                cursorBrush = SolidColor(rgbColor(theme.accent)),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 7.dp, horizontal = 4.dp)
+                    .onFocusChanged { composerFocused = it.isFocused },
+                decorationBox = { inner ->
+                    if (draftText.isEmpty()) {
+                        Text(
+                            text = L10n.fmt("chat.message_agent_placeholder", lang, activeAgentName),
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                },
+            )
+
+            if (imeOpen) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
+                        .clickable {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardHide,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textDim),
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+
+            when {
+                canSend -> {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(rgbColor(theme.accent))
+                            .clickable { submitPrompt() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                isWorking -> {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(rgbColor(theme.error))
+                            .clickable {
+                                scope.launch {
+                                    RettyNativeBridge.interruptAgentChat(pane.hostId, pane.sessionId, pane.blockId)
+                                    onToast(L10n.tr("chat.interrupt_sent", lang))
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = L10n.tr("chat.stop_agent", lang),
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (theme.dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = null,
+                            tint = rgbColor(theme.textFaint),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Step Group Inspector Bottom Sheet (with Colored Diffs & Copy)
+    val groupToInspect = inspectedGroup
+    if (groupToInspect != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { inspectedGroup = null },
+            sheetState = sheetState,
+            containerColor = rgbColor(theme.paneBg),
+        ) {
+            StepGroupInspectorContent(
+                group = groupToInspect,
+                theme = theme,
+                lang = lang,
+                onCopy = { copyToClipboard(it) },
+                onClose = { inspectedGroup = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickActionPill(
+    title: String,
+    icon: ImageVector?,
+    tint: Color,
+    filled: Boolean,
+    dark: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (filled) tint else tint.copy(alpha = if (dark) 0.16f else 0.12f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (filled) Color.White else tint,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        Text(
+            text = title,
+            color = if (filled) Color.White else tint,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun AgentTurnItem(
+    turn: AgentTurn,
+    agentGlyph: String,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    isTimelineExpanded: Boolean,
+    thumbBitmaps: Map<String, Bitmap>,
+    onToggleTimeline: () -> Unit,
+    onInspectGroup: (TimelineBlock.StepGroup) -> Unit,
+    onNeedThumb: (AgentImageRef) -> Unit,
+    onTapImage: (AgentImageRef) -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        // 1. User message bubble + images
+        if (turn.userText.isNotEmpty() || turn.userImages.isNotEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (turn.userImages.isNotEmpty()) {
+                    ImageThumbnailCarousel(
+                        images = turn.userImages,
+                        thumbBitmaps = thumbBitmaps,
+                        theme = theme,
+                        onNeedThumb = onNeedThumb,
+                        onTapImage = onTapImage,
+                    )
+                }
+                if (turn.userText.isNotEmpty()) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.weight(1f).widthIn(min = 42.dp))
+                        SelectionContainer {
+                            Text(
+                                text = turn.userText,
+                                color = rgbColor(theme.text),
+                                fontSize = 15.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(if (theme.dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.055f))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Collapsible Work Summary Header + Connected Vertical Timeline Rail
+        val summary = turn.workSummary
+        if (summary != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onToggleTimeline() }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ProgramGlyphCard(
+                        glyph = agentGlyph,
+                        theme = theme,
+                        size = 18.dp,
+                        statusColor = if (turn.inProgress) rgbColor(theme.working) else null,
+                        ringColor = rgbColor(theme.paneBg),
+                    )
+                    Text(
+                        text = summary.headline,
+                        color = rgbColor(theme.textDim),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(
+                        imageVector = if (isTimelineExpanded) {
+                            Icons.Rounded.KeyboardArrowDown
+                        } else {
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                        },
+                        contentDescription = null,
+                        tint = rgbColor(theme.textFaint),
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+
+                if (isTimelineExpanded && turn.timeline.isNotEmpty()) {
+                    Column {
+                        turn.timeline.forEachIndexed { idx, block ->
+                            val isLast = idx == turn.timeline.lastIndex
+                            TimelineRowItem(
+                                block = block,
+                                showConnectorBelow = !isLast,
+                                theme = theme,
+                                thumbBitmaps = thumbBitmaps,
+                                onInspectGroup = onInspectGroup,
+                                onNeedThumb = onNeedThumb,
+                                onTapImage = onTapImage,
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (turn.inProgress) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = rgbColor(theme.accent),
+                )
+                Text(
+                    text = L10n.tr("chat.thinking", lang),
+                    color = rgbColor(theme.textDim),
+                    fontSize = 13.5.sp,
+                )
+            }
+        }
+
+        // 3. Final Assistant Markdown Reply + Copy Action
+        val reply = turn.finalResponse
+        if (!reply.isNullOrBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AgentMarkdownView(
+                    markdown = reply,
+                    theme = theme,
+                    lang = lang,
+                    onCopy = onCopy,
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onCopy(reply) }
+                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textFaint),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = L10n.tr("common.copy", lang),
+                        color = rgbColor(theme.textFaint),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineRowItem(
+    block: TimelineBlock,
+    showConnectorBelow: Boolean,
+    theme: ThemePalette,
+    thumbBitmaps: Map<String, Bitmap>,
+    onInspectGroup: (TimelineBlock.StepGroup) -> Unit,
+    onNeedThumb: (AgentImageRef) -> Unit,
+    onTapImage: (AgentImageRef) -> Unit,
+) {
+    when (block) {
+        is TimelineBlock.StepGroup -> {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .clickable { onInspectGroup(block) },
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(22.dp).fillMaxHeight(),
+                    ) {
+                        Icon(
+                            imageVector = stepIcon(block.iconKind),
+                            contentDescription = null,
+                            tint = rgbColor(theme.textDim),
+                            modifier = Modifier.size(15.dp).padding(top = 2.dp),
+                        )
+                        if (showConnectorBelow || block.images.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .weight(1f)
+                                    .padding(top = 3.dp)
+                                    .background(rgbColor(theme.border)),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = if (block.images.isEmpty()) 14.dp else 8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = block.summary,
+                            color = rgbColor(theme.textDim),
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val dur = block.durationSecs
+                        if (dur != null && dur > 0L) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatDurationShort(dur),
+                                color = rgbColor(theme.textFaint),
+                                fontSize = 12.5.sp,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = rgbColor(theme.textFaint),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+
+                if (block.images.isNotEmpty()) {
+                    Box(modifier = Modifier.padding(start = 32.dp, bottom = 14.dp)) {
+                        ImageThumbnailCarousel(
+                            images = block.images,
+                            thumbBitmaps = thumbBitmaps,
+                            theme = theme,
+                            onNeedThumb = onNeedThumb,
+                            onTapImage = onTapImage,
+                        )
+                    }
+                }
+            }
+        }
+        is TimelineBlock.AgentNote -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(22.dp).fillMaxHeight(),
+                ) {
+                    Icon(
+                        imageVector = if (block.isThinking) Icons.Rounded.AutoAwesome else Icons.AutoMirrored.Rounded.Notes,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textFaint),
+                        modifier = Modifier.size(14.dp).padding(top = 3.dp),
+                    )
+                    if (showConnectorBelow) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .weight(1f)
+                                .padding(top = 3.dp)
+                                .background(rgbColor(theme.border)),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                SelectionContainer {
+                    Text(
+                        text = block.text,
+                        color = rgbColor(if (block.isThinking) theme.textDim else theme.text),
+                        fontSize = if (block.isThinking) 13.5.sp else 14.5.sp,
+                        fontStyle = if (block.isThinking) FontStyle.Italic else FontStyle.Normal,
+                        lineHeight = 20.sp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = 14.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageThumbnailCarousel(
+    images: List<AgentImageRef>,
+    thumbBitmaps: Map<String, Bitmap>,
+    theme: ThemePalette,
+    onNeedThumb: (AgentImageRef) -> Unit,
+    onTapImage: (AgentImageRef) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(images, key = { it.path }) { img ->
+            LaunchedEffect(img.path) { onNeedThumb(img) }
+            val bmp = thumbBitmaps[img.path]
+            Box(
+                modifier = Modifier
+                    .size(width = 66.dp, height = 92.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(rgbColor(theme.paneHeaderBg))
+                    .border(0.8.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(10.dp))
+                    .clickable { onTapImage(img) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = img.filename,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = rgbColor(theme.textFaint),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = img.filename,
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 8.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepGroupInspectorContent(
+    group: TimelineBlock.StepGroup,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onCopy: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 580.dp)
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = group.summary,
+                color = rgbColor(theme.text),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = L10n.tr("common.done", lang),
+                color = rgbColor(theme.accent),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onClose() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(group.toolCalls, key = { it.id }) { tc ->
+                ToolCallCard(tc = tc, theme = theme, onCopy = onCopy)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolCallCard(
+    tc: AgentToolCall,
+    theme: ThemePalette,
+    onCopy: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(rgbColor(theme.paneHeaderBg))
+            .border(0.8.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+                imageVector = toolIcon(tc.category),
+                contentDescription = null,
+                tint = rgbColor(if (tc.isError) theme.error else theme.accent),
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = tc.title,
+                color = rgbColor(theme.text),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            val dur = tc.durationSecs
+            if (dur != null && dur > 0L) {
+                Text(formatDurationShort(dur), color = rgbColor(theme.textFaint), fontSize = 12.sp)
+            }
+            if (tc.isError) {
+                Text(
+                    text = "ERR",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(rgbColor(theme.error))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        if (tc.inputPreview.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(rgbColor(theme.paneBg))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tc.name, color = rgbColor(theme.textFaint), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textDim),
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable { onCopy(tc.inputPreview) },
+                    )
+                }
+                Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    SelectionContainer {
+                        Text(
+                            text = tc.inputPreview,
+                            color = rgbColor(theme.text),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        val diff = tc.diffPreview
+        if (!diff.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(rgbColor(theme.paneBg))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Diff", color = rgbColor(theme.textFaint), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textDim),
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable { onCopy(diff) },
+                    )
+                }
+                Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        diff.lines().forEach { line ->
+                            val isAdd = line.startsWith("+") && !line.startsWith("+++")
+                            val isDel = line.startsWith("-") && !line.startsWith("---")
+                            val isHunk = line.startsWith("@@")
+                            val fg = when {
+                                isAdd -> rgbColor(theme.online)
+                                isDel -> rgbColor(theme.error)
+                                isHunk -> rgbColor(theme.accent)
+                                else -> rgbColor(theme.textDim)
+                            }
+                            val bg = when {
+                                isAdd -> rgbColor(theme.online).copy(alpha = if (theme.dark) 0.14f else 0.10f)
+                                isDel -> rgbColor(theme.error).copy(alpha = if (theme.dark) 0.14f else 0.10f)
+                                else -> Color.Transparent
+                            }
+                            Text(
+                                text = line.ifEmpty { " " },
+                                color = fg,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier
+                                    .background(bg)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val out = tc.outputPreview
+        if (!out.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (theme.dark) Color.White.copy(alpha = 0.035f) else Color.Black.copy(alpha = 0.03f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(10.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = out,
+                        color = rgbColor(if (tc.isError) theme.error else theme.textDim),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Native Compose Markdown Renderer (Headings, Lists, Blockquotes, GFM Tables, Code Blocks)
+
+private enum class MdAlign { LEADING, CENTER, TRAILING }
+
+private data class MdTableData(
+    val headers: List<String>,
+    val alignments: List<MdAlign>,
+    val rows: List<List<String>>,
+)
+
+private sealed class MdBlock {
+    data class Heading(val level: Int, val text: String) : MdBlock()
+    data class Paragraph(val text: String) : MdBlock()
+    data class Bullet(val marker: String, val text: String) : MdBlock()
+    data class Quote(val text: String) : MdBlock()
+    data object Divider : MdBlock()
+    data class Table(val data: MdTableData) : MdBlock()
+    data class Code(val language: String, val content: String) : MdBlock()
+}
+
+@Composable
+private fun AgentMarkdownView(
+    markdown: String,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onCopy: (String) -> Unit,
+) {
+    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val codeBg = if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
+    val accent = rgbColor(theme.accent)
+
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            blocks.forEach { block ->
+                when (block) {
+                    is MdBlock.Heading -> {
+                        Text(
+                            text = parseInlineMarkdown(block.text, codeBg, accent),
+                            color = rgbColor(theme.text),
+                            fontSize = when (block.level) {
+                                1 -> 19.sp
+                                2 -> 17.sp
+                                3 -> 15.5.sp
+                                else -> 14.5.sp
+                            },
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
+                        )
+                    }
+                    is MdBlock.Paragraph -> {
+                        Text(
+                            text = parseInlineMarkdown(block.text, codeBg, accent),
+                            color = rgbColor(theme.text),
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                        )
+                    }
+                    is MdBlock.Bullet -> {
+                        Row(
+                            modifier = Modifier.padding(start = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Text(
+                                text = block.marker,
+                                color = rgbColor(theme.textDim),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = parseInlineMarkdown(block.text, codeBg, accent),
+                                color = rgbColor(theme.text),
+                                fontSize = 14.5.sp,
+                                lineHeight = 21.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MdBlock.Quote -> {
+                        Row(
+                            modifier = Modifier.height(IntrinsicSize.Min).padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(accent.copy(alpha = 0.65f)),
+                            )
+                            Text(
+                                text = parseInlineMarkdown(block.text, codeBg, accent),
+                                color = rgbColor(theme.textDim),
+                                fontSize = 14.5.sp,
+                                lineHeight = 20.sp,
+                            )
+                        }
+                    }
+                    is MdBlock.Divider -> {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            thickness = 0.8.dp,
+                            color = rgbColor(theme.borderSubtle),
+                        )
+                    }
+                    is MdBlock.Table -> {
+                        MarkdownTableCard(
+                            table = block.data,
+                            theme = theme,
+                            codeBg = codeBg,
+                            accent = accent,
+                        )
+                    }
+                    is MdBlock.Code -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rgbColor(theme.paneHeaderBg))
+                                .border(0.8.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(12.dp)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (theme.dark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f))
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = block.language.ifBlank { "code" },
+                                    color = rgbColor(theme.textFaint),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onCopy(block.content) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        tint = rgbColor(theme.textDim),
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = L10n.tr("common.copy", lang),
+                                        color = rgbColor(theme.textDim),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(12.dp),
+                            ) {
+                                Text(
+                                    text = block.content,
+                                    color = rgbColor(theme.text),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableCard(
+    table: MdTableData,
+    theme: ThemePalette,
+    codeBg: Color,
+    accent: Color,
+) {
+    val colCount = table.headers.size
+    if (colCount == 0) return
+    val colWidths = remember(table) {
+        List(colCount) { col ->
+            var maxChars = table.headers[col].length
+            for (r in table.rows) {
+                if (col < r.size) maxChars = maxOf(maxChars, r[col].length)
+            }
+            when {
+                maxChars <= 10 -> 96.dp
+                maxChars <= 24 -> 148.dp
+                maxChars <= 48 -> 190.dp
+                else -> 230.dp
+            }
+        }
+    }
+    val headerBg = if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f)
+    val stripeBg = if (theme.dark) Color.White.copy(alpha = 0.025f) else Color.Black.copy(alpha = 0.02f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(rgbColor(theme.paneHeaderBg))
+            .border(0.8.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(12.dp))
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        Column {
+            // Header Row
+            Row(
+                modifier = Modifier
+                    .height(IntrinsicSize.Min)
+                    .background(headerBg),
+            ) {
+                for (col in 0 until colCount) {
+                    val align = table.alignments.getOrElse(col) { MdAlign.LEADING }
+                    Text(
+                        text = parseInlineMarkdown(table.headers[col], codeBg, accent),
+                        color = rgbColor(theme.text),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = align.toTextAlign(),
+                        modifier = Modifier
+                            .width(colWidths[col])
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                    )
+                    if (col < colCount - 1) {
+                        Box(
+                            modifier = Modifier
+                                .width(0.6.dp)
+                                .fillMaxHeight()
+                                .background(rgbColor(theme.borderSubtle)),
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.8.dp, color = rgbColor(theme.border))
+
+            // Body Rows
+            table.rows.forEachIndexed { rIdx, row ->
+                Row(
+                    modifier = Modifier
+                        .height(IntrinsicSize.Min)
+                        .background(if (rIdx % 2 == 0) Color.Transparent else stripeBg),
+                ) {
+                    for (col in 0 until colCount) {
+                        val align = table.alignments.getOrElse(col) { MdAlign.LEADING }
+                        val cell = row.getOrElse(col) { "" }
+                        Text(
+                            text = parseInlineMarkdown(cell, codeBg, accent),
+                            color = rgbColor(theme.text),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            textAlign = align.toTextAlign(),
+                            modifier = Modifier
+                                .width(colWidths[col])
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                        )
+                        if (col < colCount - 1) {
+                            Box(
+                                modifier = Modifier
+                                    .width(0.6.dp)
+                                    .fillMaxHeight()
+                                    .background(rgbColor(theme.borderSubtle)),
+                            )
+                        }
+                    }
+                }
+                if (rIdx < table.rows.lastIndex) {
+                    HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.borderSubtle))
+                }
+            }
+        }
+    }
+}
+
+private fun MdAlign.toTextAlign(): TextAlign = when (this) {
+    MdAlign.LEADING -> TextAlign.Start
+    MdAlign.CENTER -> TextAlign.Center
+    MdAlign.TRAILING -> TextAlign.End
+}
+
+private fun parseInlineMarkdown(raw: String, codeBg: Color, accent: Color): AnnotatedString {
+    val text = raw
+        .replace("<br/>", "\n", ignoreCase = true)
+        .replace("<br />", "\n", ignoreCase = true)
+        .replace("<br>", "\n", ignoreCase = true)
+    return buildAnnotatedString {
+        var i = 0
+        while (i < text.length) {
+            when {
+                // Inline code `...`
+                text[i] == '`' -> {
+                    val end = text.indexOf('`', i + 1)
+                    if (end > i + 1) {
+                        pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg))
+                        append(text.substring(i + 1, end))
+                        pop()
+                        i = end + 1
+                    } else {
+                        append(text[i])
+                        i++
+                    }
+                }
+                // Bold **...**
+                text.startsWith("**", i) -> {
+                    val end = text.indexOf("**", i + 2)
+                    if (end > i + 2) {
+                        pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                        append(text.substring(i + 2, end))
+                        pop()
+                        i = end + 2
+                    } else {
+                        append(text[i])
+                        i++
+                    }
+                }
+                // Markdown link [label](url)
+                text[i] == '[' -> {
+                    val closeBracket = text.indexOf(']', i + 1)
+                    if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                        val closeParen = text.indexOf(')', closeBracket + 2)
+                        if (closeParen > closeBracket + 2) {
+                            pushStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
+                            append(text.substring(i + 1, closeBracket))
+                            pop()
+                            i = closeParen + 1
+                            continue
+                        }
+                    }
+                    append(text[i])
+                    i++
+                }
+                // Italic *...* (single star)
+                text[i] == '*' && !text.startsWith("**", i) -> {
+                    val end = text.indexOf('*', i + 1)
+                    if (end > i + 1 && (end + 1 >= text.length || text[end + 1] != '*')) {
+                        pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                        append(text.substring(i + 1, end))
+                        pop()
+                        i = end + 1
+                    } else {
+                        append(text[i])
+                        i++
+                    }
+                }
+                else -> {
+                    append(text[i])
+                    i++
+                }
+            }
+        }
+    }
+}
+
+private fun splitTableRow(line: String): List<String> {
+    var s = line.trim()
+    if (s.startsWith("|")) s = s.drop(1)
+    if (s.endsWith("|") && !s.endsWith("\\|")) s = s.dropLast(1)
+    val cells = mutableListOf<String>()
+    val cur = StringBuilder()
+    var escaped = false
+    for (ch in s) {
+        when {
+            escaped -> {
+                cur.append(ch)
+                escaped = false
+            }
+            ch == '\\' -> escaped = true
+            ch == '|' -> {
+                cells.add(cur.toString().trim())
+                cur.clear()
+            }
+            else -> cur.append(ch)
+        }
+    }
+    if (escaped) cur.append('\\')
+    cells.add(cur.toString().trim())
+    return cells
+}
+
+private fun parseTableSeparator(line: String): List<MdAlign>? {
+    val trimmed = line.trim()
+    if (!trimmed.contains("|") && !trimmed.contains("-")) return null
+    val cells = splitTableRow(trimmed)
+    if (cells.isEmpty()) return null
+    val aligns = mutableListOf<MdAlign>()
+    var sawDash = false
+    for (cell in cells) {
+        val c = cell.trim()
+        if (c.isEmpty()) return null
+        val left = c.startsWith(":")
+        val right = c.endsWith(":")
+        val core = c.trim(':')
+        if (core.isEmpty() || !core.all { it == '-' }) return null
+        sawDash = true
+        aligns.add(
+            when {
+                left && right -> MdAlign.CENTER
+                right -> MdAlign.TRAILING
+                else -> MdAlign.LEADING
+            },
+        )
+    }
+    return if (sawDash) aligns else null
+}
+
+private fun isHorizontalRule(trimmed: String): Boolean {
+    val stripped = trimmed.replace(" ", "")
+    if (stripped.length < 3) return false
+    return stripped.all { it == '-' } || stripped.all { it == '*' } || stripped.all { it == '_' }
+}
+
+private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
+    val out = mutableListOf<MdBlock>()
+    val lines = raw.lines()
+    var i = 0
+    val paraBuf = mutableListOf<String>()
+
+    fun flushPara() {
+        val joined = paraBuf.joinToString("\n").trim()
+        paraBuf.clear()
+        if (joined.isNotEmpty()) out.add(MdBlock.Paragraph(joined))
+    }
+
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trim()
+
+        if (trimmed.startsWith("```")) {
+            flushPara()
+            val langTag = trimmed.drop(3).trim()
+            val codeLines = mutableListOf<String>()
+            i++
+            while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                codeLines.add(lines[i])
+                i++
+            }
+            out.add(MdBlock.Code(langTag, codeLines.joinToString("\n")))
+            i++
+            continue
+        }
+
+        if (trimmed.isEmpty()) {
+            flushPara()
+            i++
+            continue
+        }
+
+        if (trimmed.contains("|") && i + 1 < lines.size) {
+            val aligns = parseTableSeparator(lines[i + 1])
+            if (aligns != null) {
+                val rawHeaders = splitTableRow(trimmed)
+                val colCount = maxOf(rawHeaders.size, aligns.size)
+                if (colCount >= 1) {
+                    flushPara()
+                    val headers = rawHeaders.toMutableList()
+                    while (headers.size < colCount) headers.add("")
+                    val normAligns = aligns.toMutableList()
+                    while (normAligns.size < colCount) normAligns.add(MdAlign.LEADING)
+
+                    val rows = mutableListOf<List<String>>()
+                    i += 2
+                    while (i < lines.size) {
+                        val rt = lines[i].trim()
+                        if (rt.isEmpty() || !rt.contains("|")) break
+                        val cells = splitTableRow(rt).toMutableList()
+                        while (cells.size < colCount) cells.add("")
+                        rows.add(cells.take(colCount))
+                        i++
+                    }
+                    out.add(MdBlock.Table(MdTableData(headers.take(colCount), normAligns.take(colCount), rows)))
+                    continue
+                }
+            }
+        }
+
+        if (isHorizontalRule(trimmed)) {
+            flushPara()
+            out.add(MdBlock.Divider)
+            i++
+            continue
+        }
+
+        when {
+            trimmed.startsWith("#### ") -> { flushPara(); out.add(MdBlock.Heading(4, trimmed.drop(5))); i++; continue }
+            trimmed.startsWith("### ") -> { flushPara(); out.add(MdBlock.Heading(3, trimmed.drop(4))); i++; continue }
+            trimmed.startsWith("## ") -> { flushPara(); out.add(MdBlock.Heading(2, trimmed.drop(3))); i++; continue }
+            trimmed.startsWith("# ") -> { flushPara(); out.add(MdBlock.Heading(1, trimmed.drop(2))); i++; continue }
+            trimmed.startsWith("> ") -> { flushPara(); out.add(MdBlock.Quote(trimmed.drop(2))); i++; continue }
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                flushPara(); out.add(MdBlock.Bullet("•", trimmed.drop(2))); i++; continue
+            }
+        }
+
+        val dotIdx = trimmed.indexOf('.')
+        if (dotIdx > 0 && trimmed.substring(0, dotIdx).all { it.isDigit() } &&
+            dotIdx + 1 < trimmed.length && trimmed[dotIdx + 1] == ' '
+        ) {
+            flushPara()
+            out.add(MdBlock.Bullet(trimmed.substring(0, dotIdx + 1), trimmed.substring(dotIdx + 2)))
+            i++
+            continue
+        }
+
+        paraBuf.add(line)
+        i++
+    }
+    flushPara()
+    return out
+}
+
+private fun stepIcon(iconKind: String): ImageVector = when (iconKind) {
+    "command" -> Icons.Rounded.Terminal
+    "image" -> Icons.Rounded.Image
+    "file" -> Icons.Rounded.Description
+    "search" -> Icons.Rounded.Search
+    else -> Icons.Rounded.Build
+}
+
+private fun toolIcon(category: String): ImageVector = when (category) {
+    "command" -> Icons.Rounded.Terminal
+    "read_image" -> Icons.Rounded.Image
+    "read_file" -> Icons.Rounded.Description
+    "write_file" -> Icons.Rounded.Edit
+    "search", "web" -> Icons.Rounded.Search
+    else -> Icons.Rounded.Build
+}
+
+private fun formatDurationShort(secs: Long): String = when {
+    secs < 60L -> "${secs}s"
+    secs < 3600L -> {
+        val m = secs / 60L
+        val s = secs % 60L
+        if (s == 0L) "${m}m" else "${m}m ${s}s"
+    }
+    else -> {
+        val h = secs / 3600L
+        val m = (secs % 3600L) / 60L
+        if (m == 0L) "${h}h" else "${h}h ${m}m"
+    }
+}

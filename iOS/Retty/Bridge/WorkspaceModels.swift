@@ -79,6 +79,7 @@ struct BlockMetaState: Codable, Equatable {
     let gitBranch: String?
     let gitWorktreeCount: Int
     let peerOwner: String?
+    let agentChatKind: String?
 
     enum CodingKeys: String, CodingKey {
         case title, program, glyph, pwd, unseen, exited
@@ -91,6 +92,7 @@ struct BlockMetaState: Codable, Equatable {
         case gitBranch = "git_branch"
         case gitWorktreeCount = "git_worktree_count"
         case peerOwner = "peer_owner"
+        case agentChatKind = "agent_chat_kind"
     }
 }
 

@@ -195,3 +195,27 @@
 "preview.invalid_url" = "无效的链接地址";
 "preview.open_failed" = "无法打开链接";
 "pane.uploading_image" = "正在上传图片…";
+
+/* Agent Chat UI */
+"chat.agent_fallback" = "智能体";
+"chat.message_agent_placeholder" = "发消息给 %@";
+"chat.no_other_sessions" = "未找到其他会话";
+"chat.reload_transcript" = "重新加载对话";
+"chat.waiting_approval" = "等待确认或输入";
+"chat.open_terminal" = "打开终端";
+"chat.loading_transcript" = "正在加载对话…";
+"chat.retry" = "重试";
+"chat.empty_session" = "当前会话暂无消息";
+"chat.thinking" = "处理中…";
+"chat.attach_photo" = "照片图库";
+"chat.attach_file" = "选择文件";
+"chat.attachment_sent" = "附件已上传到终端";
+"chat.stop_agent" = "停止任务";
+"chat.interrupt_sent" = "已发送 Ctrl+C 中断";
+"chat.switch_chat" = "Agent 对话视图";
+"chat.switch_terminal" = "终端视图";
+"common.copy" = "复制";
+"chat.live_terminal_activity" = "终端实时动态";
+"chat.quick_confirm" = "确认";
+"chat.quick_yes" = "同意";
+"chat.quick_no" = "拒绝";

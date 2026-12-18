@@ -1,0 +1,418 @@
+import Foundation
+import UIKit
+
+// MARK: - Normalized Agent Chat Models (mirrors `retty-core::agent_chat::model`)
+
+struct AgentSessionCandidate: Codable, Identifiable, Equatable {
+    let id: String
+    let agent: String
+    let path: String
+    let title: String
+    let cwd: String?
+    let modifiedMs: UInt64
+    let fileBytes: UInt64
+    let cwdMatch: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, agent, path, title, cwd
+        case modifiedMs = "modified_ms"
+        case fileBytes = "file_bytes"
+        case cwdMatch = "cwd_match"
+    }
+
+    var agentDisplayName: String {
+        switch agent {
+        case "claude": return "Claude Code"
+        case "codex": return "Codex"
+        case "agy": return "Antigravity"
+        default: return "Agent"
+        }
+    }
+
+    var agentGlyph: String {
+        switch agent {
+        case "claude": return "claude"
+        case "codex": return "codex"
+        case "agy": return "antigravity"
+        default: return "terminal"
+        }
+    }
+}
+
+struct AgentImageRef: Codable, Identifiable, Equatable {
+    let path: String
+    let filename: String
+    let mimeType: String?
+
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case path, filename
+        case mimeType = "mime_type"
+    }
+}
+
+struct AgentToolCall: Codable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let category: String
+    let title: String
+    let inputPreview: String
+    let diffPreview: String?
+    let outputPreview: String?
+    let isError: Bool
+    let durationSecs: UInt64?
+    let timestampMs: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, category, title
+        case inputPreview = "input_preview"
+        case diffPreview = "diff_preview"
+        case outputPreview = "output_preview"
+        case isError = "is_error"
+        case durationSecs = "duration_secs"
+        case timestampMs = "timestamp_ms"
+    }
+}
+
+struct AgentStepGroupData: Equatable, Identifiable {
+    let id: String
+    let summary: String
+    let iconKind: String
+    let durationSecs: UInt64?
+    let toolCalls: [AgentToolCall]
+    let images: [AgentImageRef]
+}
+
+enum TimelineBlock: Codable, Identifiable, Equatable {
+    case stepGroup(AgentStepGroupData)
+    case agentNote(id: String, text: String, isThinking: Bool)
+
+    var id: String {
+        switch self {
+        case .stepGroup(let g): return g.id
+        case .agentNote(let id, _, _): return id
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, id, summary, text, images
+        case iconKind = "icon_kind"
+        case durationSecs = "duration_secs"
+        case toolCalls = "tool_calls"
+        case isThinking = "is_thinking"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        let id = try c.decode(String.self, forKey: .id)
+        if kind == "step_group" {
+            let summary = try c.decode(String.self, forKey: .summary)
+            let iconKind = (try? c.decode(String.self, forKey: .iconKind)) ?? "tool"
+            let durationSecs = try? c.decodeIfPresent(UInt64.self, forKey: .durationSecs)
+            let toolCalls = (try? c.decode([AgentToolCall].self, forKey: .toolCalls)) ?? []
+            let images = (try? c.decode([AgentImageRef].self, forKey: .images)) ?? []
+            self = .stepGroup(
+                AgentStepGroupData(
+                    id: id,
+                    summary: summary,
+                    iconKind: iconKind,
+                    durationSecs: durationSecs,
+                    toolCalls: toolCalls,
+                    images: images
+                )
+            )
+        } else {
+            let text = (try? c.decode(String.self, forKey: .text)) ?? ""
+            let isThinking = (try? c.decode(Bool.self, forKey: .isThinking)) ?? false
+            self = .agentNote(id: id, text: text, isThinking: isThinking)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .stepGroup(let g):
+            try c.encode("step_group", forKey: .kind)
+            try c.encode(g.id, forKey: .id)
+            try c.encode(g.summary, forKey: .summary)
+            try c.encode(g.iconKind, forKey: .iconKind)
+            try c.encodeIfPresent(g.durationSecs, forKey: .durationSecs)
+            try c.encode(g.toolCalls, forKey: .toolCalls)
+            try c.encode(g.images, forKey: .images)
+        case .agentNote(let id, let text, let isThinking):
+            try c.encode("agent_note", forKey: .kind)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+            try c.encode(isThinking, forKey: .isThinking)
+        }
+    }
+}
+
+struct TurnWorkSummary: Codable, Equatable {
+    let durationSecs: UInt64
+    let stepCount: Int
+    let filesTouched: Int
+    let imagesCount: Int
+    let commandsCount: Int
+    let headline: String
+
+    enum CodingKeys: String, CodingKey {
+        case headline
+        case durationSecs = "duration_secs"
+        case stepCount = "step_count"
+        case filesTouched = "files_touched"
+        case imagesCount = "images_count"
+        case commandsCount = "commands_count"
+    }
+}
+
+struct AgentTurn: Codable, Identifiable, Equatable {
+    let id: String
+    let userText: String
+    let userImages: [AgentImageRef]
+    let startedAtMs: UInt64?
+    let finishedAtMs: UInt64?
+    let durationSecs: UInt64?
+    let workSummary: TurnWorkSummary?
+    let timeline: [TimelineBlock]
+    let finalResponse: String?
+    let inProgress: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, timeline
+        case userText = "user_text"
+        case userImages = "user_images"
+        case startedAtMs = "started_at_ms"
+        case finishedAtMs = "finished_at_ms"
+        case durationSecs = "duration_secs"
+        case workSummary = "work_summary"
+        case finalResponse = "final_response"
+        case inProgress = "in_progress"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        userText = (try? c.decode(String.self, forKey: .userText)) ?? ""
+        userImages = (try? c.decode([AgentImageRef].self, forKey: .userImages)) ?? []
+        startedAtMs = try? c.decodeIfPresent(UInt64.self, forKey: .startedAtMs)
+        finishedAtMs = try? c.decodeIfPresent(UInt64.self, forKey: .finishedAtMs)
+        durationSecs = try? c.decodeIfPresent(UInt64.self, forKey: .durationSecs)
+        workSummary = try? c.decodeIfPresent(TurnWorkSummary.self, forKey: .workSummary)
+        timeline = (try? c.decode([TimelineBlock].self, forKey: .timeline)) ?? []
+        finalResponse = try? c.decodeIfPresent(String.self, forKey: .finalResponse)
+        inProgress = (try? c.decode(Bool.self, forKey: .inProgress)) ?? false
+    }
+}
+
+struct AgentConversationSnapshot: Codable, Equatable {
+    let sessionId: String
+    let sessionPath: String
+    let agent: String
+    let driver: String
+    let title: String
+    let model: String?
+    let cwd: String?
+    let fileBytes: UInt64
+    let totalSteps: Int
+    let turns: [AgentTurn]
+    let availableSessions: [AgentSessionCandidate]
+    let liveTailLines: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case agent, driver, title, model, cwd, turns
+        case sessionId = "session_id"
+        case sessionPath = "session_path"
+        case fileBytes = "file_bytes"
+        case totalSteps = "total_steps"
+        case availableSessions = "available_sessions"
+        case liveTailLines = "live_tail_lines"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try c.decode(String.self, forKey: .sessionId)
+        sessionPath = try c.decode(String.self, forKey: .sessionPath)
+        agent = try c.decode(String.self, forKey: .agent)
+        driver = (try? c.decode(String.self, forKey: .driver)) ?? "transcript_pty"
+        title = try c.decode(String.self, forKey: .title)
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        fileBytes = (try? c.decode(UInt64.self, forKey: .fileBytes)) ?? 0
+        totalSteps = (try? c.decode(Int.self, forKey: .totalSteps)) ?? 0
+        turns = (try? c.decode([AgentTurn].self, forKey: .turns)) ?? []
+        availableSessions = (try? c.decode([AgentSessionCandidate].self, forKey: .availableSessions)) ?? []
+        liveTailLines = (try? c.decode([String].self, forKey: .liveTailLines)) ?? []
+    }
+
+    var agentDisplayName: String {
+        switch agent {
+        case "claude": return "Claude Code"
+        case "codex": return "Codex"
+        case "agy": return "Antigravity"
+        default: return "Agent"
+        }
+    }
+
+    var agentGlyph: String {
+        switch agent {
+        case "claude": return "claude"
+        case "codex": return "codex"
+        case "agy": return "antigravity"
+        default: return "terminal"
+        }
+    }
+}
+
+// MARK: - Async Bridge Helpers (dispatched off the MainActor)
+
+private struct DispatchEnvelope: Decodable {
+    let ok: Bool
+    let value: String?
+    let error: String?
+}
+
+private struct SessionListEnvelope: Decodable {
+    let sessions: [AgentSessionCandidate]
+}
+
+private struct ThumbEnvelope: Decodable {
+    let base64: String
+}
+
+enum AgentChatBridgeError: LocalizedError {
+    case message(String)
+    var errorDescription: String? {
+        switch self {
+        case .message(let m): return m
+        }
+    }
+}
+
+extension RettyBridge {
+    private func dispatchAsync(_ payload: [String: Any]) async throws -> String {
+        try await Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else {
+                throw AgentChatBridgeError.message("Bridge unavailable")
+            }
+            let raw = self.dispatch(payload)
+            guard let data = raw.data(using: .utf8),
+                  let env = try? JSONDecoder().decode(DispatchEnvelope.self, from: data)
+            else {
+                throw AgentChatBridgeError.message("Invalid bridge response")
+            }
+            if !env.ok {
+                throw AgentChatBridgeError.message(env.error ?? "Unknown error")
+            }
+            return env.value ?? ""
+        }.value
+    }
+
+    func listAgentSessions(
+        hostId: String,
+        blockId: String?,
+        agentHint: String?
+    ) async throws -> [AgentSessionCandidate] {
+        var payload: [String: Any] = [
+            "type": "agent_chat_list_sessions",
+            "host_id": hostId,
+        ]
+        if let blockId, !blockId.isEmpty { payload["block_id"] = blockId }
+        if let agentHint, !agentHint.isEmpty { payload["agent_hint"] = agentHint }
+        let jsonStr = try await dispatchAsync(payload)
+        guard let data = jsonStr.data(using: .utf8) else { return [] }
+        let res = try JSONDecoder().decode(SessionListEnvelope.self, from: data)
+        return res.sessions
+    }
+
+    func fetchAgentChatSnapshot(
+        hostId: String,
+        blockId: String,
+        sessionId: String? = nil,
+        sessionPath: String? = nil,
+        agentKind: String? = nil,
+        forceReload: Bool = false
+    ) async throws -> AgentConversationSnapshot {
+        var payload: [String: Any] = [
+            "type": "agent_chat_snapshot",
+            "host_id": hostId,
+            "block_id": blockId,
+            "force_reload": forceReload,
+        ]
+        if let sessionId, !sessionId.isEmpty { payload["session_id"] = sessionId }
+        if let sessionPath, !sessionPath.isEmpty { payload["session_path"] = sessionPath }
+        if let agentKind, !agentKind.isEmpty { payload["agent_kind"] = agentKind }
+        let jsonStr = try await dispatchAsync(payload)
+        guard let data = jsonStr.data(using: .utf8) else {
+            throw AgentChatBridgeError.message("Empty conversation response")
+        }
+        return try JSONDecoder().decode(AgentConversationSnapshot.self, from: data)
+    }
+
+    func sendAgentChatPrompt(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        text: String
+    ) async throws {
+        _ = try await dispatchAsync([
+            "type": "agent_chat_send_prompt",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+            "text": text,
+        ])
+    }
+
+    func interruptAgentChat(
+        hostId: String,
+        sessionId: String,
+        blockId: String
+    ) async throws {
+        _ = try await dispatchAsync([
+            "type": "agent_chat_interrupt",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ])
+    }
+
+    func sendAgentQuickInput(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        sequence: String
+    ) async throws {
+        _ = try await dispatchAsync([
+            "type": "agent_chat_quick_input",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+            "sequence": sequence,
+        ])
+    }
+
+    func fetchAgentThumbnail(
+        hostId: String,
+        blockId: String,
+        rawPath: String,
+        maxDim: Int = 280
+    ) async -> UIImage? {
+        guard let jsonStr = try? await dispatchAsync([
+            "type": "agent_chat_fetch_thumb",
+            "host_id": hostId,
+            "block_id": blockId,
+            "raw_path": rawPath,
+            "max_dim": maxDim,
+        ]),
+            let data = jsonStr.data(using: .utf8),
+            let env = try? JSONDecoder().decode(ThumbEnvelope.self, from: data),
+            let imgData = Data(base64Encoded: env.base64)
+        else {
+            return nil
+        }
+        return UIImage(data: imgData)
+    }
+}

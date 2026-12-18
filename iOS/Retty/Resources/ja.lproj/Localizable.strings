@@ -195,3 +195,27 @@
 "preview.invalid_url" = "無効なリンク URL です";
 "preview.open_failed" = "リンクを開けませんでした";
 "pane.uploading_image" = "画像をアップロード中…";
+
+/* Agent Chat UI */
+"chat.agent_fallback" = "エージェント";
+"chat.message_agent_placeholder" = "%@ にメッセージ";
+"chat.no_other_sessions" = "他のセッションが見つかりません";
+"chat.reload_transcript" = "会話を再読み込み";
+"chat.waiting_approval" = "承認または入力待ち";
+"chat.open_terminal" = "ターミナルを開く";
+"chat.loading_transcript" = "会話を読み込み中…";
+"chat.retry" = "再試行";
+"chat.empty_session" = "このセッションにはまだメッセージがありません";
+"chat.thinking" = "処理中…";
+"chat.attach_photo" = "写真ライブラリ";
+"chat.attach_file" = "ファイルを選択";
+"chat.attachment_sent" = "添付ファイルをペインにアップロードしました";
+"chat.stop_agent" = "エージェントを停止";
+"chat.interrupt_sent" = "Ctrl+C で中断しました";
+"chat.switch_chat" = "エージェントチャット表示";
+"chat.switch_terminal" = "ターミナル表示";
+"common.copy" = "コピー";
+"chat.live_terminal_activity" = "ターミナルのリアルタイム出力";
+"chat.quick_confirm" = "確定";
+"chat.quick_yes" = "はい";
+"chat.quick_no" = "いいえ";

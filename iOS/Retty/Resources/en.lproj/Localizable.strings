@@ -195,3 +195,27 @@
 "preview.invalid_url" = "Invalid link URL";
 "preview.open_failed" = "Could not open link";
 "pane.uploading_image" = "Uploading image…";
+
+/* Agent Chat UI */
+"chat.agent_fallback" = "Agent";
+"chat.message_agent_placeholder" = "Message %@";
+"chat.no_other_sessions" = "No other sessions found";
+"chat.reload_transcript" = "Reload Transcript";
+"chat.waiting_approval" = "Waiting for approval or input";
+"chat.open_terminal" = "Open Terminal";
+"chat.loading_transcript" = "Loading conversation…";
+"chat.retry" = "Retry";
+"chat.empty_session" = "No messages in this session yet";
+"chat.thinking" = "Working…";
+"chat.attach_photo" = "Photo Library";
+"chat.attach_file" = "Choose File";
+"chat.attachment_sent" = "Attachment uploaded to pane";
+"chat.stop_agent" = "Stop agent";
+"chat.interrupt_sent" = "Sent Ctrl+C interrupt";
+"chat.switch_chat" = "Agent Chat View";
+"chat.switch_terminal" = "Terminal View";
+"common.copy" = "Copy";
+"chat.live_terminal_activity" = "Live terminal output";
+"chat.quick_confirm" = "Confirm";
+"chat.quick_yes" = "Yes";
+"chat.quick_no" = "No";

@@ -125,7 +125,10 @@ data class UiState(
     val updateStatus: UpdateStatus = UpdateStatus.Idle,
     val showUpdateDialog: Boolean = false,
     val toastMessage: String? = null,
+    val agentChatPaneKeys: Set<String> = emptySet(),
 ) {
+    fun isAgentChatActive(hostId: String, blockId: String): Boolean =
+        agentChatPaneKeys.contains("$hostId:$blockId")
     val theme: ThemePalette
         get() = workspace.resolveTheme(systemDark)
 
@@ -308,6 +311,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             updateRepo = prefs.getString(KEY_UPDATE_REPO, null)?.takeIf { it.isNotBlank() }
                 ?: ApkUpdater.DEFAULT_REPO,
             hasUpdateToken = !keyStore.getUpdateToken().isNullOrBlank(),
+            agentChatPaneKeys = prefs.getStringSet(KEY_AGENT_CHAT_PANES, emptySet())?.toSet() ?: emptySet(),
         )
     }
 
@@ -1780,6 +1784,28 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         RettyNativeBridge.nativeSearchStep(h, b, next)
     }
 
+    fun setAgentChatActive(active: Boolean, hostId: String, blockId: String) {
+        val key = "$hostId:$blockId"
+        _ui.update { cur ->
+            val updated = if (active) cur.agentChatPaneKeys + key else cur.agentChatPaneKeys - key
+            prefs.edit().putStringSet(KEY_AGENT_CHAT_PANES, updated).apply()
+            cur.copy(agentChatPaneKeys = updated)
+        }
+    }
+
+    fun toggleAgentChat(hostId: String, blockId: String) {
+        val key = "$hostId:$blockId"
+        _ui.update { cur ->
+            val updated = if (cur.agentChatPaneKeys.contains(key)) {
+                cur.agentChatPaneKeys - key
+            } else {
+                cur.agentChatPaneKeys + key
+            }
+            prefs.edit().putStringSet(KEY_AGENT_CHAT_PANES, updated).apply()
+            cur.copy(agentChatPaneKeys = updated)
+        }
+    }
+
     companion object {
         private const val ERROR_GRACE_MS = 8_000L
         private const val QUICK_SWITCH_GRACE_MS = 25_000L
@@ -1806,6 +1832,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_UPDATE_REPO = "update_github_repo"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
         private const val KEY_SKIPPED_VERSION = "skipped_update_version"
+        private const val KEY_AGENT_CHAT_PANES = "agent_chat_pane_keys_v1"
         private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
     }
 }

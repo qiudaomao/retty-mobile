@@ -89,6 +89,7 @@ pub struct BlockDto {
     pub git_branch: Option<String>,
     pub git_worktree_count: usize,
     pub peer_owner: Option<String>,
+    pub agent_chat_kind: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -294,6 +295,10 @@ pub fn build_workspace_dto(cfg: &AppConfig, snaps: &[HostSnapshot]) -> MobileWor
                     git_branch,
                     git_worktree_count: git_wt_count,
                     peer_owner,
+                    agent_chat_kind: match retty_core::agent_chat::detect_pane_agent(Some(meta)) {
+                        retty_core::agent_chat::AgentKind::Unknown => None,
+                        kind => Some(kind.as_str().to_string()),
+                    },
                 },
             );
         }
