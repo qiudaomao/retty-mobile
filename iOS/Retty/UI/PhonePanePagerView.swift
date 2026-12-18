@@ -114,6 +114,9 @@ struct PhonePanePagerView: View {
                                 LiveTerminalView(
                                     pane: pane,
                                     isActive: pane.blockId == currentBlockId,
+                                    peerOwner: host?.blocks[pane.blockId]?.peerOwner,
+                                    theme: theme,
+                                    lang: lang,
                                     fitWidth: vm.fitWidthOnPhone,
                                     smoothScrolling: vm.smoothScrolling,
                                     copyOnSelect: vm.copyOnSelect,

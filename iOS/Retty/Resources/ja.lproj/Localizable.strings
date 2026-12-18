@@ -115,6 +115,10 @@
 "settings.copy_on_select" = "選択時に自動コピー";
 "settings.copy_on_select_sub" = "ターミナルで選択したテキストを自動的にクリップボードへコピー";
 "pane.copied" = "コピーしました";
+"pane.sized_by_prefix" = "";
+"pane.sized_by_suffix" = "がサイズを管理中";
+"pane.sized_by_other" = "他のクライアントがサイズを管理中";
+"pane.take_over" = "引き継ぐ";
 "settings.fit_width" = "モバイル幅に合わせる";
 "settings.fit_width_sub" = "画面幅に合わせてリモートの列数を調整";
 "settings.font_size" = "フォントサイズ";

@@ -23,6 +23,7 @@ void retty_set_callbacks(
     RettyTerminalDirtyCb on_terminal_dirty
 );
 
+void retty_set_device_label(const char *label);
 void retty_init(const char *data_dir, bool system_dark);
 void retty_free_string(char *ptr);
 void retty_free_bytes(RettyBytes bytes);

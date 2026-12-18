@@ -356,6 +356,23 @@ final class RettyViewModel: ObservableObject {
         activeSession?.orderedPanes ?? []
     }
 
+    static func localDeviceLabel() -> String {
+        let rawName = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // iOS 16+ returns generic "iPhone" / "iPad" unless user-assigned device name entitlement is present.
+        if !rawName.isEmpty && rawName != "iPhone" && rawName != "iPad" {
+            return rawName
+        }
+        var sys = utsname()
+        uname(&sys)
+        let modelId = withUnsafePointer(to: &sys.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+        if !modelId.isEmpty && modelId != "arm64" && modelId != "x86_64" {
+            return modelId
+        }
+        return UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+    }
+
     func start(systemDark: Bool) {
         self.systemDark = systemDark
         refreshActiveShortcutRegistry()
@@ -364,6 +381,7 @@ final class RettyViewModel: ObservableObject {
         let dataDir = appSupport.appendingPathComponent("Retty", isDirectory: true)
         try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
 
+        RettyBridge.shared.setDeviceLabel(Self.localDeviceLabel())
         RettyBridge.shared.initialize(dataDir: dataDir.path, systemDark: systemDark)
 
         // Restore this device form-factor's saved font size (`retty.phone.fontSize` / `retty.tablet.fontSize`)

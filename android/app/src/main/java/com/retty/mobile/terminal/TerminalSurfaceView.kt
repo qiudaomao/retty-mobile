@@ -59,6 +59,19 @@ class TerminalSurfaceView(context: Context) : View(context) {
             }
         }
     var resizeEvenWhenInactive: Boolean = false
+    var peerOwner: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                if (value != null) {
+                    lastSentCols = 0
+                    lastSentRows = 0
+                } else {
+                    scheduleResize(immediate = false)
+                }
+                reportSizeMismatchIfNeeded()
+            }
+        }
     var smoothScrolling: Boolean = true
         set(value) {
             if (field != value) {
@@ -99,6 +112,12 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onOpenTerminalLink: ((DetectedTerminalLink) -> Unit)? = null
     var onOpenKittyImage: ((Bitmap, String) -> Unit)? = null
     var onFocusRequested: (() -> Unit)? = null
+    var onSizeMismatchChanged: ((Boolean, Int, Int) -> Unit)? = null
+
+    private var lastTakeoverAtMs: Long = 0L
+    private var lastMismatchShown: Boolean = false
+    private var lastMismatchCols: Int = 0
+    private var lastMismatchRows: Int = 0
 
     private var frame: TerminalFrame? = null
     private var lastFrameGen: Long = 0L
@@ -457,10 +476,95 @@ class TerminalSurfaceView(context: Context) : View(context) {
         if (prevStatus != 1 && decoded.statusCode == 1) {
             reclaimWidthIfNeeded()
         }
+        reportSizeMismatchIfNeeded()
         invalidate()
     }
 
+    private fun desiredGridSize(): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0 || cellWidth <= 0f || cellHeight <= 0f) return null
+        val usableW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
+        val usableH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
+        val cols = floor(usableW / cellWidth).toInt().coerceIn(24, 400)
+        val rows = floor(usableH / cellHeight).toInt().coerceIn(4, 200)
+        return cols to rows
+    }
+
+    private fun reportSizeMismatchIfNeeded() {
+        val f = frame
+        val desired = desiredGridSize()
+        if (f == null || f.statusCode != 1 || f.cols <= 0 || f.rows <= 0 || desired == null) {
+            if (lastMismatchShown) {
+                lastMismatchShown = false
+                lastMismatchCols = 0
+                lastMismatchRows = 0
+                onSizeMismatchChanged?.invoke(false, 0, 0)
+            }
+            return
+        }
+        val (desiredCols, desiredRows) = desired
+        val expectedRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else desiredRows
+        val show = f.cols != desiredCols || (!keyboardVisible && f.rows != expectedRows)
+        if (show != lastMismatchShown || f.cols != lastMismatchCols || f.rows != lastMismatchRows) {
+            lastMismatchShown = show
+            lastMismatchCols = f.cols
+            lastMismatchRows = f.rows
+            onSizeMismatchChanged?.invoke(show, f.cols, f.rows)
+        }
+    }
+
+    fun takeOverSize() {
+        if (hostId.isEmpty() || sessionId.isEmpty() || blockId.isEmpty()) return
+        val (cols, rows) = desiredGridSize() ?: return
+        val targetRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else rows
+        lastSentCols = cols
+        lastSentRows = targetRows
+        lastTakeoverAtMs = System.currentTimeMillis()
+        RettyNativeBridge.nativeResizeTerminal(
+            hostId = hostId,
+            sessionId = sessionId,
+            blockId = blockId,
+            cols = cols,
+            rows = targetRows,
+            cellW = cellWidth.roundToInt().coerceAtLeast(4),
+            cellH = cellHeight.roundToInt().coerceAtLeast(8),
+            takeOver = true,
+        )
+    }
+
+    fun ensureSizeOwnershipOnInput() {
+        if (hostId.isEmpty() || sessionId.isEmpty() || blockId.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val recentlyTakenOver = (now - lastTakeoverAtMs) < 250L
+        val f = frame
+        val desired = if (fitWidth) desiredGridSize() else null
+        if (f != null && f.statusCode == 1 && desired != null) {
+            val (cols, rows) = desired
+            val expectedRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else rows
+            val dimsDiffer = f.cols != cols || (!keyboardVisible && f.rows != expectedRows)
+            if (dimsDiffer) {
+                if (!(recentlyTakenOver && lastSentCols == cols && lastSentRows == expectedRows)) {
+                    takeOverSize()
+                }
+                return
+            }
+        }
+        if (peerOwner != null && !recentlyTakenOver) {
+            lastTakeoverAtMs = now
+            val cmd = org.json.JSONObject()
+                .put("type", "own_block")
+                .put("host_id", hostId)
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .toString()
+            RettyNativeBridge.nativeDispatch(cmd)
+        }
+    }
+
     private fun reclaimWidthIfNeeded() {
+        if (peerOwner != null) {
+            reportSizeMismatchIfNeeded()
+            return
+        }
         if ((!isActivePane && !resizeEvenWhenInactive) || !fitWidth || selecting || width <= 0 || height <= 0) return
         val usableW = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         val cols = floor(usableW / cellWidth).toInt().coerceIn(24, 400)
@@ -597,6 +701,14 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private fun performResizeIfNeeded() {
         if ((!isActivePane && !resizeEvenWhenInactive) || !fitWidth || width <= 0 || height <= 0) return
         if (hostId.isEmpty() || sessionId.isEmpty() || blockId.isEmpty()) return
+        // Respect another peer's active size ownership on passive view/layout; tapping the
+        // "Take over" pill or typing/pasting transfers ownership cleanly.
+        if (peerOwner != null) {
+            lastSentCols = 0
+            lastSentRows = 0
+            reportSizeMismatchIfNeeded()
+            return
+        }
         // Never resize remote PTY while the user is selecting text in scrollback,
         // because PTY reflow snaps the viewport back to the bottom.
         if (selecting) {
@@ -626,7 +738,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
             rows = targetRows,
             cellW = cellWidth.roundToInt().coerceAtLeast(4),
             cellH = cellHeight.roundToInt().coerceAtLeast(8),
-            takeOver = true,
+            takeOver = false,
         )
     }
 
@@ -634,6 +746,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
             scheduleResize(immediate = false)
+            reportSizeMismatchIfNeeded()
             invalidate()
         }
     }
@@ -819,7 +932,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     private fun sendTextWithStickyMods(rawText: String) {
         if (rawText.isEmpty() || hostId.isEmpty() || blockId.isEmpty()) return
-        reclaimWidthIfNeeded()
+        ensureSizeOwnershipOnInput()
         if (keyboardPanOffsetY != 0f) {
             keyboardPanOffsetY = 0f
             invalidate()
@@ -851,6 +964,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
         val named = mapAndroidKeyToGhostty(keyCode)
         if (named != null) {
+            ensureSizeOwnershipOnInput()
             val unicodeChar = event.getUnicodeChar(event.metaState)
             val utf8 = if (unicodeChar > 0 && !event.isCtrlPressed && !event.isAltPressed) {
                 String(Character.toChars(unicodeChar))
@@ -864,6 +978,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
         val unicode = event.getUnicodeChar(event.metaState)
         if (unicode != 0 && (unicode and android.view.KeyCharacterMap.COMBINING_ACCENT) == 0) {
+            ensureSizeOwnershipOnInput()
             val ch = String(Character.toChars(unicode))
             if (mods and (2 or 4) != 0) {
                 val base = event.getUnicodeChar(0).toChar().lowercaseChar().toString()
@@ -905,6 +1020,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             if (beforeLength > 0) {
+                ensureSizeOwnershipOnInput()
                 repeat(beforeLength) {
                     RettyNativeBridge.nativeSendKey(hostId, sessionId, blockId, "backspace", 0, "")
                 }

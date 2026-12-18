@@ -62,6 +62,18 @@ fn spawn_android_observers(engine: std::sync::Arc<MobileEngine>) {
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nativeSetDeviceLabel(
+    mut env: JNIEnv,
+    _this: JObject,
+    label: JString,
+) {
+    let s = jstr(&mut env, label);
+    if !s.is_empty() {
+        retty_core::rex::control::set_local_machine_label(s);
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nativeInit(
     mut env: JNIEnv,
     _this: JObject,

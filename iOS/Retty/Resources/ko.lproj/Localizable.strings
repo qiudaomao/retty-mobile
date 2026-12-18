@@ -115,6 +115,10 @@
 "settings.copy_on_select" = "선택 시 자동 복사";
 "settings.copy_on_select_sub" = "터미널 텍스트 선택 완료 시 클립보드에 자동 복사";
 "pane.copied" = "복사됨";
+"pane.sized_by_prefix" = "";
+"pane.sized_by_suffix" = "에서 크기 관리 중";
+"pane.sized_by_other" = "다른 클라이언트에서 크기 조정됨";
+"pane.take_over" = "가져오기";
 "settings.fit_width" = "모바일 너비 맞춤";
 "settings.fit_width_sub" = "화면 너비에 맞춰 원격 열 자동 조정";
 "settings.font_size" = "글꼴 크기";

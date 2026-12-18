@@ -64,6 +64,7 @@ object RettyNativeBridge {
         _terminalDirty.tryEmit(TerminalDirtyEvent(hostId, blockId))
     }
 
+    external fun nativeSetDeviceLabel(label: String)
     external fun nativeInit(dataDir: String, systemDark: Boolean)
     external fun nativeGetWorkspaceJson(): String
     external fun nativeDispatch(cmdJson: String): String

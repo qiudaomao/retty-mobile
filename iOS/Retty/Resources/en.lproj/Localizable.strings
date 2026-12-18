@@ -115,6 +115,10 @@
 "settings.copy_on_select" = "Copy on Select";
 "settings.copy_on_select_sub" = "Automatically copy selected terminal text to clipboard";
 "pane.copied" = "Copied";
+"pane.sized_by_prefix" = "Sized by";
+"pane.sized_by_suffix" = "";
+"pane.sized_by_other" = "Sized by another client";
+"pane.take_over" = "Take over";
 "settings.fit_width" = "Fit Width on Phone";
 "settings.fit_width_sub" = "Reflow remote columns to screen width";
 "settings.font_size" = "Font Size";

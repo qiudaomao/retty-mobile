@@ -115,6 +115,10 @@
 "settings.copy_on_select" = "选中即复制";
 "settings.copy_on_select_sub" = "拖动选中终端文本后自动复制到剪贴板";
 "pane.copied" = "已复制";
+"pane.sized_by_prefix" = "由";
+"pane.sized_by_suffix" = "接管大小";
+"pane.sized_by_other" = "由其他客户端调整大小";
+"pane.take_over" = "接管";
 "settings.fit_width" = "手机端适配宽度";
 "settings.fit_width_sub" = "按屏幕宽度自动重排远端列宽";
 "settings.font_size" = "字体大小";

@@ -220,6 +220,15 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         L10n.currentLanguage = initial.appLanguage
         ActiveShortcutRegistry.update(initial.customShortcuts)
 
+        val deviceLabel = runCatching {
+            android.provider.Settings.Global.getString(
+                app.contentResolver,
+                android.provider.Settings.Global.DEVICE_NAME,
+            )
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() && !it.equals("localhost", ignoreCase = true) }
+            ?: android.os.Build.MODEL?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Android"
+        RettyNativeBridge.nativeSetDeviceLabel(deviceLabel)
         RettyNativeBridge.nativeInit(app.filesDir.absolutePath, initial.systemDark)
         refreshWorkspace(hydrateKeys = true)
 

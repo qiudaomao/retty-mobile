@@ -119,6 +119,14 @@ pub unsafe extern "C" fn retty_set_callbacks(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn retty_set_device_label(label: *const c_char) {
+    let s = cstr_to_string(label);
+    if !s.is_empty() {
+        retty_core::rex::control::set_local_machine_label(s);
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn retty_init(data_dir: *const c_char, system_dark: bool) {
     std::panic::set_hook(Box::new(|info| {
         eprintln!("[RettyCore] RUST PANIC: {info}");

@@ -77,6 +77,20 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     /// True on iPad split workspaces where sibling panes are simultaneously visible and must
     /// resize their own PTYs whenever split dividers or the keyboard change their bounds.
     var resizeEvenWhenInactive: Bool = false
+    /// Human-readable label of another peer client currently owning this pane's PTY size (`nil` when owned by us or unset).
+    var peerOwner: String? = nil {
+        didSet {
+            if oldValue != peerOwner {
+                if peerOwner != nil {
+                    lastSentCols = 0
+                    lastSentRows = 0
+                } else {
+                    scheduleResize(immediate: false)
+                }
+                reportSizeMismatchIfNeeded()
+            }
+        }
+    }
     var fitWidth: Bool = true {
         didSet {
             if oldValue != fitWidth {
@@ -118,6 +132,10 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     var onFocusRequested: (() -> Void)?
     var onToggleCtrl: (() -> Void)?
     var onToggleAlt: (() -> Void)?
+    var onSizeMismatchChanged: ((Bool, Int, Int) -> Void)?
+
+    private var lastTakeoverAt: Date?
+    private var lastReportedMismatch: (Bool, Int, Int) = (false, 0, 0)
     var onClearTerminal: (() -> Void)?
 
     private var frameData: TerminalFrame?
@@ -436,6 +454,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
                 setNeedsDisplay()
             }
             scheduleResize(immediate: false)
+            reportSizeMismatchIfNeeded()
         }
     }
 
@@ -452,9 +471,13 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         return (cols, rows)
     }
 
-    /// Reclaims exact full viewport width whenever the remote PTY was resized by another client
-    /// (e.g. Retty Desktop / iPad) or attached at a stale width, triggered on user interaction or reconnect.
+    /// Reclaims exact full viewport width whenever the remote PTY was resized without an active peer owner
+    /// or attached at a stale width, triggered on reconnect/foreground. Respects active `peerOwner`.
     private func reclaimWidthIfNeeded() {
+        guard peerOwner == nil else {
+            reportSizeMismatchIfNeeded()
+            return
+        }
         guard (isActivePane || resizeEvenWhenInactive), fitWidth, !selecting else { return }
         guard let (cols, _) = desiredGridSize() else { return }
         if let f = frameData, f.cols != Int(cols) {
@@ -474,11 +497,77 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         frameData = decoded
         lastFrameGen = decoded.frameGen
         // When a stream finishes attaching/reconnecting and delivers its initial snapshot,
-        // ensure the remote PTY is resized to our exact viewport width if it attached at another client's size.
+        // ensure the remote PTY is resized to our exact viewport width unless owned by another peer.
         if prevStatus != 1 && decoded.statusCode == 1 {
             reclaimWidthIfNeeded()
         }
+        reportSizeMismatchIfNeeded()
         setNeedsDisplay()
+    }
+
+    private func reportSizeMismatchIfNeeded() {
+        guard let f = frameData,
+              f.statusCode == 1,
+              f.cols > 0,
+              f.rows > 0,
+              let (desiredCols, desiredRows) = desiredGridSize()
+        else {
+            if lastReportedMismatch.0 {
+                lastReportedMismatch = (false, 0, 0)
+                onSizeMismatchChanged?(false, 0, 0)
+            }
+            return
+        }
+        let expectedRows = (keyboardVisible && lastSentRows > 0) ? Int(lastSentRows) : Int(desiredRows)
+        let colsDiff = f.cols != Int(desiredCols)
+        let rowsDiff = !keyboardVisible && f.rows != expectedRows
+        let show = colsDiff || rowsDiff
+        let next = (show, f.cols, f.rows)
+        if next != lastReportedMismatch {
+            lastReportedMismatch = next
+            onSizeMismatchChanged?(next.0, next.1, next.2)
+        }
+    }
+
+    /// Explicitly claim PTY ownership and fit this terminal to the device's viewport size.
+    func takeOverSize() {
+        guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
+        guard let (cols, rows) = desiredGridSize() else { return }
+        let targetRows: UInt16 = (keyboardVisible && lastSentRows > 0) ? lastSentRows : rows
+        lastSentCols = cols
+        lastSentRows = targetRows
+        lastTakeoverAt = Date()
+        let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
+        RettyBridge.shared.resizeTerminal(
+            hostId: hostId,
+            sessionId: sessionId,
+            blockId: blockId,
+            cols: cols,
+            rows: targetRows,
+            cellW: UInt32(max((cellWidth * scale).rounded(), 4)),
+            cellH: UInt32(max((cellHeight * scale).rounded(), 8)),
+            takeOver: true
+        )
+    }
+
+    /// Take over PTY size ownership on user keyboard/paste input when another peer owns or sized the pane.
+    private func ensureSizeOwnershipOnInput() {
+        guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
+        let recentlyTakenOver = lastTakeoverAt.map { Date().timeIntervalSince($0) < 0.25 } ?? false
+        if fitWidth, let (cols, rows) = desiredGridSize(), let f = frameData, f.statusCode == 1 {
+            let expectedRows = (keyboardVisible && lastSentRows > 0) ? Int(lastSentRows) : Int(rows)
+            let dimsDiffer = f.cols != Int(cols) || (!keyboardVisible && f.rows != expectedRows)
+            if dimsDiffer {
+                if !(recentlyTakenOver && lastSentCols == cols && lastSentRows == UInt16(expectedRows)) {
+                    takeOverSize()
+                }
+                return
+            }
+        }
+        if peerOwner != nil && !recentlyTakenOver {
+            lastTakeoverAt = Date()
+            RettyBridge.shared.ownBlock(hostId: hostId, sessionId: sessionId, blockId: blockId)
+        }
     }
 
     private func scheduleResize(immediate: Bool) {
@@ -497,6 +586,14 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     private func performResizeIfNeeded() {
         guard (isActivePane || resizeEvenWhenInactive), fitWidth, bounds.width > 0, bounds.height > 0 else { return }
         guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
+        // Respect another peer's active size ownership on passive view/layout; explicit tap on the
+        // "Take over" pill or typing/pasting transfers ownership cleanly.
+        if peerOwner != nil {
+            lastSentCols = 0
+            lastSentRows = 0
+            reportSizeMismatchIfNeeded()
+            return
+        }
         // Never resize the remote PTY while the user is selecting text in scrollback,
         // because PTY reflow snaps the viewport back to the bottom.
         if selecting {
@@ -525,7 +622,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             rows: targetRows,
             cellW: UInt32(max((cellWidth * scale).rounded(), 4)),
             cellH: UInt32(max((cellHeight * scale).rounded(), 8)),
-            takeOver: true
+            takeOver: false
         )
     }
 
@@ -1006,6 +1103,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         if pendingResizeAfterSelection {
             pendingResizeAfterSelection = false
             scheduleResize(immediate: false)
+            reportSizeMismatchIfNeeded()
         }
     }
 
@@ -1026,12 +1124,13 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             keyboardPanOffsetY = 0
             setNeedsDisplay()
         }
+        ensureSizeOwnershipOnInput()
         RettyBridge.shared.sendKey(hostId: hostId, sessionId: sessionId, blockId: blockId, keyName: "backspace", mods: 0)
     }
 
     private func sendTextWithStickyMods(_ raw: String) {
         guard !raw.isEmpty, !hostId.isEmpty, !blockId.isEmpty else { return }
-        reclaimWidthIfNeeded()
+        ensureSizeOwnershipOnInput()
         if keyboardPanOffsetY != 0 {
             keyboardPanOffsetY = 0
             setNeedsDisplay()
@@ -1078,6 +1177,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
             if let named = mapUIKeyCodeToGhostty(key.keyCode) {
                 let utf8 = (mods & (2 | 4)) == 0 ? key.characters : ""
+                ensureSizeOwnershipOnInput()
                 RettyBridge.shared.sendKey(
                     hostId: hostId,
                     sessionId: sessionId,
@@ -1090,6 +1190,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
                 handled = true
             } else if (mods & (2 | 4)) != 0, !key.charactersIgnoringModifiers.isEmpty {
                 let base = key.charactersIgnoringModifiers.lowercased()
+                ensureSizeOwnershipOnInput()
                 RettyBridge.shared.sendKey(
                     hostId: hostId,
                     sessionId: sessionId,
@@ -1386,6 +1487,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             keyboardPanOffsetY = 0
             setNeedsDisplay()
         }
+        ensureSizeOwnershipOnInput()
         RettyBridge.shared.sendKey(hostId: hostId, sessionId: sessionId, blockId: blockId, keyName: name, mods: mods)
     }
 
@@ -1394,6 +1496,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             keyboardPanOffsetY = 0
             setNeedsDisplay()
         }
+        ensureSizeOwnershipOnInput()
         RettyBridge.shared.sendText(hostId: hostId, sessionId: sessionId, blockId: blockId, text: text)
     }
 
@@ -1430,6 +1533,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         }
 
         if let str = textStr, !str.isEmpty {
+            ensureSizeOwnershipOnInput()
             RettyBridge.shared.sendPaste(hostId: hostId, sessionId: sessionId, blockId: blockId, text: str)
             return
         }
@@ -1474,6 +1578,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     }
 
     private func uploadImageAttachment(name: String, data: Data) {
+        ensureSizeOwnershipOnInput()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         onToastMessage?(L10n.tr("pane.uploading_image"))
         RettyBridge.shared.attachFile(
@@ -2025,11 +2130,15 @@ private func mapUIKeyCodeToGhostty(_ code: UIKeyboardHIDUsage) -> String? {
     }
 }
 
-/// SwiftUI wrapper around `RettyTerminalUIView`.
-struct LiveTerminalView: UIViewRepresentable {
+/// SwiftUI wrapper around `RettyTerminalUIView` with a Desktop-matching floating
+/// `"由 xxx 接管大小 · W×H · 接管"` takeover pill whenever another peer owns/sized the pane.
+struct LiveTerminalView: View {
     let pane: OrderedPaneRef
     let isActive: Bool
     var resizeEvenWhenInactive: Bool = false
+    var peerOwner: String? = nil
+    let theme: ThemePalette
+    let lang: AppLanguage
     let fitWidth: Bool
     let smoothScrolling: Bool
     var copyOnSelect: Bool = true
@@ -2050,16 +2159,149 @@ struct LiveTerminalView: UIViewRepresentable {
     var onOpenTerminalLink: ((DetectedTerminalLink) -> Void)? = nil
     var onOpenKittyImage: ((UIImage, String) -> Void)? = nil
 
+    @State private var mismatchShown: Bool = false
+    @State private var mismatchCols: Int = 0
+    @State private var mismatchRows: Int = 0
+    @State private var terminalViewBox = WeakTerminalViewBox()
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            LiveTerminalUIViewRepresentable(
+                pane: pane,
+                isActive: isActive,
+                resizeEvenWhenInactive: resizeEvenWhenInactive,
+                peerOwner: peerOwner,
+                fitWidth: fitWidth,
+                smoothScrolling: smoothScrolling,
+                copyOnSelect: copyOnSelect,
+                selectionActive: selectionActive,
+                keyboardVisible: keyboardVisible,
+                fontSizePt: fontSizePt,
+                ctrlArmed: ctrlArmed,
+                altArmed: altArmed,
+                onConsumeStickyMods: onConsumeStickyMods,
+                onSelectionModeChanged: onSelectionModeChanged,
+                onTextCopied: onTextCopied,
+                onToastMessage: onToastMessage,
+                onFontSizeChanged: onFontSizeChanged,
+                onFocusRequested: onFocusRequested,
+                onToggleCtrl: onToggleCtrl,
+                onToggleAlt: onToggleAlt,
+                onClearTerminal: onClearTerminal,
+                onOpenTerminalLink: onOpenTerminalLink,
+                onOpenKittyImage: onOpenKittyImage,
+                terminalViewBox: terminalViewBox,
+                onSizeMismatchChanged: { shown, cols, rows in
+                    if mismatchShown != shown || mismatchCols != cols || mismatchRows != rows {
+                        mismatchShown = shown
+                        mismatchCols = cols
+                        mismatchRows = rows
+                    }
+                }
+            )
+
+            if mismatchShown {
+                Button {
+                    terminalViewBox.view?.takeOverSize()
+                } label: {
+                    HStack(spacing: 4) {
+                        if let peer = peerOwner, !peer.isEmpty {
+                            let prefix = L10n.tr("pane.sized_by_prefix", lang: lang)
+                            let suffix = L10n.tr("pane.sized_by_suffix", lang: lang)
+                            if !prefix.isEmpty {
+                                Text(prefix)
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                            }
+                            Text(peer)
+                                .fontWeight(.medium)
+                                .foregroundStyle(Color(rgb: theme.text))
+                                .lineLimit(1)
+                            if !suffix.isEmpty {
+                                Text(suffix)
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                            }
+                        } else {
+                            Text(L10n.tr("pane.sized_by_other", lang: lang))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                        }
+
+                        Text("·")
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                        Text("\(mismatchCols)×\(mismatchRows)")
+                            .monospacedDigit()
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                        Text("·")
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                        Text(L10n.tr("pane.take_over", lang: lang))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color(rgb: theme.accent))
+                    }
+                    .font(.system(size: 11.5))
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(Color(rgb: theme.dark ? theme.sidebarActive : theme.sidebarHover, alpha: 0.94))
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.75)
+                            )
+                            .shadow(color: Color.black.opacity(theme.dark ? 0.32 : 0.12), radius: 6, y: 2)
+                    )
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
+        }
+    }
+}
+
+private final class WeakTerminalViewBox {
+    weak var view: RettyTerminalUIView?
+}
+
+private struct LiveTerminalUIViewRepresentable: UIViewRepresentable {
+    let pane: OrderedPaneRef
+    let isActive: Bool
+    let resizeEvenWhenInactive: Bool
+    let peerOwner: String?
+    let fitWidth: Bool
+    let smoothScrolling: Bool
+    let copyOnSelect: Bool
+    let selectionActive: Bool
+    let keyboardVisible: Bool
+    let fontSizePt: Float
+    let ctrlArmed: Bool
+    let altArmed: Bool
+    let onConsumeStickyMods: () -> Void
+    let onSelectionModeChanged: (Bool) -> Void
+    let onTextCopied: ((String) -> Void)?
+    let onToastMessage: ((String) -> Void)?
+    let onFontSizeChanged: (Float) -> Void
+    let onFocusRequested: (() -> Void)?
+    let onToggleCtrl: () -> Void
+    let onToggleAlt: () -> Void
+    let onClearTerminal: () -> Void
+    let onOpenTerminalLink: ((DetectedTerminalLink) -> Void)?
+    let onOpenKittyImage: ((UIImage, String) -> Void)?
+    let terminalViewBox: WeakTerminalViewBox
+    let onSizeMismatchChanged: (Bool, Int, Int) -> Void
+
     func makeUIView(context: Context) -> RettyTerminalUIView {
         let v = RettyTerminalUIView(frame: .zero)
         v.onOpenUrl = { url in
             UIApplication.shared.open(url)
         }
+        terminalViewBox.view = v
         return v
     }
 
     func updateUIView(_ v: RettyTerminalUIView, context: Context) {
+        terminalViewBox.view = v
         v.resizeEvenWhenInactive = resizeEvenWhenInactive
+        v.peerOwner = peerOwner
         v.fitWidth = fitWidth
         v.smoothScrolling = smoothScrolling
         v.copyOnSelect = copyOnSelect
@@ -2077,6 +2319,7 @@ struct LiveTerminalView: UIViewRepresentable {
         v.onClearTerminal = onClearTerminal
         v.onOpenTerminalLink = onOpenTerminalLink
         v.onOpenKittyImage = onOpenKittyImage
+        v.onSizeMismatchChanged = onSizeMismatchChanged
         v.syncSelectionActive(selectionActive)
         v.setFontSizePt(CGFloat(fontSizePt))
         v.bind(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId, active: isActive)

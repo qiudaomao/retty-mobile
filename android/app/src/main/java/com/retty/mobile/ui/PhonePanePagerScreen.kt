@@ -364,6 +364,9 @@ fun PhonePanePagerScreen(
                         pane = pane,
                         isActive = active,
                         resizeEvenWhenInactive = false,
+                        peerOwner = host?.blocks?.get(pane.blockId)?.peerOwner,
+                        theme = theme,
+                        lang = lang,
                         smoothScrolling = state.smoothScrolling,
                         copyOnSelect = state.copyOnSelect,
                         selectionActive = state.selectionActive && active,
@@ -451,6 +454,7 @@ fun PhonePanePagerScreen(
                 onToggleCtrl = { viewModel.toggleCtrlArmed() },
                 onToggleAlt = { viewModel.toggleAltArmed() },
                 onSendKey = { keyName, mods ->
+                    activeSurfaceRef[0]?.ensureSizeOwnershipOnInput()
                     val effectiveMods = mods or (if (state.ctrlArmed) 2 else 0) or (if (state.altArmed) 4 else 0)
                     RettyNativeBridge.nativeSendKey(
                         currentPane.hostId,
@@ -477,6 +481,7 @@ fun PhonePanePagerScreen(
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
                     if (!txt.isNullOrEmpty()) {
+                        activeSurfaceRef[0]?.ensureSizeOwnershipOnInput()
                         RettyNativeBridge.nativeSendPaste(
                             currentPane.hostId,
                             currentPane.sessionId,
@@ -832,6 +837,9 @@ fun LiveTerminalSurface(
     pane: OrderedPaneRef,
     isActive: Boolean,
     resizeEvenWhenInactive: Boolean = false,
+    peerOwner: String? = null,
+    theme: ThemePalette,
+    lang: AppLanguage,
     smoothScrolling: Boolean = true,
     copyOnSelect: Boolean = true,
     selectionActive: Boolean = false,
@@ -852,6 +860,9 @@ fun LiveTerminalSurface(
     modifier: Modifier = Modifier,
 ) {
     val viewHolder = remember { arrayOfNulls<TerminalSurfaceView>(1) }
+    var mismatchShown by remember(pane.hostId, pane.blockId) { mutableStateOf(false) }
+    var mismatchCols by remember(pane.hostId, pane.blockId) { mutableStateOf(0) }
+    var mismatchRows by remember(pane.hostId, pane.blockId) { mutableStateOf(0) }
 
     LaunchedEffect(pane.hostId, pane.blockId) {
         launch {
@@ -867,38 +878,100 @@ fun LiveTerminalSurface(
         }
     }
 
-    AndroidView(
-        modifier = modifier.fillMaxSize().clipToBounds(),
-        factory = { ctx ->
-            TerminalSurfaceView(ctx).also { v ->
-                v.setPadding(12, 6, 12, 6)
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                TerminalSurfaceView(ctx).also { v ->
+                    v.setPadding(12, 6, 12, 6)
+                    viewHolder[0] = v
+                    onViewReady?.invoke(v)
+                }
+            },
+            update = { v ->
                 viewHolder[0] = v
                 onViewReady?.invoke(v)
+                v.resizeEvenWhenInactive = resizeEvenWhenInactive
+                v.peerOwner = peerOwner
+                v.smoothScrolling = smoothScrolling
+                v.copyOnSelect = copyOnSelect
+                v.keyboardVisible = keyboardVisible
+                v.fitWidth = fitWidth
+                v.ctrlArmed = ctrlArmed
+                v.altArmed = altArmed
+                v.onConsumeStickyMods = onConsumeStickyMods
+                v.onSelectionModeChanged = onSelectionModeChanged
+                v.onTextCopied = onTextCopied
+                v.onFontSizeChanged = onFontSizeChanged
+                v.onOpenUrl = onOpenUrl
+                v.onOpenTerminalLink = onOpenTerminalLink
+                v.onOpenKittyImage = onOpenKittyImage
+                v.onFocusRequested = onFocusRequested
+                v.onSizeMismatchChanged = { shown, cols, rows ->
+                    mismatchShown = shown
+                    mismatchCols = cols
+                    mismatchRows = rows
+                }
+                v.syncSelectionActive(selectionActive)
+                v.setFontSizeSp(fontSizeSp)
+                v.bind(pane.hostId, pane.sessionId, pane.blockId, active = isActive)
+            },
+        )
+
+        if (mismatchShown) {
+            val pillBg = rgbColor(if (theme.dark) theme.sidebarActive else theme.sidebarHover).copy(alpha = 0.94f)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .border(0.75.dp, rgbColor(theme.borderSubtle), CircleShape)
+                    .clickable { viewHolder[0]?.takeOverSize() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val owner = peerOwner?.takeIf { it.isNotBlank() }
+                if (owner != null) {
+                    val prefix = L10n.tr("pane.sized_by_prefix", lang)
+                    val suffix = L10n.tr("pane.sized_by_suffix", lang)
+                    if (prefix.isNotEmpty()) {
+                        Text(text = prefix, color = rgbColor(theme.textDim), fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    Text(
+                        text = owner,
+                        color = rgbColor(theme.text),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (suffix.isNotEmpty()) {
+                        Text(text = suffix, color = rgbColor(theme.textDim), fontSize = 11.5.sp, maxLines = 1)
+                    }
+                } else {
+                    Text(
+                        text = L10n.tr("pane.sized_by_other", lang),
+                        color = rgbColor(theme.textDim),
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                    )
+                }
+                Text(text = "·", color = rgbColor(theme.textFaint), fontSize = 11.5.sp)
+                Text(text = "${mismatchCols}×${mismatchRows}", color = rgbColor(theme.textDim), fontSize = 11.5.sp)
+                Text(text = "·", color = rgbColor(theme.textFaint), fontSize = 11.5.sp)
+                Text(
+                    text = L10n.tr("pane.take_over", lang),
+                    color = rgbColor(theme.accent),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             }
-        },
-        update = { v ->
-            viewHolder[0] = v
-            onViewReady?.invoke(v)
-            v.resizeEvenWhenInactive = resizeEvenWhenInactive
-            v.smoothScrolling = smoothScrolling
-            v.copyOnSelect = copyOnSelect
-            v.keyboardVisible = keyboardVisible
-            v.fitWidth = fitWidth
-            v.ctrlArmed = ctrlArmed
-            v.altArmed = altArmed
-            v.onConsumeStickyMods = onConsumeStickyMods
-            v.onSelectionModeChanged = onSelectionModeChanged
-            v.onTextCopied = onTextCopied
-            v.onFontSizeChanged = onFontSizeChanged
-            v.onOpenUrl = onOpenUrl
-            v.onOpenTerminalLink = onOpenTerminalLink
-            v.onOpenKittyImage = onOpenKittyImage
-            v.onFocusRequested = onFocusRequested
-            v.syncSelectionActive(selectionActive)
-            v.setFontSizeSp(fontSizeSp)
-            v.bind(pane.hostId, pane.sessionId, pane.blockId, active = isActive)
-        },
-    )
+        }
+    }
 }
 
 /**

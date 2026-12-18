@@ -128,6 +128,11 @@ pub enum MobileCommand {
         session_id: String,
         block_id: String,
     },
+    OwnBlock {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+    },
     RenameSession {
         host_id: String,
         session_id: String,
@@ -604,6 +609,17 @@ impl MobileEngine {
                 block_id,
             } => {
                 self.backend.send(HostCommand::FocusBlock {
+                    host_id,
+                    session_id,
+                    block_id,
+                });
+            }
+            MobileCommand::OwnBlock {
+                host_id,
+                session_id,
+                block_id,
+            } => {
+                self.backend.send(HostCommand::OwnBlock {
                     host_id,
                     session_id,
                     block_id,

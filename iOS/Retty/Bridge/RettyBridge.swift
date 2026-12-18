@@ -18,6 +18,23 @@ final class RettyBridge {
 
     private init() {}
 
+    func setDeviceLabel(_ label: String) {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        trimmed.withCString { cLabel in
+            retty_set_device_label(cLabel)
+        }
+    }
+
+    func ownBlock(hostId: String, sessionId: String, blockId: String) {
+        _ = dispatch([
+            "type": "own_block",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ])
+    }
+
     func initialize(dataDir: String, systemDark: Bool) {
         guard !initialized else { return }
         initialized = true
