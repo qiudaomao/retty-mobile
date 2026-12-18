@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -57,7 +58,13 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
@@ -112,6 +119,7 @@ import androidx.compose.ui.unit.sp
 import com.retty.mobile.model.AgentConversationSnapshot
 import com.retty.mobile.model.AgentImageRef
 import com.retty.mobile.model.AgentSessionCandidate
+import com.retty.mobile.model.AgentTaskItem
 import com.retty.mobile.model.AgentToolCall
 import com.retty.mobile.model.AgentTurn
 import com.retty.mobile.model.BlockMetaState
@@ -171,6 +179,7 @@ fun AgentChatView(
     var inspectedGroup by remember(paneKey) { mutableStateOf<TimelineBlock.StepGroup?>(null) }
     var sessionMenuExpanded by remember(paneKey) { mutableStateOf(false) }
     var attachMenuExpanded by remember(paneKey) { mutableStateOf(false) }
+    var tasksExpandedOverride by remember(paneKey) { mutableStateOf<Boolean?>(null) }
 
     val pendingPrompts = remember(paneKey) { mutableStateListOf<PendingUserPrompt>() }
     val expandedTurnIds = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
@@ -870,6 +879,17 @@ fun AgentChatView(
                     }
                 }
             }
+        }
+
+        val liveTasks = snapshot?.tasks.orEmpty()
+        if (liveTasks.isNotEmpty()) {
+            AgentTasksChecklistCard(
+                tasks = liveTasks,
+                expandedOverride = tasksExpandedOverride,
+                onToggleExpanded = { tasksExpandedOverride = it },
+                theme = theme,
+                lang = lang,
+            )
         }
 
         // 4. Bottom Pill Composer (+ Attach, Multiline Input, Hide Keyboard, Send / Stop)
@@ -2197,5 +2217,136 @@ private fun formatDurationShort(secs: Long): String = when {
         val h = secs / 3600L
         val m = (secs % 3600L) / 60L
         if (m == 0L) "${h}h" else "${h}h ${m}m"
+    }
+}
+
+
+@Composable
+private fun AgentTasksChecklistCard(
+    tasks: List<AgentTaskItem>,
+    expandedOverride: Boolean?,
+    onToggleExpanded: (Boolean) -> Unit,
+    theme: ThemePalette,
+    lang: AppLanguage,
+) {
+    val total = tasks.size
+    val doneCount = tasks.count { it.status == "done" || it.status == "skipped" }
+    val activeItem = tasks.firstOrNull { it.status == "in_progress" }
+    val allDone = doneCount == total
+    val expanded = expandedOverride ?: (activeItem != null)
+    val badgeColor = when {
+        allDone -> rgbColor(theme.online)
+        activeItem != null -> rgbColor(theme.accent)
+        else -> rgbColor(theme.textDim)
+    }
+    val headerTitle = when {
+        activeItem != null -> activeItem.activeForm ?: activeItem.title
+        allDone -> L10n.fmt("chat.tasks_all_done", lang, total.toString())
+        else -> L10n.fmt("chat.tasks_title", lang, doneCount.toString(), total.toString())
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(rgbColor(theme.paneHeaderBg))
+            .border(0.7.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(12.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleExpanded(!expanded) }
+                .padding(horizontal = 11.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "$doneCount/$total",
+                color = badgeColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(badgeColor.copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+            Text(
+                text = headerTitle,
+                color = if (activeItem != null) rgbColor(theme.text) else rgbColor(theme.textDim),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                contentDescription = null,
+                tint = rgbColor(theme.textFaint),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+
+        if (expanded) {
+            HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.borderSubtle))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 152.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                tasks.forEach { item ->
+                    val inProg = item.status == "in_progress"
+                    val isDone = item.status == "done" || item.status == "skipped"
+                    val label = if (inProg) (item.activeForm ?: item.title) else item.title
+                    val textColor = when {
+                        inProg -> rgbColor(theme.text)
+                        item.status == "failed" -> rgbColor(theme.error)
+                        isDone -> rgbColor(theme.textFaint)
+                        else -> rgbColor(theme.textDim)
+                    }
+                    val (iconVec, iconTint) = when (item.status) {
+                        "done" -> Icons.Rounded.CheckCircle to rgbColor(theme.online)
+                        "in_progress" -> Icons.Rounded.Adjust to rgbColor(theme.accent)
+                        "failed" -> Icons.Rounded.Cancel to rgbColor(theme.error)
+                        "skipped" -> Icons.Rounded.RemoveCircleOutline to rgbColor(theme.textFaint)
+                        else -> Icons.Rounded.RadioButtonUnchecked to rgbColor(theme.border)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(
+                                if (inProg) rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.14f else 0.09f)
+                                else Color.Transparent,
+                            )
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = iconVec,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = label,
+                            color = textColor,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (inProg) FontWeight.Medium else FontWeight.Normal,
+                            textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

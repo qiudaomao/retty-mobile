@@ -95,6 +95,7 @@ data class UiState(
     val collapsedHosts: Set<String> = emptySet(),
     val smoothScrolling: Boolean = true,
     val copyOnSelect: Boolean = true,
+    val autoSwitchAgentChat: Boolean = false,
     val fitWidthOnPhone: Boolean = true,
     val paneIconCutout: Boolean = true,
     val verticalTabs: Boolean = false,
@@ -299,6 +300,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             systemDark = sysDark,
             smoothScrolling = prefs.getBoolean(KEY_SMOOTH_SCROLL, true),
             copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
+            autoSwitchAgentChat = prefs.getBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, false),
             fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
             paneIconCutout = prefs.getBoolean(KEY_PANE_CUTOUT, true),
             verticalTabs = readVerticalTabsPref(),
@@ -385,6 +387,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             keyStore.hydrateAll(snap.hosts.map { it.id })
         }
         reconcileHostErrorTimers(snap.hosts)
+        reconcileAutoSwitchAgentChat(snap.hosts)
 
         _ui.update { cur ->
             val restore = pendingRestore
@@ -540,6 +543,40 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun setCopyOnSelect(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_COPY_ON_SELECT, enabled).apply()
         _ui.update { it.copy(copyOnSelect = enabled) }
+    }
+
+    fun setAutoSwitchAgentChat(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, enabled).apply()
+        _ui.update { it.copy(autoSwitchAgentChat = enabled) }
+    }
+
+    private val seededAgentHosts = mutableSetOf<String>()
+    private val knownPaneAgents = mutableMapOf<String, String>()
+
+    private fun reconcileAutoSwitchAgentChat(hosts: List<HostState>) {
+        val autoEnabled = _ui.value.autoSwitchAgentChat
+        for (h in hosts) {
+            if (h.status != "online") continue
+            val isFirstLoad = h.id !in seededAgentHosts
+            val currentKeys = mutableSetOf<String>()
+            for ((bid, meta) in h.blocks) {
+                val k = "${h.id}::$bid"
+                currentKeys.add(k)
+                val curKind = meta.agentChatKind
+                val prevKind = knownPaneAgents[k]
+                if (!isFirstLoad && autoEnabled && curKind != null && prevKind == null) {
+                    setAgentChatActive(true, h.id, bid)
+                }
+                if (curKind != null) {
+                    knownPaneAgents[k] = curKind
+                } else {
+                    knownPaneAgents.remove(k)
+                }
+            }
+            val prefix = "${h.id}::"
+            knownPaneAgents.keys.removeAll { it.startsWith(prefix) && it !in currentKeys }
+            seededAgentHosts.add(h.id)
+        }
     }
 
     fun setFitWidthOnPhone(enabled: Boolean) {
@@ -1812,6 +1849,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
 
         private const val KEY_SMOOTH_SCROLL = "smooth_scrolling"
         private const val KEY_COPY_ON_SELECT = "copy_on_select"
+        private const val KEY_AUTO_SWITCH_AGENT_CHAT = "auto_switch_agent_chat"
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"
         private const val KEY_PANE_CUTOUT = "pane_icon_cutout"
         private const val KEY_VERTICAL_TABS = "vertical_tabs"

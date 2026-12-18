@@ -219,3 +219,8 @@
 "chat.quick_confirm" = "Confirm";
 "chat.quick_yes" = "Yes";
 "chat.quick_no" = "No";
+
+"settings.auto_switch_agent_chat" = "Auto-switch to Chat Mode";
+"settings.auto_switch_agent_chat_sub" = "Automatically open Chat UI when Claude Code, Codex, or Antigravity starts in a pane";
+"chat.tasks_title" = "Tasks (%@/%@)";
+"chat.tasks_all_done" = "All %@ tasks completed";

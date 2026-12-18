@@ -207,6 +207,18 @@ struct AgentTurn: Codable, Identifiable, Equatable {
     }
 }
 
+struct AgentTaskItem: Codable, Identifiable, Equatable {
+    let id: String
+    let title: String
+    let activeForm: String?
+    let status: String // "pending" | "in_progress" | "done" | "skipped" | "failed"
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, status
+        case activeForm = "active_form"
+    }
+}
+
 struct AgentConversationSnapshot: Codable, Equatable {
     let sessionId: String
     let sessionPath: String
@@ -220,9 +232,10 @@ struct AgentConversationSnapshot: Codable, Equatable {
     let turns: [AgentTurn]
     let availableSessions: [AgentSessionCandidate]
     let liveTailLines: [String]
+    let tasks: [AgentTaskItem]
 
     enum CodingKeys: String, CodingKey {
-        case agent, driver, title, model, cwd, turns
+        case agent, driver, title, model, cwd, turns, tasks
         case sessionId = "session_id"
         case sessionPath = "session_path"
         case fileBytes = "file_bytes"
@@ -245,6 +258,7 @@ struct AgentConversationSnapshot: Codable, Equatable {
         turns = (try? c.decode([AgentTurn].self, forKey: .turns)) ?? []
         availableSessions = (try? c.decode([AgentSessionCandidate].self, forKey: .availableSessions)) ?? []
         liveTailLines = (try? c.decode([String].self, forKey: .liveTailLines)) ?? []
+        tasks = (try? c.decode([AgentTaskItem].self, forKey: .tasks)) ?? []
     }
 
     var agentDisplayName: String {

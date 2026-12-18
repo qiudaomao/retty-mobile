@@ -219,3 +219,8 @@
 "chat.quick_confirm" = "确认";
 "chat.quick_yes" = "同意";
 "chat.quick_no" = "拒绝";
+
+"settings.auto_switch_agent_chat" = "自动切换为 Agent 对话模式";
+"settings.auto_switch_agent_chat_sub" = "检测到窗格内新启动 Claude Code、Codex 或 Antigravity 时自动切换为对话视图";
+"chat.tasks_title" = "任务清单 (%@/%@)";
+"chat.tasks_all_done" = "全部 %@ 项任务已完成";

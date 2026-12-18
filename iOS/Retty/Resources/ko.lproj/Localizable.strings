@@ -219,3 +219,8 @@
 "chat.quick_confirm" = "확인";
 "chat.quick_yes" = "예";
 "chat.quick_no" = "아니요";
+
+"settings.auto_switch_agent_chat" = "채팅 모드 자동 전환";
+"settings.auto_switch_agent_chat_sub" = "패널에서 Claude Code, Codex 또는 Antigravity가 새로 시작되면 자동으로 채팅 UI로 전환";
+"chat.tasks_title" = "작업 (%@/%@)";
+"chat.tasks_all_done" = "%@개 작업 모두 완료";

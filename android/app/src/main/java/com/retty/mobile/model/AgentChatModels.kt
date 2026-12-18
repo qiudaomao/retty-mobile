@@ -196,6 +196,22 @@ data class AgentTurn(
     }
 }
 
+data class AgentTaskItem(
+    val id: String,
+    val title: String,
+    val activeForm: String?,
+    val status: String, // "pending" | "in_progress" | "done" | "skipped" | "failed"
+) {
+    companion object {
+        fun fromJson(o: JSONObject): AgentTaskItem = AgentTaskItem(
+            id = o.optString("id"),
+            title = o.optString("title"),
+            activeForm = o.optStringOrNull("active_form"),
+            status = o.optString("status", "pending"),
+        )
+    }
+}
+
 data class AgentConversationSnapshot(
     val sessionId: String,
     val sessionPath: String,
@@ -209,6 +225,7 @@ data class AgentConversationSnapshot(
     val turns: List<AgentTurn>,
     val availableSessions: List<AgentSessionCandidate>,
     val liveTailLines: List<String>,
+    val tasks: List<AgentTaskItem>,
 ) {
     val agentDisplayName: String
         get() = when (agent) {
@@ -231,6 +248,7 @@ data class AgentConversationSnapshot(
             val o = JSONObject(raw)
             val turns = o.optJSONArray("turns").toObjectList { AgentTurn.fromJson(it) }
             val sessions = o.optJSONArray("available_sessions").toObjectList { AgentSessionCandidate.fromJson(it) }
+            val tasks = o.optJSONArray("tasks").toObjectList { AgentTaskItem.fromJson(it) }
             val tailArr = o.optJSONArray("live_tail_lines")
             val tail = if (tailArr != null) {
                 (0 until tailArr.length()).mapNotNull { i -> tailArr.optString(i).takeIf { it.isNotBlank() } }
@@ -250,6 +268,7 @@ data class AgentConversationSnapshot(
                 turns = turns,
                 availableSessions = sessions,
                 liveTailLines = tail,
+                tasks = tasks,
             )
         }
     }

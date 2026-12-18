@@ -1107,6 +1107,14 @@ fun SettingsBottomSheet(
                 )
                 SettingsDivider(theme)
                 SettingsToggleRow(
+                    title = L10n.tr("settings.auto_switch_agent_chat", lang),
+                    subtitle = L10n.tr("settings.auto_switch_agent_chat_sub", lang),
+                    checked = state.autoSwitchAgentChat,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setAutoSwitchAgentChat(it) },
+                )
+                SettingsDivider(theme)
+                SettingsToggleRow(
                     title = L10n.tr("settings.fit_width", lang),
                     subtitle = L10n.tr("settings.fit_width_sub", lang),
                     checked = state.fitWidthOnPhone,

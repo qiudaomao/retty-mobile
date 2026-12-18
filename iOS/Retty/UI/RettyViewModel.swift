@@ -170,6 +170,15 @@ final class RettyViewModel: ObservableObject {
             pushPreferencesToICloudIfNeeded()
         }
     }
+    @Published var autoSwitchAgentChat: Bool = {
+        UserDefaults.standard.bool(forKey: "retty.autoSwitchAgentChat")
+    }() {
+        didSet {
+            UserDefaults.standard.set(autoSwitchAgentChat, forKey: "retty.autoSwitchAgentChat")
+        }
+    }
+    private var seededAgentHosts: Set<String> = []
+    private var knownPaneAgents: [String: String] = [:]
     @Published var appLanguage: AppLanguage = L10n.currentLanguage {
         didSet {
             L10n.currentLanguage = appLanguage
@@ -503,6 +512,30 @@ final class RettyViewModel: ObservableObject {
 
         workspace = ws
         updateHostDisconnectTimers(hosts: ws.hosts)
+
+        // Auto-switch newly started agent panes into Chat mode when enabled (non-fighting:
+        // only triggers on transition nil -> agent or newly created agent pane after initial host seed).
+        for h in ws.hosts where h.status == "online" {
+            let isFirstLoad = !seededAgentHosts.contains(h.id)
+            var currentKeys = Set<String>()
+            for (bid, meta) in h.blocks {
+                let k = self.agentChatKey(hostId: h.id, blockId: bid)
+                currentKeys.insert(k)
+                let curKind = meta.agentChatKind
+                let prevKind = knownPaneAgents[k]
+                if !isFirstLoad && autoSwitchAgentChat && curKind != nil && prevKind == nil {
+                    setAgentChatActive(true, hostId: h.id, blockId: bid)
+                }
+                if let curKind {
+                    knownPaneAgents[k] = curKind
+                } else {
+                    knownPaneAgents.removeValue(forKey: k)
+                }
+            }
+            let prefix = "\(h.id)::"
+            knownPaneAgents = knownPaneAgents.filter { !$0.key.hasPrefix(prefix) || currentKeys.contains($0.key) }
+            seededAgentHosts.insert(h.id)
+        }
 
         // Attempt to resume the exact host / session / tab / pane from before app close
         if let target = pendingRestore {

@@ -249,6 +249,7 @@ struct AgentChatView: View {
     @State private var showPhotoPicker: Bool = false
     @State private var showFileImporter: Bool = false
     @State private var showScrollToBottom: Bool = false
+    @State private var tasksExpandedOverride: Bool? = nil
 
     private var isWorking: Bool {
         (blockMeta?.statusState ?? pane.statusState) == "working"
@@ -324,6 +325,10 @@ struct AgentChatView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if let tasks = store.snapshot?.tasks, !tasks.isEmpty {
+                tasksChecklistCard(tasks)
+            }
 
             chatComposerBar
         }
@@ -422,6 +427,131 @@ struct AgentChatView: View {
                 )
                 onToast(L10n.tr("chat.attachment_sent", lang: lang))
             }
+        }
+    }
+
+    // MARK: - Collapsible Live Tasks / Steps Card
+
+    @ViewBuilder
+    private func tasksChecklistCard(_ tasks: [AgentTaskItem]) -> some View {
+        let total = tasks.count
+        let doneCount = tasks.filter { $0.status == "done" || $0.status == "skipped" }.count
+        let activeItem = tasks.first { $0.status == "in_progress" }
+        let allDone = doneCount == total
+        let expanded = tasksExpandedOverride ?? (activeItem != nil)
+        let badgeColor = allDone
+            ? Color(rgb: theme.online)
+            : (activeItem != nil ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
+        let headerTitle: String = {
+            if let cur = activeItem {
+                return cur.activeForm ?? cur.title
+            } else if allDone {
+                return L10n.fmt("chat.tasks_all_done", lang: lang, "\(total)")
+            } else {
+                return L10n.fmt("chat.tasks_title", lang: lang, "\(doneCount)", "\(total)")
+            }
+        }()
+
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    tasksExpandedOverride = !expanded
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("\(doneCount)/\(total)")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(badgeColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(badgeColor.opacity(theme.dark ? 0.22 : 0.14)))
+
+                    Text(headerTitle)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(activeItem != nil ? Color(rgb: theme.text) : Color(rgb: theme.textDim))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(rgb: theme.textFaint))
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                Divider().overlay(Color(rgb: theme.borderSubtle))
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(tasks) { item in
+                            let inProg = item.status == "in_progress"
+                            let isDone = item.status == "done" || item.status == "skipped"
+                            let label = inProg ? (item.activeForm ?? item.title) : item.title
+                            HStack(spacing: 8) {
+                                taskStatusIcon(item.status)
+                                Text(label)
+                                    .font(.system(size: 12.5, weight: inProg ? .medium : .regular))
+                                    .foregroundStyle(
+                                        inProg ? Color(rgb: theme.text)
+                                        : (item.status == "failed" ? Color(rgb: theme.error)
+                                           : (isDone ? Color(rgb: theme.textFaint) : Color(rgb: theme.textDim)))
+                                    )
+                                    .strikethrough(isDone)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(inProg ? Color(rgb: theme.accent).opacity(theme.dark ? 0.14 : 0.09) : .clear)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 7)
+                }
+                .frame(maxHeight: 152)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(rgb: theme.paneHeaderBg))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.7)
+                )
+        )
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private func taskStatusIcon(_ status: String) -> some View {
+        switch status {
+        case "done":
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(rgb: theme.online))
+        case "in_progress":
+            Image(systemName: "circle.inset.filled")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(rgb: theme.accent))
+        case "failed":
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(rgb: theme.error))
+        case "skipped":
+            Image(systemName: "minus.circle")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(rgb: theme.textFaint))
+        default:
+            Image(systemName: "circle")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(rgb: theme.border))
         }
     }
 

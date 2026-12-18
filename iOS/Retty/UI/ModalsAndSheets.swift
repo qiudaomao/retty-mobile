@@ -784,6 +784,19 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    Toggle(isOn: $vm.autoSwitchAgentChat) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.auto_switch_agent_chat", lang: lang))
+                                Text(L10n.tr("settings.auto_switch_agent_chat_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "bubble.left.and.text.bubble.right.fill", color: .purple)
+                        }
+                    }
+
                     Toggle(isOn: $vm.fitWidthOnPhone) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {

@@ -219,3 +219,8 @@
 "chat.quick_confirm" = "確定";
 "chat.quick_yes" = "はい";
 "chat.quick_no" = "いいえ";
+
+"settings.auto_switch_agent_chat" = "チャットモードへ自動切替";
+"settings.auto_switch_agent_chat_sub" = "ペインで Claude Code・Codex・Antigravity が新規起動したら自動的にチャット UI へ切替";
+"chat.tasks_title" = "タスク (%@/%@)";
+"chat.tasks_all_done" = "全 %@ 件のタスクが完了";
