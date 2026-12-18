@@ -652,9 +652,9 @@ struct SettingsSheet: View {
                                 let selected = (t.dark && ws.darkTheme == t.id) || (!t.dark && ws.lightTheme == t.id)
                                 ThemePreviewCard(palette: t, selected: selected, accentRgb: theme.accent) {
                                     if t.dark {
-                                        vm.setAppearance("dark", lightTheme: ws.lightTheme, darkTheme: t.id)
+                                        vm.setAppearance(ws.appearance, lightTheme: ws.lightTheme, darkTheme: t.id)
                                     } else {
-                                        vm.setAppearance("light", lightTheme: t.id, darkTheme: ws.darkTheme)
+                                        vm.setAppearance(ws.appearance, lightTheme: t.id, darkTheme: ws.darkTheme)
                                     }
                                 }
                             }

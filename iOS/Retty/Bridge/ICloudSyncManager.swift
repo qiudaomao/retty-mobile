@@ -20,11 +20,15 @@ struct SyncedPreferences: Codable, Equatable {
     let lightTheme: String
     let darkTheme: String
     let fontSize: Float
+    let phoneFontSize: Float?
+    let tabletFontSize: Float?
     let smoothScrolling: Bool
     let copyOnSelect: Bool?
     let fitWidthOnPhone: Bool
     let paneIconCutout: Bool
     let verticalTabs: Bool?
+    let phoneVerticalTabs: Bool?
+    let tabletVerticalTabs: Bool?
     let workingIconEffect: String
     let appLanguage: String
     let customShortcuts: [String: String]

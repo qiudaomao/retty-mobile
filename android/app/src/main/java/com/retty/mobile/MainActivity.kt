@@ -180,6 +180,9 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
         // < 700dp  -> 2-level phone layout (Level 1 Sessions Home <-> Level 2 swipeable Pane Pager)
         // >= 700dp -> Exact macOS 3-level tablet layout (Sidebar + Capsule Tabs + Split Panes)
         val isCompact = maxWidth < 700.dp
+        LaunchedEffect(isCompact) {
+            viewModel.setFormFactorCompact(isCompact)
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (isCompact) {

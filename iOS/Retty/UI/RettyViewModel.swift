@@ -142,11 +142,31 @@ final class RettyViewModel: ObservableObject {
             pushPreferencesToICloudIfNeeded()
         }
     }
+    private static var isTabletDevice: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    private static var formFactorPrefix: String {
+        isTabletDevice ? "tablet" : "phone"
+    }
+
+    private static var verticalTabsKey: String {
+        "retty.\(formFactorPrefix).verticalTabs"
+    }
+
+    private static var fontSizeKey: String {
+        "retty.\(formFactorPrefix).fontSize"
+    }
+
     @Published var verticalTabs: Bool = {
-        UserDefaults.standard.bool(forKey: "retty.verticalTabs")
+        let key = RettyViewModel.verticalTabsKey
+        if UserDefaults.standard.object(forKey: key) != nil {
+            return UserDefaults.standard.bool(forKey: key)
+        }
+        return UserDefaults.standard.bool(forKey: "retty.verticalTabs")
     }() {
         didSet {
-            UserDefaults.standard.set(verticalTabs, forKey: "retty.verticalTabs")
+            UserDefaults.standard.set(verticalTabs, forKey: Self.verticalTabsKey)
             pushPreferencesToICloudIfNeeded()
         }
     }
@@ -271,6 +291,14 @@ final class RettyViewModel: ObservableObject {
         try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
 
         RettyBridge.shared.initialize(dataDir: dataDir.path, systemDark: systemDark)
+
+        // Restore this device form-factor's saved font size (`retty.phone.fontSize` / `retty.tablet.fontSize`)
+        if UserDefaults.standard.object(forKey: Self.fontSizeKey) != nil {
+            let savedFont = UserDefaults.standard.float(forKey: Self.fontSizeKey)
+            if savedFont >= 9 && savedFont <= 28 {
+                _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": savedFont])
+            }
+        }
 
         RettyBridge.shared.workspaceChanged
             .debounce(for: .milliseconds(30), scheduler: DispatchQueue.main)
@@ -1025,6 +1053,7 @@ final class RettyViewModel: ObservableObject {
     }
 
     func setFontSize(_ size: Float) {
+        UserDefaults.standard.set(size, forKey: Self.fontSizeKey)
         _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": size])
         refreshWorkspace()
         pushPreferencesToICloudIfNeeded()
@@ -1505,23 +1534,37 @@ final class RettyViewModel: ObservableObject {
     }
 
     // MARK: - iCloud Sync (Hosts, Keychain Credentials & Preferences)
-    func pushPreferencesToICloudIfNeeded() {
-        guard iCloudSyncEnabled, !isApplyingCloudSync else { return }
-        let prefs = SyncedPreferences(
+    private func buildSyncedPreferences(existingCloud: SyncedPreferences?, now: TimeInterval) -> SyncedPreferences {
+        let isPad = Self.isTabletDevice
+        let phoneFont = isPad ? existingCloud?.phoneFontSize : workspace.fontSize
+        let tabletFont = isPad ? workspace.fontSize : existingCloud?.tabletFontSize
+        let phoneVTabs = isPad ? existingCloud?.phoneVerticalTabs : verticalTabs
+        let tabletVTabs = isPad ? verticalTabs : existingCloud?.tabletVerticalTabs
+        return SyncedPreferences(
             appearance: workspace.appearance,
             lightTheme: workspace.lightTheme,
             darkTheme: workspace.darkTheme,
-            fontSize: workspace.fontSize,
+            fontSize: existingCloud?.fontSize ?? workspace.fontSize,
+            phoneFontSize: phoneFont,
+            tabletFontSize: tabletFont,
             smoothScrolling: smoothScrolling,
             copyOnSelect: copyOnSelect,
             fitWidthOnPhone: fitWidthOnPhone,
             paneIconCutout: paneIconCutout,
-            verticalTabs: verticalTabs,
+            verticalTabs: existingCloud?.verticalTabs ?? verticalTabs,
+            phoneVerticalTabs: phoneVTabs,
+            tabletVerticalTabs: tabletVTabs,
             workingIconEffect: workingIconEffect.rawValue,
             appLanguage: appLanguage.rawValue,
             customShortcuts: customShortcuts,
-            updatedAt: Date().timeIntervalSince1970
+            updatedAt: now
         )
+    }
+
+    func pushPreferencesToICloudIfNeeded() {
+        guard iCloudSyncEnabled, !isApplyingCloudSync else { return }
+        let existing = ICloudSyncManager.shared.loadCloudPreferences()
+        let prefs = buildSyncedPreferences(existingCloud: existing, now: Date().timeIntervalSince1970)
         ICloudSyncManager.shared.saveCloudPreferences(prefs)
         lastICloudSync = Date()
     }
@@ -1633,8 +1676,12 @@ final class RettyViewModel: ObservableObject {
             }
         }
 
-        // 2. Merge Preferences
+        // 2. Merge Preferences (phone_* and tablet_* fontSize & verticalTabs remain independent across iPhone & iPad)
+        let isPad = Self.isTabletDevice
         if let cp = ICloudSyncManager.shared.loadCloudPreferences() {
+            let cloudFormFactorVTabs = isPad ? cp.tabletVerticalTabs : cp.phoneVerticalTabs
+            let cloudFormFactorFont = isPad ? cp.tabletFontSize : cp.phoneFontSize
+
             if cp.updatedAt > ICloudSyncManager.shared.localPrefsUpdatedAt + 0.5 {
                 ICloudSyncManager.shared.localPrefsUpdatedAt = cp.updatedAt
                 smoothScrolling = cp.smoothScrolling
@@ -1643,7 +1690,7 @@ final class RettyViewModel: ObservableObject {
                 }
                 fitWidthOnPhone = cp.fitWidthOnPhone
                 paneIconCutout = cp.paneIconCutout
-                if let vt = cp.verticalTabs {
+                if let vt = cloudFormFactorVTabs {
                     verticalTabs = vt
                 }
                 if let eff = WorkingIconEffect(rawValue: cp.workingIconEffect) {
@@ -1665,27 +1712,20 @@ final class RettyViewModel: ObservableObject {
                     ])
                     workspaceChanged = true
                 }
-                if abs(workspace.fontSize - cp.fontSize) > 0.25 {
-                    _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": cp.fontSize])
+                if let targetFont = cloudFormFactorFont, abs(workspace.fontSize - targetFont) > 0.25 {
+                    UserDefaults.standard.set(targetFont, forKey: Self.fontSizeKey)
+                    _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": targetFont])
                     workspaceChanged = true
                 }
             }
+
+            // Backfill this device's prefixed fields if iCloud only has legacy/other-device values
+            if cloudFormFactorVTabs == nil || cloudFormFactorFont == nil {
+                let merged = buildSyncedPreferences(existingCloud: cp, now: max(now, cp.updatedAt))
+                ICloudSyncManager.shared.saveCloudPreferences(merged)
+            }
         } else {
-            let initialPrefs = SyncedPreferences(
-                appearance: workspace.appearance,
-                lightTheme: workspace.lightTheme,
-                darkTheme: workspace.darkTheme,
-                fontSize: workspace.fontSize,
-                smoothScrolling: smoothScrolling,
-                copyOnSelect: copyOnSelect,
-                fitWidthOnPhone: fitWidthOnPhone,
-                paneIconCutout: paneIconCutout,
-                verticalTabs: verticalTabs,
-                workingIconEffect: workingIconEffect.rawValue,
-                appLanguage: appLanguage.rawValue,
-                customShortcuts: customShortcuts,
-                updatedAt: now
-            )
+            let initialPrefs = buildSyncedPreferences(existingCloud: nil, now: now)
             ICloudSyncManager.shared.saveCloudPreferences(initialPrefs)
         }
 

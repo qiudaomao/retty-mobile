@@ -981,9 +981,9 @@ fun SettingsBottomSheet(
                                     accent = rgbColor(theme.accent),
                                     onClick = {
                                         if (t.dark) {
-                                            viewModel.setAppearance("dark", ws.lightTheme, t.id)
+                                            viewModel.setAppearance(ws.appearance, ws.lightTheme, t.id)
                                         } else {
-                                            viewModel.setAppearance("light", t.id, ws.darkTheme)
+                                            viewModel.setAppearance(ws.appearance, t.id, ws.darkTheme)
                                         }
                                     },
                                     modifier = Modifier.weight(1f),

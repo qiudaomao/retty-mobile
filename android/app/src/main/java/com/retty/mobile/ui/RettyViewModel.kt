@@ -222,6 +222,42 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var isCompactFormFactor: Boolean = (app.resources.configuration.smallestScreenWidthDp < 600)
+
+    private fun formFactorPrefix(): String = if (isCompactFormFactor) "phone" else "tablet"
+    private fun verticalTabsPrefKey(): String = "${formFactorPrefix()}_$KEY_VERTICAL_TABS"
+    private fun fontSizePrefKey(): String = "${formFactorPrefix()}_$KEY_FONT_SIZE"
+
+    private fun readVerticalTabsPref(): Boolean {
+        val prefixed = verticalTabsPrefKey()
+        return if (prefs.contains(prefixed)) {
+            prefs.getBoolean(prefixed, false)
+        } else {
+            prefs.getBoolean(KEY_VERTICAL_TABS, false)
+        }
+    }
+
+    private fun applySavedFontSizeForFormFactor() {
+        val key = fontSizePrefKey()
+        if (prefs.contains(key)) {
+            val saved = prefs.getFloat(key, 13f).coerceIn(9f, 28f)
+            if (kotlin.math.abs(_ui.value.workspace.fontSize - saved) > 0.2f) {
+                dispatch(JSONObject().put("type", "set_font_size").put("font_size", saved.toDouble()))
+            }
+        }
+    }
+
+    fun setFormFactorCompact(compact: Boolean) {
+        if (isCompactFormFactor == compact) {
+            applySavedFontSizeForFormFactor()
+            return
+        }
+        isCompactFormFactor = compact
+        val vt = readVerticalTabsPref()
+        _ui.update { it.copy(verticalTabs = vt) }
+        applySavedFontSizeForFormFactor()
+    }
+
     private fun loadInitialUiState(app: Application): UiState {
         val sysDark = isSystemDark(app)
         val lang = AppLanguage.fromCode(prefs.getString(KEY_LANGUAGE, null))
@@ -233,7 +269,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
             fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
             paneIconCutout = prefs.getBoolean(KEY_PANE_CUTOUT, true),
-            verticalTabs = prefs.getBoolean(KEY_VERTICAL_TABS, false),
+            verticalTabs = readVerticalTabsPref(),
             workingIconEffect = glow,
             appLanguage = lang,
             customShortcuts = customShortcuts,
@@ -483,7 +519,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setVerticalTabs(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_VERTICAL_TABS, enabled).apply()
+        prefs.edit().putBoolean(verticalTabsPrefKey(), enabled).apply()
         _ui.update { it.copy(verticalTabs = enabled) }
     }
 
@@ -1228,7 +1264,9 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setFontSize(sp: Float) {
-        dispatch(JSONObject().put("type", "set_font_size").put("font_size", sp.toDouble()))
+        val clamped = sp.coerceIn(9f, 28f)
+        prefs.edit().putFloat(fontSizePrefKey(), clamped).apply()
+        dispatch(JSONObject().put("type", "set_font_size").put("font_size", clamped.toDouble()))
     }
 
     fun openWaitingSheet(show: Boolean) = _ui.update { it.copy(showWaitingSheet = show) }
@@ -1682,6 +1720,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"
         private const val KEY_PANE_CUTOUT = "pane_icon_cutout"
         private const val KEY_VERTICAL_TABS = "vertical_tabs"
+        private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_WORKING_GLOW = "working_icon_effect"
         private const val KEY_LANGUAGE = "app_language"
         private const val KEY_SHORTCUT_PREFIX = "shortcut_"
