@@ -19,6 +19,38 @@ ARCHIVE_PATH="$ARCHIVE_DIR/Retty.xcarchive"
 EXPORT_DIR="$ARCHIVE_DIR/export"
 EXPORT_OPTIONS="$ARCHIVE_DIR/ExportOptions.plist"
 
+# Optional App Store Connect API key config (avoids expiring Xcode-Token / login keychain prompts).
+# Expected in ~/.appstoreconnect/config.env or environment:
+#   ASC_KEY_ID=<10-char key id>
+#   ASC_ISSUER_ID=<issuer uuid>
+#   ASC_KEY_PATH=~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8  (optional default)
+ASC_CONFIG_FILE="${ASC_CONFIG_FILE:-$HOME/.appstoreconnect/config.env}"
+if [ -f "$ASC_CONFIG_FILE" ]; then
+  # Preserve explicitly passed env vars if set
+  _ENV_ASC_KEY_ID="${ASC_KEY_ID:-}"
+  _ENV_ASC_ISSUER_ID="${ASC_ISSUER_ID:-}"
+  _ENV_ASC_KEY_PATH="${ASC_KEY_PATH:-}"
+  # shellcheck disable=SC1090
+  source "$ASC_CONFIG_FILE"
+  [ -n "$_ENV_ASC_KEY_ID" ] && ASC_KEY_ID="$_ENV_ASC_KEY_ID"
+  [ -n "$_ENV_ASC_ISSUER_ID" ] && ASC_ISSUER_ID="$_ENV_ASC_ISSUER_ID"
+  [ -n "$_ENV_ASC_KEY_PATH" ] && ASC_KEY_PATH="$_ENV_ASC_KEY_PATH"
+fi
+
+ASC_AUTH_ARGS=()
+if [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+  ASC_KEY_PATH="${ASC_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8}"
+  if [ ! -f "$ASC_KEY_PATH" ]; then
+    echo "App Store Connect API key not found at $ASC_KEY_PATH" >&2
+    exit 1
+  fi
+  ASC_AUTH_ARGS=(
+    -authenticationKeyPath "$ASC_KEY_PATH"
+    -authenticationKeyID "$ASC_KEY_ID"
+    -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+  )
+fi
+
 DO_BUILD_RUST=0
 DO_ARCHIVE=1
 DO_UPLOAD=1
@@ -58,6 +90,7 @@ if [ "$DO_ARCHIVE" -eq 1 ]; then
     -destination "generic/platform=iOS" \
     -archivePath "$ARCHIVE_PATH" \
     -allowProvisioningUpdates \
+    ${ASC_AUTH_ARGS[@]+"${ASC_AUTH_ARGS[@]}"} \
     archive
 
   APP_PLIST="$ARCHIVE_PATH/Products/Applications/Retty.app/Info.plist"
@@ -107,10 +140,14 @@ EOF
   rm -rf "$EXPORT_DIR"
   echo ""
   echo "=== Uploading archive to App Store Connect / TestFlight ==="
+  if [ "${#ASC_AUTH_ARGS[@]}" -gt 0 ]; then
+    echo "Using App Store Connect API key ($ASC_KEY_ID)"
+  fi
   xcodebuild \
     -exportArchive \
     -archivePath "$ARCHIVE_PATH" \
     -exportPath "$EXPORT_DIR" \
     -exportOptionsPlist "$EXPORT_OPTIONS" \
-    -allowProvisioningUpdates
+    -allowProvisioningUpdates \
+    ${ASC_AUTH_ARGS[@]+"${ASC_AUTH_ARGS[@]}"}
 fi
