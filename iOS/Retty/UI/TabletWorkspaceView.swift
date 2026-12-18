@@ -283,18 +283,31 @@ struct TabletWorkspaceView: View {
     @ObservedObject var vm: RettyViewModel
     @StateObject private var dragState = TabletDragState()
     @State private var keyboardBottomInset: CGFloat = 0
+    @State private var trailingSafeArea: CGFloat = 0
+    @State private var duoFilterExpanded: Bool = false
 
     var body: some View {
         let theme = vm.theme
         let host = vm.activeHost
         let session = vm.activeSession
         let activeWindow = vm.activeWindow
+        // On iPhone Duo unfolded landscape, iOS reserves a ~76pt right-side column for the
+        // clock/Wi-Fi ring. Reuse that right rail for Eye, Action (⌘), Filter, and Settings
+        // so the sidebar stays uncluttered and the terminal never collides with the status ring.
+        let useRightUtilityRail = trailingSafeArea > 40
+        let waitingCount = vm.workspace.waitingItems.filter { $0.state == "blocked" || $0.state == "error" }.count
 
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
                 if vm.sidebarVisibleOnTablet {
-                    SidebarView(vm: vm, isCompact: false)
-                        .frame(width: 264)
+                    SidebarView(
+                        vm: vm,
+                        isCompact: false,
+                        useRightUtilityRail: useRightUtilityRail,
+                        filterBarExpanded: $duoFilterExpanded
+                    )
+                    .frame(width: 264)
+                    .ignoresSafeArea(.container, edges: .bottom)
                 }
 
                 VStack(spacing: 0) {
@@ -304,7 +317,8 @@ struct TabletWorkspaceView: View {
                             dragState: dragState,
                             host: host,
                             session: session,
-                            activeWindow: activeWindow
+                            activeWindow: activeWindow,
+                            hideActionButton: useRightUtilityRail
                         )
                     }
 
@@ -491,11 +505,98 @@ struct TabletWorkspaceView: View {
                         }
                     }
                 }
-                .padding(6)
+                .padding(.top, 6)
+                .padding(.leading, 6)
+                .padding(.trailing, useRightUtilityRail ? 2 : 6)
+                .padding(.bottom, keyboardBottomInset > 0 ? 6 : 8)
             }
             .padding(.bottom, keyboardBottomInset)
+            .ignoresSafeArea(.container, edges: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .background(Color(rgb: theme.workspaceBg))
+            }
+
+            if useRightUtilityRail {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    VStack(spacing: 14) {
+                        Spacer(minLength: 112)
+
+                        // Eye (Waiting & Activity)
+                        Button {
+                            vm.waitingSheetOpen = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "eye")
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundStyle(waitingCount > 0 ? Color(rgb: theme.blocked) : Color(rgb: theme.text))
+                                if waitingCount > 0 {
+                                    Circle()
+                                        .fill(Color(rgb: theme.blocked))
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: 4, y: -3)
+                                }
+                            }
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .rettyGlassCircle()
+
+                        // Action Menu (⌘)
+                        Button {
+                            vm.toggleActionMenu()
+                        } label: {
+                            Image(systemName: "command")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(vm.actionMenuOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .rettyGlassCircle()
+
+                        // Filter / Search sessions
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                if !vm.sidebarVisibleOnTablet {
+                                    vm.sidebarVisibleOnTablet = true
+                                    duoFilterExpanded = true
+                                } else if duoFilterExpanded || !vm.sidebarFilter.isEmpty {
+                                    vm.sidebarFilter = ""
+                                    duoFilterExpanded = false
+                                } else {
+                                    duoFilterExpanded = true
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle((duoFilterExpanded || !vm.sidebarFilter.isEmpty) ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .rettyGlassCircle()
+
+                        // Settings
+                        Button {
+                            vm.settingsSheetOpen = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.text))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .rettyGlassCircle()
+                    }
+                    .frame(width: trailingSafeArea)
+                    .padding(.bottom, max(keyboardBottomInset + 10, 16))
+                }
+                .ignoresSafeArea(.container, edges: [.trailing, .bottom])
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
 
             // Live Drag-and-Drop Overlay (insertion bar, pane drop-zone highlight, floating ghost pill)
@@ -549,6 +650,13 @@ struct TabletWorkspaceView: View {
         .coordinateSpace(name: "RettyTabletWorkspace")
         .onPreferenceChange(TabFramePreferenceKey.self) { dragState.tabFrames = $0 }
         .onPreferenceChange(PaneFramePreferenceKey.self) { dragState.paneFrames = $0 }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { trailingSafeArea = geo.safeAreaInsets.trailing }
+                    .onChange(of: geo.safeAreaInsets.trailing) { trailingSafeArea = $0 }
+            }
+        )
         .background(Color(rgb: theme.workspaceBg).ignoresSafeArea())
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             updateKeyboardInset(from: note)
@@ -583,7 +691,6 @@ struct TabletWorkspaceView: View {
             .flatMap(\.windows)
             .first { $0.isKeyWindow }
         let winBounds = keyWindow?.bounds ?? UIScreen.main.bounds
-        let safeBottom = keyWindow?.safeAreaInsets.bottom ?? 0
         let localEnd: CGRect = keyWindow?.convert(endFrame, from: nil) ?? endFrame
         // Ignore floating mini iPad keyboards that do not dock along the bottom edge
         let isFloatingKeyboard = localEnd.width > 0 && localEnd.width < winBounds.width * 0.85
@@ -591,7 +698,7 @@ struct TabletWorkspaceView: View {
         if !isFloatingKeyboard, let win = keyWindow, effectiveMinY < winBounds.height - 1 {
             effectiveMinY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: effectiveMinY)
         }
-        let overlap = isFloatingKeyboard ? 0 : max(0, (winBounds.height - safeBottom) - effectiveMinY)
+        let overlap = isFloatingKeyboard ? 0 : max(0, winBounds.height - effectiveMinY)
         guard abs(overlap - keyboardBottomInset) > 0.5 else { return }
         withAnimation(.easeOut(duration: max(dur, 0.05))) {
             keyboardBottomInset = overlap
@@ -605,10 +712,9 @@ struct TabletWorkspaceView: View {
             .first(where: { $0.isKeyWindow })
         else { return }
         let winH = win.bounds.height
-        let safeBottom = win.safeAreaInsets.bottom
         let topY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: winH)
         guard topY < winH - 1 else { return }
-        let needed = max(0, (winH - safeBottom) - topY)
+        let needed = max(0, winH - topY)
         if needed > keyboardBottomInset + 0.5 {
             withAnimation(.easeOut(duration: 0.12)) {
                 keyboardBottomInset = needed
@@ -623,6 +729,7 @@ private struct TabletTabBarView: View {
     let host: HostState?
     let session: SessionState?
     let activeWindow: WindowViewState?
+    var hideActionButton: Bool = false
 
     var body: some View {
         let theme = vm.theme
@@ -641,17 +748,19 @@ private struct TabletTabBarView: View {
         HStack(spacing: 8) {
             if !vm.sidebarVisibleOnTablet {
                 HStack(spacing: 6) {
-                    Button {
-                        vm.toggleActionMenu()
-                    } label: {
-                        Image(systemName: "command")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(vm.actionMenuOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
-                            .frame(width: 34, height: 34)
-                            .contentShape(Circle())
+                    if !hideActionButton {
+                        Button {
+                            vm.toggleActionMenu()
+                        } label: {
+                            Image(systemName: "command")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(vm.actionMenuOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                                .frame(width: 34, height: 34)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .rettyGlassCircle()
                     }
-                    .buttonStyle(.plain)
-                    .rettyGlassCircle()
 
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) {

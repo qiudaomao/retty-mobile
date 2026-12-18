@@ -286,77 +286,15 @@ struct PhoneSessionsView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            if #available(iOS 26.0, *) {
-                ToolbarItem(placement: .topBarLeading) {
-                    phoneTitleHeader(theme: theme)
-                }
-                .sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement: .topBarLeading) {
-                    phoneTitleHeader(theme: theme)
-                }
-            }
-        }
-        // Floating Apple Mail-style Liquid Glass bottom bar: [Eye] [Search pill] [Settings]
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 10) {
-                Button {
-                    vm.waitingSheetOpen = true
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        RettyIcons.eye(
-                            color: waitingCount > 0 ? Color(rgb: theme.blocked) : Color(rgb: theme.text),
-                            size: 20
-                        )
-                        if waitingCount > 0 {
-                            Circle()
-                                .fill(Color(rgb: theme.blocked))
-                                .frame(width: 7, height: 7)
-                                .offset(x: 3, y: -2)
-                        }
-                    }
-                    .frame(width: 48, height: 48)
-                    .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .rettyGlassCircle()
-
-                HStack(spacing: 10) {
-                    RettyIcons.search(color: Color(rgb: theme.textDim), size: 17)
-                    TextField(L10n.tr("common.search", lang: lang), text: $vm.sidebarFilter)
-                        .font(.system(size: 16))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !vm.sidebarFilter.isEmpty {
-                        Button {
-                            vm.sidebarFilter = ""
-                        } label: {
-                            RettyIcons.close(color: Color(rgb: theme.textDim), size: 13)
-                                .frame(width: 24, height: 24)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(height: 48)
-                .rettyGlassCapsule()
-
-                Button {
-                    vm.settingsSheetOpen = true
-                } label: {
-                    RettyIcons.settings(color: Color(rgb: theme.text), size: 20)
-                        .frame(width: 48, height: 48)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .rettyGlassCircle()
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 10)
-        }
+        .modifier(
+            PhoneSessionsBarsModifier(
+                vm: vm,
+                theme: theme,
+                lang: lang,
+                waitingCount: waitingCount,
+                titleView: phoneTitleHeader(theme: theme)
+            )
+        )
     }
 
     private func phoneTitleHeader(theme: ThemePalette) -> some View {
@@ -373,6 +311,172 @@ struct PhoneSessionsView: View {
         }
         .fixedSize()
         .allowsHitTesting(false)
+    }
+}
+
+/// Adapts the iPhone / compact Sessions screen chrome across iOS versions:
+/// - iOS 27.1+ (iPhone Duo): Native `.bottomBar` items (`Eye`, `Search`, `Settings`) use
+///   `.axisBehavior(.verticalPreferred)` so iOS places them into the iPhone Duo side bar, while
+///   keeping the "Retty" header in the horizontal top bar. On standard iPhones they render as the
+///   native Liquid Glass floating bottom bar (Eye · Search pill · Settings).
+/// - iOS 26.x: Native `.searchable` + Liquid Glass `.bottomBar` (Eye · Search pill · Settings).
+/// - iOS < 26: Custom `.safeAreaInset(edge: .bottom)` glass pill bar fallback.
+private struct PhoneSessionsBarsModifier<TitleView: View>: ViewModifier {
+    @ObservedObject var vm: RettyViewModel
+    let theme: ThemePalette
+    let lang: AppLanguage
+    let waitingCount: Int
+    let titleView: TitleView
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content
+                .searchable(text: $vm.sidebarFilter, prompt: L10n.tr("common.search", lang: lang))
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        titleView
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    .axisBehavior(.horizontalOnly)
+
+                    ToolbarItem(placement: .bottomBar) {
+                        eyeToolbarButton
+                    }
+                    .axisBehavior(.verticalPreferred)
+
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+
+                    DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                        .axisBehavior(.verticalPreferred)
+
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+
+                    ToolbarItem(placement: .bottomBar) {
+                        settingsToolbarButton
+                    }
+                    .axisBehavior(.verticalPreferred)
+                }
+        } else if #available(iOS 26.0, *) {
+            content
+                .searchable(text: $vm.sidebarFilter, prompt: L10n.tr("common.search", lang: lang))
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        titleView
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+
+                    ToolbarItem(placement: .bottomBar) {
+                        eyeToolbarButton
+                    }
+
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+
+                    DefaultToolbarItem(kind: .search, placement: .bottomBar)
+
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+
+                    ToolbarItem(placement: .bottomBar) {
+                        settingsToolbarButton
+                    }
+                }
+        } else {
+            content
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        titleView
+                    }
+                }
+                .safeAreaInset(edge: .bottom) {
+                    legacyBottomBar
+                }
+        }
+    }
+
+    private var eyeToolbarButton: some View {
+        Button {
+            vm.waitingSheetOpen = true
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "eye")
+                    .foregroundStyle(waitingCount > 0 ? Color(rgb: theme.blocked) : Color(rgb: theme.text))
+                if waitingCount > 0 {
+                    Circle()
+                        .fill(Color(rgb: theme.blocked))
+                        .frame(width: 7, height: 7)
+                        .offset(x: 4, y: -3)
+                }
+            }
+        }
+        .accessibilityLabel(L10n.tr("waiting.title", lang: lang))
+    }
+
+    private var settingsToolbarButton: some View {
+        Button {
+            vm.settingsSheetOpen = true
+        } label: {
+            Image(systemName: "gearshape")
+                .foregroundStyle(Color(rgb: theme.text))
+        }
+        .accessibilityLabel(L10n.tr("settings.title", lang: lang))
+    }
+
+    private var legacyBottomBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                vm.waitingSheetOpen = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    RettyIcons.eye(
+                        color: waitingCount > 0 ? Color(rgb: theme.blocked) : Color(rgb: theme.text),
+                        size: 20
+                    )
+                    if waitingCount > 0 {
+                        Circle()
+                            .fill(Color(rgb: theme.blocked))
+                            .frame(width: 7, height: 7)
+                            .offset(x: 3, y: -2)
+                    }
+                }
+                .frame(width: 48, height: 48)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .rettyGlassCircle()
+
+            HStack(spacing: 10) {
+                RettyIcons.search(color: Color(rgb: theme.textDim), size: 17)
+                TextField(L10n.tr("common.search", lang: lang), text: $vm.sidebarFilter)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !vm.sidebarFilter.isEmpty {
+                    Button {
+                        vm.sidebarFilter = ""
+                    } label: {
+                        RettyIcons.close(color: Color(rgb: theme.textDim), size: 13)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            .rettyGlassCapsule()
+
+            Button {
+                vm.settingsSheetOpen = true
+            } label: {
+                RettyIcons.settings(color: Color(rgb: theme.text), size: 20)
+                    .frame(width: 48, height: 48)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .rettyGlassCircle()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
     }
 }
 
@@ -876,7 +980,22 @@ func buildSessionStackEntries(
 struct SidebarView: View {
     @ObservedObject var vm: RettyViewModel
     let isCompact: Bool
+    var useRightUtilityRail: Bool = false
+    @Binding var filterBarExpanded: Bool
     @State private var collapsedSessions: Set<String> = []
+    @FocusState private var filterFieldFocused: Bool
+
+    init(
+        vm: RettyViewModel,
+        isCompact: Bool,
+        useRightUtilityRail: Bool = false,
+        filterBarExpanded: Binding<Bool> = .constant(false)
+    ) {
+        self.vm = vm
+        self.isCompact = isCompact
+        self.useRightUtilityRail = useRightUtilityRail
+        self._filterBarExpanded = filterBarExpanded
+    }
 
     private func toggleSessionCollapsed(_ key: String) {
         if collapsedSessions.contains(key) {
@@ -1122,43 +1241,47 @@ struct SidebarView: View {
 
                 Spacer()
 
-                // Eye (Waiting & Activity) — glass circle
-                Button {
-                    vm.waitingSheetOpen = true
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        RettyIcons.eye(
-                            color: waitingCount > 0 ? Color(rgb: theme.blocked) : Color(rgb: theme.text),
-                            size: 15.5
-                        )
-                        if waitingCount > 0 {
-                            Circle()
-                                .fill(Color(rgb: theme.blocked))
-                                .frame(width: 6.5, height: 6.5)
-                                .offset(x: 2.5, y: -2.5)
-                        }
-                    }
-                    .frame(width: 34, height: 34)
-                    .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .rettyGlassCircle()
-
-                // ⌘ Command icon — opens macOS-style Action Menu & Shortcuts (glass circle)
-                if !isCompact {
+                // Eye (Waiting & Activity) — moved to iPhone Duo right rail when `useRightUtilityRail` is active
+                if !useRightUtilityRail {
                     Button {
-                        vm.toggleActionMenu()
+                        vm.waitingSheetOpen = true
                     } label: {
-                        Image(systemName: "command")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(vm.actionMenuOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
-                            .frame(width: 34, height: 34)
-                            .contentShape(Circle())
+                        ZStack(alignment: .topTrailing) {
+                            RettyIcons.eye(
+                                color: waitingCount > 0 ? Color(rgb: theme.blocked) : Color(rgb: theme.text),
+                                size: 15.5
+                            )
+                            if waitingCount > 0 {
+                                Circle()
+                                    .fill(Color(rgb: theme.blocked))
+                                    .frame(width: 6.5, height: 6.5)
+                                    .offset(x: 2.5, y: -2.5)
+                            }
+                        }
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .rettyGlassCircle()
+                }
 
-                    // Show / Hide Sidebar button to the right of Action Menu
+                // ⌘ Command icon & Sidebar toggle
+                if !isCompact {
+                    if !useRightUtilityRail {
+                        Button {
+                            vm.toggleActionMenu()
+                        } label: {
+                            Image(systemName: "command")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(vm.actionMenuOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                                .frame(width: 34, height: 34)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .rettyGlassCircle()
+                    }
+
+                    // Show / Hide Sidebar button
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) {
                             vm.sidebarVisibleOnTablet.toggle()
@@ -1176,43 +1299,62 @@ struct SidebarView: View {
             .padding(.horizontal, 10)
             .background(Color.clear)
         }
-        // Floating Liquid Glass bottom bar (matching iPhone Apple Mail-style glass pills)
+        // Floating Liquid Glass bottom bar (hidden by default on iPhone Duo right-rail layout until Filter is tapped)
         .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 8) {
-                HStack(spacing: 7) {
-                    RettyIcons.search(color: Color(rgb: theme.textDim), size: 14)
-                    TextField(L10n.tr("common.filter", lang: lang), text: $vm.sidebarFilter)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !vm.sidebarFilter.isEmpty {
+            if !useRightUtilityRail || filterBarExpanded || !vm.sidebarFilter.isEmpty {
+                HStack(spacing: 8) {
+                    HStack(spacing: 7) {
+                        RettyIcons.search(color: Color(rgb: theme.textDim), size: 14)
+                        TextField(L10n.tr("common.filter", lang: lang), text: $vm.sidebarFilter)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($filterFieldFocused)
+                        if !vm.sidebarFilter.isEmpty || (useRightUtilityRail && filterBarExpanded) {
+                            Button {
+                                vm.sidebarFilter = ""
+                                filterBarExpanded = false
+                                filterFieldFocused = false
+                            } label: {
+                                RettyIcons.close(color: Color(rgb: theme.textDim), size: 11)
+                                    .frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 38)
+                    .rettyGlassCapsule()
+
+                    if !useRightUtilityRail {
                         Button {
-                            vm.sidebarFilter = ""
+                            vm.settingsSheetOpen = true
                         } label: {
-                            RettyIcons.close(color: Color(rgb: theme.textDim), size: 11)
-                                .frame(width: 20, height: 20)
+                            RettyIcons.settings(color: Color(rgb: theme.text), size: 16)
+                                .frame(width: 38, height: 38)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .rettyGlassCircle()
                     }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .rettyGlassCapsule()
-
-                Button {
-                    vm.settingsSheetOpen = true
-                } label: {
-                    RettyIcons.settings(color: Color(rgb: theme.text), size: 16)
-                        .frame(width: 38, height: 38)
-                        .contentShape(Circle())
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+                .onAppear {
+                    if useRightUtilityRail && filterBarExpanded {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            filterFieldFocused = true
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .rettyGlassCircle()
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            .padding(.bottom, 10)
+        }
+        .onChange(of: filterBarExpanded) { expanded in
+            if useRightUtilityRail {
+                filterFieldFocused = expanded
+            }
         }
     }
 }

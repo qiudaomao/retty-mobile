@@ -196,10 +196,13 @@ struct RettyRootView: View {
     @ObservedObject var vm: RettyViewModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var started = false
-    @State private var rootWidth: CGFloat = UIScreen.main.bounds.width
+    @State private var rootSize: CGSize = UIScreen.main.bounds.size
 
     var body: some View {
-        let isCompact = UIDevice.current.userInterfaceIdiom == .phone || rootWidth < 700
+        // Use the wide iPad workspace on iPads and unfolded iPhone Duo (951x669 / 669x951 pt),
+        // while keeping standard iPhones (even landscape 956x440 pt) and folded iPhone Duo
+        // (466x678 / 678x466 pt) in compact Phone mode.
+        let isCompact = rootSize.width < 600 || rootSize.height < 550
 
         ZStack {
             if isCompact {
@@ -252,8 +255,24 @@ struct RettyRootView: View {
         .background(
             GeometryReader { geo in
                 Color.clear
-                    .onAppear { rootWidth = geo.size.width }
-                    .onChange(of: geo.size.width) { rootWidth = $0 }
+                    .onAppear {
+                        rootSize = geo.size
+                        vm.setFormFactorCompact(geo.size.width < 600 || geo.size.height < 550)
+                    }
+                    .onChange(of: geo.size) { newSize in
+                        let wasCompact = rootSize.width < 600 || rootSize.height < 550
+                        let nowCompact = newSize.width < 600 || newSize.height < 550
+                        rootSize = newSize
+                        if wasCompact != nowCompact {
+                            vm.setFormFactorCompact(nowCompact)
+                            if nowCompact,
+                               vm.compactNavPath.isEmpty,
+                               let hId = vm.selectedHostId,
+                               let sId = vm.selectedSessionId {
+                                vm.compactNavPath = [SessionNavTarget(hostId: hId, sessionId: sId)]
+                            }
+                        }
+                    }
             }
             .ignoresSafeArea()
         )

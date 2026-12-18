@@ -185,31 +185,61 @@ final class RettyViewModel: ObservableObject {
             pushPreferencesToICloudIfNeeded()
         }
     }
-    private static var isTabletDevice: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad
+    private var isCompactFormFactor: Bool = {
+        let s = UIScreen.main.bounds.size
+        return s.width < 600 || s.height < 550
+    }()
+
+    private var formFactorPrefix: String {
+        isCompactFormFactor ? "phone" : "tablet"
     }
 
-    private static var formFactorPrefix: String {
-        isTabletDevice ? "tablet" : "phone"
-    }
-
-    private static var verticalTabsKey: String {
+    private var verticalTabsKey: String {
         "retty.\(formFactorPrefix).verticalTabs"
     }
 
-    private static var fontSizeKey: String {
+    private var fontSizeKey: String {
         "retty.\(formFactorPrefix).fontSize"
     }
 
+    private var suppressFormFactorPersist = false
+
+    func setFormFactorCompact(_ compact: Bool) {
+        guard isCompactFormFactor != compact else { return }
+        isCompactFormFactor = compact
+
+        // Reload per-form-factor verticalTabs & fontSize when folding/unfolding (e.g. iPhone Duo)
+        suppressFormFactorPersist = true
+        let vtKey = verticalTabsKey
+        if UserDefaults.standard.object(forKey: vtKey) != nil {
+            verticalTabs = UserDefaults.standard.bool(forKey: vtKey)
+        } else {
+            verticalTabs = UserDefaults.standard.bool(forKey: "retty.verticalTabs")
+        }
+        suppressFormFactorPersist = false
+
+        let fsKey = fontSizeKey
+        if UserDefaults.standard.object(forKey: fsKey) != nil {
+            let savedFont = UserDefaults.standard.float(forKey: fsKey)
+            if savedFont >= 9 && savedFont <= 28, abs(workspace.fontSize - savedFont) > 0.25 {
+                _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": savedFont])
+                refreshWorkspace()
+            }
+        }
+    }
+
     @Published var verticalTabs: Bool = {
-        let key = RettyViewModel.verticalTabsKey
+        let s = UIScreen.main.bounds.size
+        let prefix = (s.width < 600 || s.height < 550) ? "phone" : "tablet"
+        let key = "retty.\(prefix).verticalTabs"
         if UserDefaults.standard.object(forKey: key) != nil {
             return UserDefaults.standard.bool(forKey: key)
         }
         return UserDefaults.standard.bool(forKey: "retty.verticalTabs")
     }() {
         didSet {
-            UserDefaults.standard.set(verticalTabs, forKey: Self.verticalTabsKey)
+            guard !suppressFormFactorPersist else { return }
+            UserDefaults.standard.set(verticalTabs, forKey: verticalTabsKey)
             pushPreferencesToICloudIfNeeded()
         }
     }
@@ -385,8 +415,8 @@ final class RettyViewModel: ObservableObject {
         RettyBridge.shared.initialize(dataDir: dataDir.path, systemDark: systemDark)
 
         // Restore this device form-factor's saved font size (`retty.phone.fontSize` / `retty.tablet.fontSize`)
-        if UserDefaults.standard.object(forKey: Self.fontSizeKey) != nil {
-            let savedFont = UserDefaults.standard.float(forKey: Self.fontSizeKey)
+        if UserDefaults.standard.object(forKey: fontSizeKey) != nil {
+            let savedFont = UserDefaults.standard.float(forKey: fontSizeKey)
             if savedFont >= 9 && savedFont <= 28 {
                 _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": savedFont])
             }
@@ -1152,7 +1182,7 @@ final class RettyViewModel: ObservableObject {
     }
 
     func setFontSize(_ size: Float) {
-        UserDefaults.standard.set(size, forKey: Self.fontSizeKey)
+        UserDefaults.standard.set(size, forKey: fontSizeKey)
         _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": size])
         refreshWorkspace()
         pushPreferencesToICloudIfNeeded()
@@ -1636,7 +1666,7 @@ final class RettyViewModel: ObservableObject {
 
     // MARK: - iCloud Sync (Hosts, Keychain Credentials & Preferences)
     private func buildSyncedPreferences(existingCloud: SyncedPreferences?, now: TimeInterval) -> SyncedPreferences {
-        let isPad = Self.isTabletDevice
+        let isPad = !isCompactFormFactor
         let phoneFont = isPad ? existingCloud?.phoneFontSize : workspace.fontSize
         let tabletFont = isPad ? workspace.fontSize : existingCloud?.tabletFontSize
         let phoneVTabs = isPad ? existingCloud?.phoneVerticalTabs : verticalTabs
@@ -1778,7 +1808,7 @@ final class RettyViewModel: ObservableObject {
         }
 
         // 2. Merge Preferences (phone_* and tablet_* fontSize & verticalTabs remain independent across iPhone & iPad)
-        let isPad = Self.isTabletDevice
+        let isPad = !isCompactFormFactor
         if let cp = ICloudSyncManager.shared.loadCloudPreferences() {
             let cloudFormFactorVTabs = isPad ? cp.tabletVerticalTabs : cp.phoneVerticalTabs
             let cloudFormFactorFont = isPad ? cp.tabletFontSize : cp.phoneFontSize
@@ -1814,7 +1844,7 @@ final class RettyViewModel: ObservableObject {
                     workspaceChanged = true
                 }
                 if let targetFont = cloudFormFactorFont, abs(workspace.fontSize - targetFont) > 0.25 {
-                    UserDefaults.standard.set(targetFont, forKey: Self.fontSizeKey)
+                    UserDefaults.standard.set(targetFont, forKey: fontSizeKey)
                     _ = RettyBridge.shared.dispatch(["type": "set_font_size", "font_size": targetFont])
                     workspaceChanged = true
                 }

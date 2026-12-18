@@ -265,71 +265,48 @@ struct PhonePanePagerView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             // Centered tappable [Process Icon + Comet/Breathing halo + superscript status dot] [Title / Subtitle]
-            ToolbarItem(placement: .principal) {
-                let glyph = blockMeta?.glyph ?? "terminal"
-                let isWorking = currentPane?.statusState == "working"
-                let showGlow = isWorking && vm.workingIconEffect != .off
-                let badge: Color? = {
-                    if showGlow && currentPane?.unseen != true { return nil }
-                    return statusBadgeColor(state: currentPane?.statusState, unseen: currentPane?.unseen == true, theme: theme)
-                }()
-                let glowAccent = programAccentColor(glyph: glyph, dark: theme.dark, fallback: theme.working)
+            if #available(iOS 27.1, *) {
+                ToolbarItem(placement: .principal) {
+                    paneHeaderPrincipal(
+                        currentPane: currentPane,
+                        blockMeta: blockMeta,
+                        theme: theme,
+                        lang: lang
+                    )
+                }
+                .axisBehavior(.horizontalOnly)
 
-                HStack(spacing: 8) {
-                    ZStack {
-                        if showGlow {
-                            WorkingIconGlowView(
-                                effect: vm.workingIconEffect,
-                                colorRgb: glowAccent,
-                                isDark: theme.dark,
-                                size: 28
-                            )
-                        }
-                        ProgramGlyphCard(
-                            glyph: glyph,
-                            theme: theme,
-                            size: 22,
-                            statusColor: badge,
-                            ringColor: Color(rgb: theme.paneBg)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        vm.searchOpen.toggle()
+                        if !vm.searchOpen { vm.updateSearchQuery("") }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(vm.searchOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                    }
+                    .accessibilityLabel(L10n.tr("common.search", lang: lang))
+                }
+                .axisBehavior(.verticalPreferred)
+            } else {
+                ToolbarItem(placement: .principal) {
+                    paneHeaderPrincipal(
+                        currentPane: currentPane,
+                        blockMeta: blockMeta,
+                        theme: theme,
+                        lang: lang
+                    )
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        vm.searchOpen.toggle()
+                        if !vm.searchOpen { vm.updateSearchQuery("") }
+                    } label: {
+                        RettyIcons.search(
+                            color: vm.searchOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text),
+                            size: 17
                         )
                     }
-                    .frame(width: 28, height: 28)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(currentPane.map { "\($0.windowTitle) · \($0.paneTitle)" } ?? (session?.label ?? L10n.tr("common.terminal", lang: lang)))
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(Color(rgb: theme.text))
-                            .lineLimit(1)
-                        let sub: String = {
-                            if let br = blockMeta?.gitBranch, !br.isEmpty {
-                                return "\(br) · \(currentPane?.pwd ?? "")"
-                            }
-                            return currentPane?.pwd ?? host?.label ?? ""
-                        }()
-                        if !sub.isEmpty {
-                            Text(sub)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Color(rgb: theme.textDim))
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                .frame(maxWidth: 240)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    vm.sessionPanesSheetOpen = true
-                }
-            }
-
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    vm.searchOpen.toggle()
-                    if !vm.searchOpen { vm.updateSearchQuery("") }
-                } label: {
-                    RettyIcons.search(
-                        color: vm.searchOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text),
-                        size: 17
-                    )
                 }
             }
         }
@@ -373,6 +350,68 @@ struct PhonePanePagerView: View {
                     RettyBridge.shared.ensureTerminal(hostId: adj.hostId, sessionId: adj.sessionId, blockId: adj.blockId)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func paneHeaderPrincipal(
+        currentPane: OrderedPaneRef?,
+        blockMeta: BlockMetaState?,
+        theme: ThemePalette,
+        lang: AppLanguage
+    ) -> some View {
+        let glyph = blockMeta?.glyph ?? "terminal"
+        let isWorking = currentPane?.statusState == "working"
+        let showGlow = isWorking && vm.workingIconEffect != .off
+        let badge: Color? = {
+            if showGlow && currentPane?.unseen != true { return nil }
+            return statusBadgeColor(state: currentPane?.statusState, unseen: currentPane?.unseen == true, theme: theme)
+        }()
+        let glowAccent = programAccentColor(glyph: glyph, dark: theme.dark, fallback: theme.working)
+
+        HStack(spacing: 8) {
+            ZStack {
+                if showGlow {
+                    WorkingIconGlowView(
+                        effect: vm.workingIconEffect,
+                        colorRgb: glowAccent,
+                        isDark: theme.dark,
+                        size: 28
+                    )
+                }
+                ProgramGlyphCard(
+                    glyph: glyph,
+                    theme: theme,
+                    size: 22,
+                    statusColor: badge,
+                    ringColor: Color(rgb: theme.paneBg)
+                )
+            }
+            .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(currentPane.map { "\($0.windowTitle) · \($0.paneTitle)" } ?? (session?.label ?? L10n.tr("common.terminal", lang: lang)))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .lineLimit(1)
+                let sub: String = {
+                    if let br = blockMeta?.gitBranch, !br.isEmpty {
+                        return "\(br) · \(currentPane?.pwd ?? "")"
+                    }
+                    return currentPane?.pwd ?? host?.label ?? ""
+                }()
+                if !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: 240)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            vm.sessionPanesSheetOpen = true
         }
     }
 
