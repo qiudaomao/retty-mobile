@@ -158,7 +158,13 @@ struct PhonePanePagerView: View {
                         .tabViewStyle(.page(indexDisplayMode: .never))
                         .frame(width: pagerGeo.size.width, height: pagerGeo.size.height)
                         .clipped()
-                        .background(EdgeSwipeBackCoordinator())
+                        .background(
+                            EdgeSwipeBackCoordinator(
+                                allowContentSwipeBack: currentIndex == 0
+                                    && !vm.selectionActive
+                                    && vm.fitWidthOnPhone
+                            )
+                        )
                     }
                 }
 
@@ -792,44 +798,118 @@ private struct MiniPaneRect: View {
     }
 }
 
-/// Coordinates UIKit's `UINavigationController.interactivePopGestureRecognizer` with SwiftUI's
-/// `TabView(.page)` scroll view so dragging from the left screen edge ALWAYS performs native
-/// interactive pop back to the Sessions list (even from pane 2/5 or 3/5), while mid-screen
-/// horizontal swipes page smoothly across all panes of all tabs.
+/// Coordinates UIKit's `UINavigationController.interactivePopGestureRecognizer` (left screen edge
+/// from any pane) and iOS 26 `interactiveContentPopGestureRecognizer` (full-screen drag-right when
+/// on the first pane of the first tab, with an iOS 16–25 pan fallback) with SwiftUI's `TabView(.page)`
+/// scroll view.
 private struct EdgeSwipeBackCoordinator: UIViewRepresentable {
+    let allowContentSwipeBack: Bool
+
     func makeUIView(context: Context) -> CoordinatorHostView {
         CoordinatorHostView()
     }
 
     func updateUIView(_ uiView: CoordinatorHostView, context: Context) {
+        uiView.allowContentSwipeBack = allowContentSwipeBack
         uiView.wireEdgeSwipeIfNeeded()
     }
 
-    final class CoordinatorHostView: UIView {
+    final class CoordinatorHostView: UIView, UIGestureRecognizerDelegate {
+        var allowContentSwipeBack: Bool = false
+        private weak var wiredNav: UINavigationController?
+        private weak var fallbackPanHost: UIView?
+        private var fallbackPan: UIPanGestureRecognizer?
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            DispatchQueue.main.async { [weak self] in
-                self?.wireEdgeSwipeIfNeeded()
+            if window != nil {
+                DispatchQueue.main.async { [weak self] in
+                    self?.wireEdgeSwipeIfNeeded()
+                }
+            } else {
+                cleanup()
             }
+        }
+
+        deinit {
+            cleanup()
+        }
+
+        private func cleanup() {
+            if #available(iOS 26.0, *), let nav = wiredNav {
+                nav.interactiveContentPopGestureRecognizer?.isEnabled = true
+            }
+            if let pan = fallbackPan, let host = fallbackPanHost {
+                host.removeGestureRecognizer(pan)
+            }
+            fallbackPan = nil
+            fallbackPanHost = nil
         }
 
         func wireEdgeSwipeIfNeeded() {
             guard let nav = findNavigationController(),
                   let popGesture = nav.interactivePopGestureRecognizer
             else { return }
+            wiredNav = nav
             popGesture.isEnabled = true
 
+            var contentPopGesture: UIGestureRecognizer?
+            if #available(iOS 26.0, *), let contentPop = nav.interactiveContentPopGestureRecognizer {
+                contentPop.isEnabled = allowContentSwipeBack
+                contentPopGesture = contentPop
+            } else if let rootView = nav.topViewController?.view {
+                if fallbackPan == nil || fallbackPanHost !== rootView {
+                    if let old = fallbackPan, let oldHost = fallbackPanHost {
+                        oldHost.removeGestureRecognizer(old)
+                    }
+                    let pan = UIPanGestureRecognizer(target: self, action: #selector(handleFallbackSwipeBack(_:)))
+                    pan.delegate = self
+                    rootView.addGestureRecognizer(pan)
+                    fallbackPan = pan
+                    fallbackPanHost = rootView
+                }
+                fallbackPan?.isEnabled = allowContentSwipeBack
+                contentPopGesture = fallbackPan
+            }
+
             if let rootView = nav.topViewController?.view {
-                wireScrollViews(in: rootView, popGesture: popGesture)
+                wireScrollViews(in: rootView, popGesture: popGesture, contentPopGesture: contentPopGesture)
             }
         }
 
-        private func wireScrollViews(in view: UIView, popGesture: UIGestureRecognizer) {
+        @objc private func handleFallbackSwipeBack(_ gr: UIPanGestureRecognizer) {
+            guard allowContentSwipeBack, let nav = wiredNav, nav.viewControllers.count > 1 else { return }
+            if gr.state == .ended {
+                let tx = gr.translation(in: gr.view).x
+                let vx = gr.velocity(in: gr.view).x
+                if tx > 64 || vx > 500 {
+                    nav.popViewController(animated: true)
+                }
+            }
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === fallbackPan, let pan = fallbackPan {
+                guard allowContentSwipeBack else { return false }
+                let v = pan.velocity(in: pan.view)
+                return v.x > 0 && abs(v.x) > abs(v.y) * 1.25
+            }
+            return true
+        }
+
+        private func wireScrollViews(
+            in view: UIView,
+            popGesture: UIGestureRecognizer,
+            contentPopGesture: UIGestureRecognizer?
+        ) {
             if let sv = view as? UIScrollView {
                 sv.panGestureRecognizer.require(toFail: popGesture)
+                if let contentPopGesture {
+                    sv.panGestureRecognizer.require(toFail: contentPopGesture)
+                }
             }
             for sub in view.subviews {
-                wireScrollViews(in: sub, popGesture: popGesture)
+                wireScrollViews(in: sub, popGesture: popGesture, contentPopGesture: contentPopGesture)
             }
         }
 
