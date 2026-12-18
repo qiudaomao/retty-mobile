@@ -115,6 +115,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onSizeMismatchChanged: ((Boolean, Int, Int) -> Unit)? = null
 
     private var lastTakeoverAtMs: Long = 0L
+    private var pendingAutoTakeover: Boolean = false
     private var lastMismatchShown: Boolean = false
     private var lastMismatchCols: Int = 0
     private var lastMismatchRows: Int = 0
@@ -254,6 +255,9 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     return true
                 }
                 requestFocusAndShowIme()
+                if (fitWidth) {
+                    triggerAutoTakeoverOnFocus()
+                }
                 return true
             }
 
@@ -264,6 +268,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     return true
                 }
                 if (hostId.isNotEmpty() && blockId.isNotEmpty()) {
+                    ensureSizeOwnershipOnInput()
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     RettyNativeBridge.nativeSendKey(hostId, sessionId, blockId, "tab", 0, "\t")
                 }
@@ -428,10 +433,34 @@ class TerminalSurfaceView(context: Context) : View(context) {
             stopSelectionAutoScroll()
             RettyNativeBridge.nativeEnsureTerminal(hostId, sessionId, blockId)
             refreshFrame(force = true)
-            if (active || resizeEvenWhenInactive) scheduleResize(immediate = false)
+            if (active) {
+                triggerAutoTakeoverOnFocus()
+            } else if (resizeEvenWhenInactive) {
+                scheduleResize(immediate = false)
+            }
         } else if (becameActive) {
-            scheduleResize(immediate = false)
+            triggerAutoTakeoverOnFocus()
             refreshFrame(force = true)
+        }
+    }
+
+    private fun triggerAutoTakeoverOnFocus() {
+        if (!fitWidth || selecting || hostId.isEmpty() || sessionId.isEmpty() || blockId.isEmpty()) return
+        if (width > 0 && height > 0) {
+            pendingAutoTakeover = false
+            val now = System.currentTimeMillis()
+            if (now - lastTakeoverAtMs >= 200L) {
+                takeOverSize()
+            }
+        } else {
+            pendingAutoTakeover = true
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && isActivePane && fitWidth && !selecting) {
+            triggerAutoTakeoverOnFocus()
         }
     }
 
@@ -745,7 +774,12 @@ class TerminalSurfaceView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
-            scheduleResize(immediate = false)
+            if (pendingAutoTakeover && isActivePane && fitWidth && !selecting) {
+                pendingAutoTakeover = false
+                takeOverSize()
+            } else {
+                scheduleResize(immediate = false)
+            }
             reportSizeMismatchIfNeeded()
             invalidate()
         }

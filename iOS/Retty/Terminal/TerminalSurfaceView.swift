@@ -135,6 +135,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     var onSizeMismatchChanged: ((Bool, Int, Int) -> Void)?
 
     private var lastTakeoverAt: Date?
+    private var pendingAutoTakeover: Bool = false
     private var lastReportedMismatch: (Bool, Int, Int) = (false, 0, 0)
     var onClearTerminal: (() -> Void)?
 
@@ -299,6 +300,12 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
 
         dirtyCancellable = RettyBridge.shared.terminalDirty
             .receive(on: DispatchQueue.main)
@@ -383,9 +390,11 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             stopFling()
             RettyBridge.shared.ensureTerminal(hostId: hostId, sessionId: sessionId, blockId: blockId)
             refreshFrame(force: true)
-            if active { scheduleResize(immediate: false) }
+            if active {
+                triggerAutoTakeoverOnFocus()
+            }
         } else if becameActive {
-            scheduleResize(immediate: false)
+            triggerAutoTakeoverOnFocus()
             refreshFrame(force: true)
         }
 
@@ -453,13 +462,37 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
                 visualScrollOffsetY = 0
                 setNeedsDisplay()
             }
-            scheduleResize(immediate: false)
+            if pendingAutoTakeover && isActivePane && fitWidth && !selecting {
+                pendingAutoTakeover = false
+                takeOverSize()
+            } else {
+                scheduleResize(immediate: false)
+            }
             reportSizeMismatchIfNeeded()
         }
     }
 
     @objc private func handleWillEnterForeground() {
-        reclaimWidthIfNeeded()
+        if isActivePane && fitWidth && !selecting && window != nil {
+            triggerAutoTakeoverOnFocus()
+        } else {
+            reclaimWidthIfNeeded()
+        }
+    }
+
+    /// Automatically claim PTY size ownership when a pane becomes active/focused or the app returns
+    /// to foreground, deferring until `layoutSubviews` if bounds are not ready yet.
+    private func triggerAutoTakeoverOnFocus() {
+        guard fitWidth, !selecting, !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
+        if bounds.width > 0 && bounds.height > 0 {
+            pendingAutoTakeover = false
+            let recentlyTakenOver = lastTakeoverAt.map { Date().timeIntervalSince($0) < 0.2 } ?? false
+            if !recentlyTakenOver {
+                takeOverSize()
+            }
+        } else {
+            pendingAutoTakeover = true
+        }
     }
 
     private func desiredGridSize() -> (cols: UInt16, rows: UInt16)? {
@@ -741,8 +774,9 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
         if !isFirstResponder {
             becomeFirstResponder()
-        } else {
-            reclaimWidthIfNeeded()
+        }
+        if fitWidth {
+            triggerAutoTakeoverOnFocus()
         }
     }
 
