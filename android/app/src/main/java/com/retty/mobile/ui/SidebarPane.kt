@@ -229,13 +229,13 @@ fun SidebarPane(
                                                 if (isSelected) state.focusedBlockId else null,
                                             )
                                         },
-                                        onNewFloat = if (!isCompact) {
+                                        onNewFloat = if (isSelected) {
                                             {
                                                 viewModel.newFloatingPane(
                                                     host.id,
                                                     session.sessionId,
-                                                    if (isSelected) state.activeWindow?.windowId else session.activeWindowId,
-                                                    if (isSelected) state.focusedBlockId else null,
+                                                    state.activeWindow?.windowId,
+                                                    state.focusedBlockId,
                                                 )
                                             }
                                         } else null,
@@ -1043,23 +1043,30 @@ internal fun SidebarVerticalTabsList(
 ) {
     val theme = state.theme
     val lang = state.appLanguage
-    val cardShape = RoundedCornerShape(if (isCompact) 16.dp else 12.dp)
+    val cardShape = RoundedCornerShape(16.dp)
     val cardBg = if (theme.dark) {
-        if (isCompact) rgbColor(theme.sidebarHover).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.055f)
+        rgbColor(theme.sidebarHover).copy(alpha = 0.65f)
     } else {
-        if (isCompact) Color.White.copy(alpha = 0.90f) else Color.Black.copy(alpha = 0.038f)
+        Color.White.copy(alpha = 0.90f)
     }
     val cardBorder = if (theme.dark) Color.White.copy(alpha = 0.08f) else rgbColor(theme.borderSubtle).copy(alpha = 0.8f)
     val dividerColor = if (theme.dark) Color.White.copy(alpha = 0.08f) else rgbColor(theme.borderSubtle).copy(alpha = 0.7f)
     val activePillBg = if (theme.dark) rgbColor(theme.sidebarActive) else Color.White
+    val activePillBorder = if (theme.dark) Color.White.copy(alpha = 0.11f) else rgbColor(theme.borderSubtle).copy(alpha = 0.9f)
     val activeWinId = if (isSessionSelected) (state.activeWindow?.windowId ?: session.activeWindowId) else null
 
+    // Phone (isCompact): inset-grouped card; Tablet (!isCompact): ungrouped flat pills matching Desktop
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(cardBg)
-            .border(0.6.dp, cardBorder, cardShape),
+        modifier = if (isCompact) {
+            modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(cardBg)
+                .border(0.6.dp, cardBorder, cardShape)
+        } else {
+            modifier.fillMaxWidth()
+        },
+        verticalArrangement = if (isCompact) Arrangement.Top else Arrangement.spacedBy(3.dp),
     ) {
         session.windows.forEachIndexed { idx, win ->
             val isTabSel = isSessionSelected && (win.windowId == activeWinId || (activeWinId == null && idx == 0))
@@ -1077,7 +1084,7 @@ internal fun SidebarVerticalTabsList(
                 ?: repMeta?.title?.takeIf { it.isNotBlank() }
                 ?: repPane?.paneTitle?.takeIf { it.isNotBlank() }
                 ?: L10n.fmt("common.tab_index", lang, idx + 1)
-            val tabSub = if (isCompact) {
+            val tabSub = run {
                 val pwd = repPane?.pwd?.takeIf { it.isNotBlank() && !tabTitle.contains(it) }
                 val br = repMeta?.gitBranch?.takeIf { it.isNotBlank() }
                 when {
@@ -1085,7 +1092,7 @@ internal fun SidebarVerticalTabsList(
                     br != null -> br
                     else -> pwd
                 }
-            } else null
+            }
 
             val tabStackEntries = remember(panesInWin, host.blocks, repPane?.blockId, state.focusedBlockId) {
                 val activeBid = repPane?.blockId ?: state.focusedBlockId
@@ -1123,11 +1130,24 @@ internal fun SidebarVerticalTabsList(
             var tabMenuOpen by remember(win.windowId) { mutableStateOf(false) }
 
             Box(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
+                val rowModifier = if (isCompact) {
+                    Modifier
                         .fillMaxWidth()
-                        .height(if (isCompact) 48.dp else 36.dp)
+                        .height(48.dp)
                         .background(if (isTabSel) activePillBg else Color.Transparent)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .background(if (isTabSel) activePillBg else Color.Transparent)
+                        .then(
+                            if (isTabSel) Modifier.border(0.7.dp, activePillBorder, CircleShape)
+                            else Modifier
+                        )
+                }
+                Row(
+                    modifier = rowModifier
                         .combinedClickable(
                             onClick = {
                                 if (!enterCompactPane && !isSessionSelected) {
@@ -1152,7 +1172,7 @@ internal fun SidebarVerticalTabsList(
                         statusColor = badge,
                         slotWidth = if (isCompact) 32.dp else 28.dp,
                     )
-                    Spacer(Modifier.width(if (isCompact) 12.dp else 9.dp))
+                    Spacer(Modifier.width(if (isCompact) 12.dp else 8.dp))
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1166,11 +1186,11 @@ internal fun SidebarVerticalTabsList(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (tabSub != null) {
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = tabSub,
-                                color = rgbColor(theme.textDim),
-                                fontSize = 13.5.sp,
+                                color = if (isCompact) rgbColor(theme.textDim) else rgbColor(theme.textFaint),
+                                fontSize = if (isCompact) 13.5.sp else 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -1180,18 +1200,12 @@ internal fun SidebarVerticalTabsList(
                     if (tabWorking) {
                         Spacer(Modifier.width(4.dp))
                         SessionWorkingDots(color = rgbColor(theme.working))
-                    } else if (panesInWin.size > 1) {
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "${panesInWin.size}",
-                            color = rgbColor(theme.textFaint),
-                            fontSize = if (isCompact) 11.5.sp else 10.sp,
-                        )
                     }
-                    Spacer(Modifier.width(6.dp))
                     if (isCompact) {
+                        Spacer(Modifier.width(6.dp))
                         RettyIcons.ChevronRight(tint = rgbColor(theme.textFaint), size = 13.dp)
-                    } else {
+                    } else if (isTabSel) {
+                        Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
                                 .size(20.dp)
@@ -1232,11 +1246,11 @@ internal fun SidebarVerticalTabsList(
                 }
             }
 
-            if (idx < session.windows.lastIndex) {
+            if (isCompact && idx < session.windows.lastIndex) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = if (isCompact) 58.dp else 47.dp)
+                        .padding(start = 58.dp)
                         .height(0.5.dp)
                         .background(dividerColor),
                 )

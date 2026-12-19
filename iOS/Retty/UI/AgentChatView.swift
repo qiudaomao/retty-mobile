@@ -1963,6 +1963,9 @@ struct AgentChatView: View {
                 }
                 .buttonStyle(.plain)
                 Button {
+                    if inlineVtCmdLabel != nil {
+                        sendQuickInput("esc")
+                    }
                     withAnimation(.easeInOut(duration: 0.16)) {
                         inlineVtOpen = false
                         inlineVtCmdLabel = nil
@@ -2046,8 +2049,16 @@ struct AgentChatView: View {
     private func usageFooterStrip(_ usage: AgentUsageSummary) -> some View {
         let usageCmd = activeAgentKey == "codex" ? "/status" : "/usage"
         Button {
-            store.draftText = usageCmd
-            submitPrompt()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task {
+                await store.refresh(
+                    hostId: pane.hostId,
+                    blockId: pane.blockId,
+                    agentHint: agentKindHint,
+                    forceReload: true,
+                    initial: false
+                )
+            }
         } label: {
             HStack(spacing: 7) {
                 if let plan = usage.planLabel {
@@ -3535,15 +3546,6 @@ struct TerminalAgentUsageBar: View {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     Task {
-                        try? await RettyBridge.shared.sendAgentChatPrompt(
-                            hostId: hostId,
-                            sessionId: sessionId,
-                            blockId: blockId,
-                            text: usageCmd
-                        )
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        await pollOnce()
-                        try? await Task.sleep(nanoseconds: 2_200_000_000)
                         await pollOnce()
                     }
                 } label: {
@@ -3762,15 +3764,6 @@ struct TerminalAgentUsageHeaderPill: View {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     Task {
-                        try? await RettyBridge.shared.sendAgentChatPrompt(
-                            hostId: hostId,
-                            sessionId: sessionId,
-                            blockId: blockId,
-                            text: usageCmd
-                        )
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        await pollOnce()
-                        try? await Task.sleep(nanoseconds: 2_200_000_000)
                         await pollOnce()
                     }
                 } label: {

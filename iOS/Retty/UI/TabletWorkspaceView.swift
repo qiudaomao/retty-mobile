@@ -1299,81 +1299,112 @@ private struct TabletSessionSwitcherPopover: View {
 
                             ForEach(sessions) { session in
                                 let isSel = vm.selectedHostId == host.id && vm.selectedSessionId == session.sessionId
-                                let showTabs = verticalTabs && (isSel || !query.isEmpty) && !session.windows.isEmpty
-                                let badgeColor = statusBadgeColor(state: session.topStatusState, unseen: session.unseen, theme: theme)
-                                let stackEntries = buildSessionStackEntries(
-                                    host: host,
-                                    session: session,
-                                    focusedBlockId: vm.focusedBlockId
-                                )
-                                let rowBg: Color = {
-                                    if isSel && !showTabs {
-                                        return Color(rgb: theme.sidebarActive)
-                                    } else if isSel && showTabs {
-                                        return theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
-                                    }
-                                    return Color.clear
-                                }()
-
-                                HStack(spacing: 8) {
-                                    Button {
-                                        vm.sessionSwitcherOpen = false
-                                        vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            VerticalStackedSessionGlyphs(
-                                                entries: stackEntries,
-                                                theme: theme,
-                                                statusColor: badgeColor
-                                            )
-                                            Text(session.label)
-                                                .font(.system(size: 13, weight: isSel ? .semibold : .regular))
-                                                .foregroundStyle(isSel ? Color(rgb: theme.text) : Color(rgb: theme.textDim))
-                                                .lineLimit(1)
-                                            Spacer(minLength: 4)
-                                            if sessionHasWorkingPane(host: host, session: session) {
-                                                SessionWorkingDots(color: Color(rgb: theme.working))
-                                            }
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if verticalTabs && isSel {
+                                if verticalTabs {
+                                    // Flat text Session header + ungrouped pill Tabs (matching Desktop)
+                                    HStack(spacing: 6) {
                                         Button {
                                             vm.sessionSwitcherOpen = false
-                                            vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: vm.focusedBlockId)
+                                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
                                         } label: {
-                                            RettyIcons.plus(color: Color(rgb: theme.textDim), size: 12.5)
-                                                .frame(width: 24, height: 24)
+                                            HStack(spacing: 6) {
+                                                Text(session.label)
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if isSel {
+                                            Button {
+                                                vm.sessionSwitcherOpen = false
+                                                vm.newFloatingPane(
+                                                    hostId: host.id,
+                                                    sessionId: session.sessionId,
+                                                    windowId: vm.activeWindow?.windowId,
+                                                    anchorBlockId: vm.focusedBlockId
+                                                )
+                                            } label: {
+                                                RettyIcons.newFloat(color: Color(rgb: theme.textDim), size: 12.5)
+                                                    .frame(width: 22, height: 22)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+
+                                        Button {
+                                            vm.sessionSwitcherOpen = false
+                                            vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: isSel ? vm.focusedBlockId : nil)
+                                        } label: {
+                                            RettyIcons.plus(color: Color(rgb: theme.textDim), size: 12)
+                                                .frame(width: 22, height: 22)
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
-                                    } else if !session.windows.isEmpty {
-                                        Text("\(session.windows.count)")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(Color(rgb: theme.textFaint))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Color(rgb: theme.sidebarHover)))
                                     }
-                                }
-                                .padding(.horizontal, 9)
-                                .frame(height: 36)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .fill(rowBg)
-                                )
+                                    .padding(.horizontal, 10)
+                                    .padding(.top, 5)
+                                    .padding(.bottom, 2)
 
-                                if showTabs {
-                                    SidebarVerticalTabsList(
+                                    if !session.windows.isEmpty {
+                                        SidebarVerticalTabsList(
+                                            host: host,
+                                            session: session,
+                                            isSessionSelected: isSel,
+                                            vm: vm,
+                                            onSelectTab: { vm.sessionSwitcherOpen = false }
+                                        )
+                                        .padding(.bottom, 4)
+                                    }
+                                } else {
+                                    let badgeColor = statusBadgeColor(state: session.topStatusState, unseen: session.unseen, theme: theme)
+                                    let stackEntries = buildSessionStackEntries(
                                         host: host,
                                         session: session,
-                                        isSessionSelected: isSel,
-                                        vm: vm,
-                                        onSelectTab: { vm.sessionSwitcherOpen = false }
+                                        focusedBlockId: vm.focusedBlockId
                                     )
-                                    .padding(.bottom, 4)
+                                    let rowBg: Color = isSel ? Color(rgb: theme.sidebarActive) : Color.clear
+
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            vm.sessionSwitcherOpen = false
+                                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                VerticalStackedSessionGlyphs(
+                                                    entries: stackEntries,
+                                                    theme: theme,
+                                                    statusColor: badgeColor
+                                                )
+                                                Text(session.label)
+                                                    .font(.system(size: 13, weight: isSel ? .semibold : .regular))
+                                                    .foregroundStyle(isSel ? Color(rgb: theme.text) : Color(rgb: theme.textDim))
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                                if sessionHasWorkingPane(host: host, session: session) {
+                                                    SessionWorkingDots(color: Color(rgb: theme.working))
+                                                }
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if !session.windows.isEmpty {
+                                            Text("\(session.windows.count)")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(Color(rgb: theme.sidebarHover)))
+                                        }
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 36)
+                                    .background(
+                                        Capsule().fill(rowBg)
+                                    )
                                 }
                             }
                         }

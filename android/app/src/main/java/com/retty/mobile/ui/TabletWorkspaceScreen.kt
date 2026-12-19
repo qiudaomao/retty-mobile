@@ -1394,111 +1394,154 @@ private fun TabletSessionSwitcherPopup(
 
                         sessions.forEach { session ->
                             val isSel = state.selectedHostId == host.id && state.selectedSessionId == session.sessionId
-                            val showTabs = verticalTabs && (isSel || query.isNotEmpty()) && session.windows.isNotEmpty()
-                            item(key = "sw_sess_${host.id}_${session.sessionId}") {
-                                val badgeColor = statusBadgeColor(session.topStatusState, session.unseen, theme)
-                                val stackEntries = remember(session.orderedPanes, host.blocks, state.focusedBlockId) {
-                                    if (session.orderedPanes.isNotEmpty()) {
-                                        session.orderedPanes.map { p ->
-                                            val meta = host.blocks[p.blockId]
-                                            val prio = when (meta?.statusState) {
-                                                "blocked" -> 5
-                                                "error" -> 4
-                                                "working" -> 3
-                                                else -> if (meta?.unseen == true) 2 else if (meta?.statusState == "done") 1 else 0
+                            if (verticalTabs) {
+                                item(key = "sw_sess_${host.id}_${session.sessionId}") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 2.dp)
+                                            .clickable {
+                                                onDismiss()
+                                                viewModel.openSession(host.id, session.sessionId, enterCompactPane = false)
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = session.label,
+                                            color = rgbColor(theme.textDim),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isSel) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable {
+                                                        onDismiss()
+                                                        viewModel.newFloatingPane(
+                                                            host.id,
+                                                            session.sessionId,
+                                                            state.activeWindow?.windowId,
+                                                            state.focusedBlockId,
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                RettyIcons.NewFloat(tint = rgbColor(theme.textDim), size = 12.5.dp)
                                             }
-                                            SessionStackEntry(
-                                                glyph = meta?.glyph ?: "terminal",
-                                                statusPriority = prio,
-                                                isActive = p.blockId == state.focusedBlockId,
-                                                lastActivityMs = meta?.lastActivityMs ?: 0L,
-                                            )
+                                            Spacer(Modifier.width(2.dp))
                                         }
-                                    } else {
-                                        session.glyphs.ifEmpty { listOf("terminal") }.map { SessionStackEntry(glyph = it) }
-                                    }
-                                }
-                                val anyWorking = session.topStatusState == "working" || session.orderedPanes.any { p ->
-                                    p.statusState == "working" || host.blocks[p.blockId]?.statusState == "working"
-                                }
-                                val rowBg = when {
-                                    isSel && !showTabs -> rgbColor(theme.sidebarActive)
-                                    isSel && showTabs -> if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
-                                    else -> Color.Transparent
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(rowBg)
-                                        .clickable {
-                                            onDismiss()
-                                            viewModel.openSession(host.id, session.sessionId, enterCompactPane = false)
-                                        }
-                                        .padding(horizontal = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    StackedSessionGlyphs(
-                                        entries = stackEntries,
-                                        theme = theme,
-                                        statusColor = badgeColor,
-                                        slotWidth = 26.dp,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = session.label,
-                                        color = if (isSel) rgbColor(theme.text) else rgbColor(theme.textDim),
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (anyWorking) {
-                                        Spacer(Modifier.width(4.dp))
-                                        SessionWorkingDots(color = rgbColor(theme.working))
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    if (verticalTabs && isSel) {
                                         Box(
                                             modifier = Modifier
-                                                .size(24.dp)
+                                                .size(22.dp)
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .clickable {
                                                     onDismiss()
-                                                    viewModel.newTab(host.id, session.sessionId, state.focusedBlockId)
+                                                    viewModel.newTab(
+                                                        host.id,
+                                                        session.sessionId,
+                                                        if (isSel) state.focusedBlockId else null,
+                                                    )
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            RettyIcons.Plus(tint = rgbColor(theme.textDim), size = 12.5.dp)
+                                            RettyIcons.Plus(tint = rgbColor(theme.textDim), size = 12.dp)
                                         }
-                                    } else if (session.windows.isNotEmpty()) {
-                                        Text(
-                                            text = "${session.windows.size}",
-                                            color = rgbColor(theme.textFaint),
-                                            fontSize = 10.5.sp,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(rgbColor(theme.sidebarHover))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    }
+                                }
+
+                                if (session.windows.isNotEmpty()) {
+                                    item(key = "sw_vtabs_${host.id}_${session.sessionId}") {
+                                        SidebarVerticalTabsList(
+                                            host = host,
+                                            session = session,
+                                            isSessionSelected = isSel,
+                                            state = state,
+                                            viewModel = viewModel,
+                                            modifier = Modifier.padding(bottom = 4.dp),
+                                            onSelectTab = onDismiss,
                                         )
                                     }
                                 }
-                            }
+                            } else {
+                                item(key = "sw_sess_${host.id}_${session.sessionId}") {
+                                    val badgeColor = statusBadgeColor(session.topStatusState, session.unseen, theme)
+                                    val stackEntries = remember(session.orderedPanes, host.blocks, state.focusedBlockId) {
+                                        if (session.orderedPanes.isNotEmpty()) {
+                                            session.orderedPanes.map { p ->
+                                                val meta = host.blocks[p.blockId]
+                                                val prio = when (meta?.statusState) {
+                                                    "blocked" -> 5
+                                                    "error" -> 4
+                                                    "working" -> 3
+                                                    else -> if (meta?.unseen == true) 2 else if (meta?.statusState == "done") 1 else 0
+                                                }
+                                                SessionStackEntry(
+                                                    glyph = meta?.glyph ?: "terminal",
+                                                    statusPriority = prio,
+                                                    isActive = p.blockId == state.focusedBlockId,
+                                                    lastActivityMs = meta?.lastActivityMs ?: 0L,
+                                                )
+                                            }
+                                        } else {
+                                            session.glyphs.ifEmpty { listOf("terminal") }.map { SessionStackEntry(glyph = it) }
+                                        }
+                                    }
+                                    val anyWorking = session.topStatusState == "working" || session.orderedPanes.any { p ->
+                                        p.statusState == "working" || host.blocks[p.blockId]?.statusState == "working"
+                                    }
+                                    val rowBg = if (isSel) rgbColor(theme.sidebarActive) else Color.Transparent
 
-                            if (showTabs) {
-                                item(key = "sw_vtabs_${host.id}_${session.sessionId}") {
-                                    SidebarVerticalTabsList(
-                                        host = host,
-                                        session = session,
-                                        isSessionSelected = isSel,
-                                        state = state,
-                                        viewModel = viewModel,
-                                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
-                                        onSelectTab = onDismiss,
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(36.dp)
+                                            .clip(CircleShape)
+                                            .background(rowBg)
+                                            .clickable {
+                                                onDismiss()
+                                                viewModel.openSession(host.id, session.sessionId, enterCompactPane = false)
+                                            }
+                                            .padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        StackedSessionGlyphs(
+                                            entries = stackEntries,
+                                            theme = theme,
+                                            statusColor = badgeColor,
+                                            slotWidth = 26.dp,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = session.label,
+                                            color = if (isSel) rgbColor(theme.text) else rgbColor(theme.textDim),
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (anyWorking) {
+                                            Spacer(Modifier.width(4.dp))
+                                            SessionWorkingDots(color = rgbColor(theme.working))
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        if (session.windows.isNotEmpty()) {
+                                            Text(
+                                                text = "${session.windows.size}",
+                                                color = rgbColor(theme.textFaint),
+                                                fontSize = 10.5.sp,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(rgbColor(theme.sidebarHover))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

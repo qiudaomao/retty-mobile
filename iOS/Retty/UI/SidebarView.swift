@@ -854,13 +854,6 @@ private struct PhoneVerticalTabRow: View {
 
                 if tabWorking {
                     SessionWorkingDots(color: Color(rgb: theme.working))
-                } else if panesInWin.count > 1 {
-                    Text("\(panesInWin.count)")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color(rgb: theme.textDim))
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color(rgb: theme.sidebarHover)))
                 }
 
                 Image(systemName: "chevron.right")
@@ -1114,14 +1107,14 @@ struct SidebarView: View {
                                         onNewTab: {
                                             vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: isSelected ? vm.focusedBlockId : nil)
                                         },
-                                        onNewFloat: {
+                                        onNewFloat: isSelected ? {
                                             vm.newFloatingPane(
                                                 hostId: host.id,
                                                 sessionId: session.sessionId,
-                                                windowId: isSelected ? vm.activeWindow?.windowId : session.activeWindowId,
-                                                anchorBlockId: isSelected ? vm.focusedBlockId : nil
+                                                windowId: vm.activeWindow?.windowId,
+                                                anchorBlockId: vm.focusedBlockId
                                             )
-                                        },
+                                        } : nil,
                                         onRename: {
                                             vm.renameTarget = .session(hostId: host.id, sessionId: session.sessionId, current: session.label)
                                         },
@@ -1548,8 +1541,8 @@ private struct SessionRow: View {
     }
 }
 
-/// Flat grouped-card vertical tab list shown beneath a session text header on iPad Sidebar
-/// (and Session Switcher popover) when Vertical Tabs is enabled, matching official Rex.
+/// Flat pill vertical tab list shown beneath a session text header on iPad Sidebar
+/// (and Session Switcher popover) when Vertical Tabs is enabled — ungrouped, matching Desktop.
 struct SidebarVerticalTabsList: View {
     let host: HostState
     let session: SessionState
@@ -1560,13 +1553,11 @@ struct SidebarVerticalTabsList: View {
     var body: some View {
         let theme = vm.theme
         let lang = vm.appLanguage
-        let cardBg = theme.dark ? Color.white.opacity(0.055) : Color.black.opacity(0.038)
-        let cardBorder = theme.dark ? Color.white.opacity(0.08) : Color(rgb: theme.borderSubtle, alpha: 0.8)
-        let dividerColor = theme.dark ? Color.white.opacity(0.07) : Color(rgb: theme.borderSubtle, alpha: 0.7)
         let activePillBg = theme.dark ? Color(rgb: theme.sidebarActive) : Color(rgb: theme.tabActiveBg)
+        let activePillBorder = theme.dark ? Color.white.opacity(0.11) : Color(rgb: theme.borderSubtle, alpha: 0.9)
         let activeWinId = isSessionSelected ? (vm.activeWindow?.windowId ?? session.activeWindowId) : nil
 
-        VStack(spacing: 0) {
+        VStack(spacing: 3) {
             ForEach(Array(session.windows.enumerated()), id: \.element.windowId) { idx, win in
                 let isTabSel = isSessionSelected && (win.windowId == activeWinId || (activeWinId == nil && idx == 0))
                 let panesInWin = session.orderedPanes.filter { $0.windowId == win.windowId }
@@ -1597,6 +1588,18 @@ struct SidebarVerticalTabsList: View {
                 let tabTitle = customLabel
                     ?? activePaneTitle
                     ?? L10n.fmt("common.tab_index", lang: lang, idx + 1)
+                let tabSubtitle: String? = {
+                    if let br = repMeta?.gitBranch, !br.isEmpty {
+                        if let pwd = repPane?.pwd, !pwd.isEmpty, !tabTitle.contains(pwd) {
+                            return "\(br) · \(pwd)"
+                        }
+                        return br
+                    }
+                    if let pwd = repPane?.pwd, !pwd.isEmpty, !tabTitle.contains(pwd) {
+                        return pwd
+                    }
+                    return nil
+                }()
                 let stackEntries = buildWindowStackEntries(
                     host: host,
                     panes: panesInWin,
@@ -1624,36 +1627,55 @@ struct SidebarVerticalTabsList: View {
                                 statusColor: badge,
                                 slotWidth: 28
                             )
-                            Text(tabTitle)
-                                .font(.system(size: 13, weight: isTabSel ? .semibold : .regular))
-                                .foregroundStyle(isTabSel ? Color(rgb: theme.text) : Color(rgb: theme.textDim))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            HStack(spacing: 5) {
+                                Text(tabTitle)
+                                    .font(.system(size: 13, weight: isTabSel ? .semibold : .regular))
+                                    .foregroundStyle(isTabSel ? Color(rgb: theme.text) : Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if let sub = tabSubtitle, !sub.isEmpty {
+                                    Text(sub)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
                             Spacer(minLength: 2)
                             if tabWorking {
                                 SessionWorkingDots(color: Color(rgb: theme.working))
-                            } else if panesInWin.count > 1 {
-                                Text("\(panesInWin.count)")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Color(rgb: theme.textFaint))
                             }
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
-                    Button {
-                        vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
-                    } label: {
-                        RettyIcons.close(color: Color(rgb: theme.textFaint), size: 10)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
+                    if isTabSel {
+                        Button {
+                            vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
+                        } label: {
+                            RettyIcons.close(color: Color(rgb: theme.textFaint), size: 10)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
-                .background(isTabSel ? activePillBg : Color.clear)
+                .background(
+                    Capsule()
+                        .fill(isTabSel ? activePillBg : Color.clear)
+                        .overlay(
+                            Capsule()
+                                .stroke(isTabSel ? activePillBorder : Color.clear, lineWidth: 0.7)
+                        )
+                        .shadow(
+                            color: isTabSel ? Color.black.opacity(theme.dark ? 0.22 : 0.06) : .clear,
+                            radius: isTabSel ? 3 : 0,
+                            y: isTabSel ? 1 : 0
+                        )
+                )
                 .contextMenu {
                     Button(L10n.tr("rename.tab", lang: lang)) {
                         vm.renameTarget = .window(
@@ -1667,20 +1689,7 @@ struct SidebarVerticalTabsList: View {
                         vm.closeWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
                     }
                 }
-
-                if idx < session.windows.count - 1 {
-                    Rectangle()
-                        .fill(dividerColor)
-                        .frame(height: 0.5)
-                        .padding(.leading, 46)
-                }
             }
         }
-        .background(cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(cardBorder, lineWidth: 0.6)
-        )
     }
 }

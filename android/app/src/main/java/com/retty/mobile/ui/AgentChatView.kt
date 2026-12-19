@@ -1016,6 +1016,9 @@ fun AgentChatView(
                 onSendKey = { sendQuickInput(it) },
                 onOpenFullTerminal = onSwitchToTerminal,
                 onClose = {
+                    if (inlineVtCmdLabel != null) {
+                        sendQuickInput("esc")
+                    }
                     inlineVtOpen = false
                     inlineVtCmdLabel = null
                 },
@@ -1694,7 +1697,7 @@ fun AgentChatView(
                 usage = usageSummary,
                 usageCmdHint = usageCmd,
                 theme = theme,
-                onTap = { submitPrompt(usageCmd) },
+                onTap = { scope.launch { performRefresh(forceReload = true, initial = false) } },
             )
         }
     }
@@ -3600,15 +3603,6 @@ fun TerminalAgentUsageBar(
                     theme = theme,
                     onTap = {
                         scope.launch {
-                            RettyNativeBridge.sendAgentChatPrompt(
-                                hostId = hostId,
-                                sessionId = sessionId,
-                                blockId = blockId,
-                                text = usageCmd,
-                            )
-                            delay(1_500L)
-                            pollOnce()
-                            delay(2_200L)
                             pollOnce()
                         }
                     },
@@ -3735,15 +3729,6 @@ fun TerminalAgentUsageHeaderPill(
                 .background(pillBg)
                 .clickable {
                     scope.launch {
-                        RettyNativeBridge.sendAgentChatPrompt(
-                            hostId = hostId,
-                            sessionId = sessionId,
-                            blockId = blockId,
-                            text = usageCmd,
-                        )
-                        delay(1_500L)
-                        pollOnce()
-                        delay(2_200L)
                         pollOnce()
                     }
                 }
