@@ -1981,6 +1981,18 @@ private fun TabletPaneCard(
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
+                val agentKind = meta?.agentChatKind
+                if (agentKind != null) {
+                    TerminalAgentUsageBar(
+                        hostId = host.id,
+                        sessionId = session.sessionId,
+                        blockId = blockId,
+                        agentKind = agentKind,
+                        isWorking = isWorking,
+                        isActive = true,
+                        theme = theme,
+                    )
+                }
             }
         }
 

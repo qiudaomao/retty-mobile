@@ -1056,7 +1056,7 @@ impl MobileEngine {
                     (cwd, detected, title, ptitle, working, blocked)
                 };
 
-                let (screen_fps, screen_agent, live_tail) = self
+                let (screen_fps, screen_agent, live_tail, live_plain_opt) = self
                     .backend
                     .terminal_state(&host_id, &block_id)
                     .map(|st| {
@@ -1066,13 +1066,11 @@ impl MobileEngine {
                         } else {
                             Vec::new()
                         };
-                        (
-                            extract_screen_fingerprints(&txt),
-                            detect_agent_from_screen(&txt),
-                            tail,
-                        )
+                        let fps = extract_screen_fingerprints(&txt);
+                        let agent = detect_agent_from_screen(&txt);
+                        (fps, agent, tail, Some(txt))
                     })
-                    .unwrap_or_else(|| (Vec::new(), AgentKind::Unknown, Vec::new()));
+                    .unwrap_or_else(|| (Vec::new(), AgentKind::Unknown, Vec::new(), None));
 
                 let hint = agent_kind
                     .as_deref()
@@ -1133,6 +1131,41 @@ impl MobileEngine {
                         conv.available_sessions = available;
                     }
                     conv.live_tail_lines = live_tail;
+                    if let Some(ref plain) = live_plain_opt {
+                        conv.vt_screen_lines =
+                            retty_core::agent_chat::extract_vt_screen_lines(plain, 24);
+                        let vt_usage =
+                            retty_core::agent_chat::extract_vt_usage_and_limits(plain, conv.agent);
+                        conv.usage = retty_core::agent_chat::merge_usage(
+                            conv.usage.take(),
+                            vt_usage,
+                            conv.model.as_deref(),
+                            conv.agent,
+                        );
+                    }
+                    if conv.agent == retty_core::agent_chat::AgentKind::Agy {
+                        let last_reply_len = conv
+                            .turns
+                            .last()
+                            .and_then(|t| t.final_response.as_ref())
+                            .map(|s| s.len())
+                            .unwrap_or(0);
+                        let activity_sig = format!(
+                            "{}:{}:{}",
+                            conv.session_id,
+                            conv.turns.len(),
+                            last_reply_len
+                        );
+                        retty_core::agent_chat::remote::spawn_agy_usage_probe_if_needed(
+                            &backend,
+                            &cache,
+                            &host_id,
+                            conv.model.as_deref(),
+                            &activity_sig,
+                            is_working,
+                        );
+                    }
+                    cache.merge_and_cache_quota(&host_id, conv.agent, &mut conv.usage);
                     Ok::<_, anyhow::Error>(conv)
                 })?;
                 return Ok(serde_json::to_string(&snap)?);
@@ -1147,32 +1180,52 @@ impl MobileEngine {
                 if trimmed.is_empty() {
                     return Ok(String::new());
                 }
-                let bracketed = self
-                    .backend
-                    .terminal_state(&host_id, &block_id)
-                    .map(|s| s.bracketed_paste())
-                    .unwrap_or(true);
-                let paste_payload =
-                    String::from_utf8_lossy(&encode_bracketed_paste(trimmed, bracketed))
-                        .into_owned();
-                self.backend.send(HostCommand::WriteBlock {
-                    host_id: host_id.clone(),
-                    session_id: session_id.clone(),
-                    block_id: block_id.clone(),
-                    text: paste_payload,
-                });
-                // Submit after a brief delay so TUI composers (Claude Code, Codex, agy)
-                // finish ingesting bracketed paste before receiving Enter (\r).
-                let b = self.backend.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(60));
-                    b.send(HostCommand::WriteBlock {
-                        host_id,
-                        session_id,
-                        block_id,
-                        text: "\r".to_string(),
+                let is_slash_cmd = trimmed.starts_with('/') && !trimmed.contains('\n');
+                if is_slash_cmd {
+                    self.backend.send(HostCommand::WriteBlock {
+                        host_id: host_id.clone(),
+                        session_id: session_id.clone(),
+                        block_id: block_id.clone(),
+                        text: trimmed.to_string(),
                     });
-                });
+                    let b = self.backend.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        b.send(HostCommand::WriteBlock {
+                            host_id,
+                            session_id,
+                            block_id,
+                            text: "\r".to_string(),
+                        });
+                    });
+                } else {
+                    let bracketed = self
+                        .backend
+                        .terminal_state(&host_id, &block_id)
+                        .map(|s| s.bracketed_paste())
+                        .unwrap_or(true);
+                    let paste_payload =
+                        String::from_utf8_lossy(&encode_bracketed_paste(trimmed, bracketed))
+                            .into_owned();
+                    self.backend.send(HostCommand::WriteBlock {
+                        host_id: host_id.clone(),
+                        session_id: session_id.clone(),
+                        block_id: block_id.clone(),
+                        text: paste_payload,
+                    });
+                    // Submit after a brief delay so TUI composers (Claude Code, Codex, agy)
+                    // finish ingesting bracketed paste before receiving Enter (\r).
+                    let b = self.backend.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        b.send(HostCommand::WriteBlock {
+                            host_id,
+                            session_id,
+                            block_id,
+                            text: "\r".to_string(),
+                        });
+                    });
+                }
                 return Ok(String::new());
             }
             MobileCommand::AgentChatInterrupt {
@@ -1199,6 +1252,14 @@ impl MobileEngine {
                     "esc" => "\x1b",
                     "yes" => "y\r",
                     "no" => "n\r",
+                    "up" => "\x1b[A",
+                    "down" => "\x1b[B",
+                    "right" => "\x1b[C",
+                    "left" => "\x1b[D",
+                    "tab" => "\t",
+                    "space" => " ",
+                    "backspace" => "\x7f",
+                    "ctrl_c" => "\x03",
                     other => other,
                 };
                 self.backend.send(HostCommand::WriteBlock {

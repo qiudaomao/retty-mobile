@@ -1834,6 +1834,18 @@ private struct TabletPaneCardView: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if let agentKind = meta?.agentChatKind {
+                    TerminalAgentUsageBar(
+                        hostId: host.id,
+                        sessionId: session.sessionId,
+                        blockId: blockId,
+                        agentKind: agentKind,
+                        isWorking: isWorking,
+                        isActive: true,
+                        theme: theme
+                    )
+                }
             }
         }
 

@@ -147,45 +147,61 @@ struct PhonePanePagerView: View {
                                         )
                                         .id("chat:\(pane.hostId):\(pane.blockId)")
                                     } else {
-                                        LiveTerminalView(
-                                            pane: pane,
-                                            isActive: pane.blockId == currentBlockId,
-                                            peerOwner: host?.blocks[pane.blockId]?.peerOwner,
-                                            theme: theme,
-                                            lang: lang,
-                                            fitWidth: vm.fitWidthOnPhone,
-                                            smoothScrolling: vm.smoothScrolling,
-                                            copyOnSelect: vm.copyOnSelect,
-                                            selectionActive: vm.selectionActive,
-                                            keyboardVisible: keyboardBottomInset > 0,
-                                            fontSizePt: vm.workspace.fontSize,
-                                            ctrlArmed: vm.ctrlArmed,
-                                            altArmed: vm.altArmed,
-                                            onConsumeStickyMods: {
-                                                vm.ctrlArmed = false
-                                                vm.altArmed = false
-                                            },
-                                            onSelectionModeChanged: { vm.selectionActive = $0 },
-                                            onTextCopied: { _ in
-                                                vm.showToast(L10n.tr("pane.copied", lang: lang))
-                                            },
-                                            onToastMessage: { msg in
-                                                vm.showToast(msg)
-                                            },
-                                            onFontSizeChanged: { vm.setFontSize($0) },
-                                            onFocusRequested: nil,
-                                            onToggleCtrl: { vm.ctrlArmed.toggle() },
-                                            onToggleAlt: { vm.altArmed.toggle() },
-                                            onClearTerminal: {
-                                                vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
-                                            },
-                                            onOpenTerminalLink: { link in
-                                                vm.openTerminalLink(hostId: pane.hostId, blockId: pane.blockId, link: link)
-                                            },
-                                            onOpenKittyImage: { image, title in
-                                                vm.openKittyImage(image, title: title)
+                                        let paneMeta = host?.blocks[pane.blockId]
+                                        VStack(spacing: 0) {
+                                            LiveTerminalView(
+                                                pane: pane,
+                                                isActive: pane.blockId == currentBlockId,
+                                                peerOwner: paneMeta?.peerOwner,
+                                                theme: theme,
+                                                lang: lang,
+                                                fitWidth: vm.fitWidthOnPhone,
+                                                smoothScrolling: vm.smoothScrolling,
+                                                copyOnSelect: vm.copyOnSelect,
+                                                selectionActive: vm.selectionActive,
+                                                keyboardVisible: keyboardBottomInset > 0,
+                                                fontSizePt: vm.workspace.fontSize,
+                                                ctrlArmed: vm.ctrlArmed,
+                                                altArmed: vm.altArmed,
+                                                onConsumeStickyMods: {
+                                                    vm.ctrlArmed = false
+                                                    vm.altArmed = false
+                                                },
+                                                onSelectionModeChanged: { vm.selectionActive = $0 },
+                                                onTextCopied: { _ in
+                                                    vm.showToast(L10n.tr("pane.copied", lang: lang))
+                                                },
+                                                onToastMessage: { msg in
+                                                    vm.showToast(msg)
+                                                },
+                                                onFontSizeChanged: { vm.setFontSize($0) },
+                                                onFocusRequested: nil,
+                                                onToggleCtrl: { vm.ctrlArmed.toggle() },
+                                                onToggleAlt: { vm.altArmed.toggle() },
+                                                onClearTerminal: {
+                                                    vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
+                                                },
+                                                onOpenTerminalLink: { link in
+                                                    vm.openTerminalLink(hostId: pane.hostId, blockId: pane.blockId, link: link)
+                                                },
+                                                onOpenKittyImage: { image, title in
+                                                    vm.openKittyImage(image, title: title)
+                                                }
+                                            )
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                                            if let agentKind = paneMeta?.agentChatKind {
+                                                TerminalAgentUsageBar(
+                                                    hostId: pane.hostId,
+                                                    sessionId: pane.sessionId,
+                                                    blockId: pane.blockId,
+                                                    agentKind: agentKind,
+                                                    isWorking: pane.statusState == "working" || paneMeta?.statusState == "working",
+                                                    isActive: pane.blockId == (currentPane?.blockId ?? currentBlockId),
+                                                    theme: theme
+                                                )
                                             }
-                                        )
+                                        }
                                     }
                                 }
                                 .frame(width: pagerGeo.size.width, height: pagerGeo.size.height)

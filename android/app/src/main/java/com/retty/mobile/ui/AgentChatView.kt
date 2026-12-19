@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,11 +51,13 @@ import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
@@ -68,6 +72,7 @@ import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
@@ -119,9 +124,11 @@ import androidx.compose.ui.unit.sp
 import com.retty.mobile.model.AgentConversationSnapshot
 import com.retty.mobile.model.AgentImageRef
 import com.retty.mobile.model.AgentSessionCandidate
+import com.retty.mobile.model.AgentSlashCommand
 import com.retty.mobile.model.AgentTaskItem
 import com.retty.mobile.model.AgentToolCall
 import com.retty.mobile.model.AgentTurn
+import com.retty.mobile.model.AgentUsageSummary
 import com.retty.mobile.model.BlockMetaState
 import com.retty.mobile.model.OrderedPaneRef
 import com.retty.mobile.model.ThemePalette
@@ -135,12 +142,49 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+private class PendingChatAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val bytes: ByteArray,
+    val thumbnail: Bitmap?,
+    val isImage: Boolean,
+)
+
+private class QueuedUserMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val attachments: List<PendingChatAttachment>,
+)
+
 private data class PendingUserPrompt(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
+    val attachmentNames: List<String> = emptyList(),
+    val attachmentThumbs: List<Bitmap?> = emptyList(),
     val turnCountBefore: Int,
     val sentAtMs: Long = System.currentTimeMillis(),
 )
+
+private fun formatAttachmentSize(bytes: Int): String = when {
+    bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes.toDouble() / (1024.0 * 1024.0))
+    bytes >= 1024 -> "${(bytes + 512) / 1024} KB"
+    else -> "$bytes B"
+}
+
+private fun decodeSampledThumbnail(data: ByteArray, maxDim: Int = 200): Bitmap? {
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
+        var sample = 1
+        val largest = maxOf(opts.outWidth, opts.outHeight)
+        while (largest / sample > maxDim * 2) {
+            sample *= 2
+        }
+        val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(data, 0, data.size, decOpts)
+    }.getOrNull()
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,8 +224,13 @@ fun AgentChatView(
     var sessionMenuExpanded by remember(paneKey) { mutableStateOf(false) }
     var attachMenuExpanded by remember(paneKey) { mutableStateOf(false) }
     var tasksExpandedOverride by remember(paneKey) { mutableStateOf<Boolean?>(null) }
+    var inlineVtOpen by remember(paneKey) { mutableStateOf(false) }
+    var inlineVtCmdLabel by remember(paneKey) { mutableStateOf<String?>(null) }
+    var uploadStatusText by remember(paneKey) { mutableStateOf<String?>(null) }
 
+    val pendingAttachments = remember(paneKey) { mutableStateListOf<PendingChatAttachment>() }
     val pendingPrompts = remember(paneKey) { mutableStateListOf<PendingUserPrompt>() }
+    val queuedMessages = remember(paneKey) { mutableStateListOf<QueuedUserMessage>() }
     val expandedTurnIds = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
     val thumbBitmaps = remember(paneKey) { mutableStateMapOf<String, Bitmap>() }
     val inFlightThumbs = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
@@ -189,6 +238,7 @@ fun AgentChatView(
     val statusState = blockMeta?.statusState ?: pane.statusState
     val isWorking = statusState == "working"
     val isBlocked = statusState == "blocked"
+    val isAgentBusy = isWorking || isBlocked
     val agentKindHint = blockMeta?.agentChatKind
 
     val activeAgentName = remember(snapshot?.agent, agentKindHint, lang) {
@@ -199,7 +249,6 @@ fun AgentChatView(
             else -> L10n.tr("chat.agent_fallback", lang)
         }
     }
-    val activeAgentGlyph = snapshot?.agentGlyph ?: blockMeta?.glyph ?: "terminal"
 
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -208,6 +257,7 @@ fun AgentChatView(
     }
 
     suspend fun performRefresh(forceReload: Boolean, initial: Boolean) {
+        if ((isLoading || isRefreshing) && !forceReload) return
         if (initial) isLoading = true else isRefreshing = true
         try {
             val res = RettyNativeBridge.fetchAgentChatSnapshot(
@@ -236,12 +286,16 @@ fun AgentChatView(
                 if (snapshot != snap) {
                     snapshot = snap
                 }
+                val u = snap.usage
+                if (u != null && !u.isEmpty) {
+                    TerminalAgentUsageCache.set(pane.hostId, pane.blockId, u)
+                }
                 if (pendingPrompts.isNotEmpty()) {
                     val now = System.currentTimeMillis()
                     val recentTexts = snap.turns.takeLast(4).map { it.userText.trim() }.toSet()
                     pendingPrompts.removeAll { p ->
                         snap.turns.size > p.turnCountBefore ||
-                            recentTexts.contains(p.text) ||
+                            (p.text.isNotEmpty() && recentTexts.contains(p.text)) ||
                             (now - p.sentAtMs) > 35_000L
                     }
                 }
@@ -275,33 +329,101 @@ fun AgentChatView(
         }
     }
 
-    fun uploadUri(uri: Uri) {
+    fun stageUri(uri: Uri) {
         scope.launch(Dispatchers.IO) {
             val data = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             }.getOrNull() ?: return@launch
             if (data.isEmpty()) return@launch
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            val fallbackExt = when {
+                mime.contains("png") -> "png"
+                mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+                mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                else -> "bin"
+            }
             val name = runCatching {
                 var display: String? = null
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                     if (c.moveToFirst()) display = c.getString(0)
                 }
                 display
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "upload_${System.currentTimeMillis()}.bin"
-            RettyNativeBridge.nativeAttachFile(pane.hostId, pane.sessionId, pane.blockId, name, data)
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "upload_${System.currentTimeMillis()}.$fallbackExt"
+            val thumb = decodeSampledThumbnail(data)
+            val isImg = thumb != null || mime.startsWith("image/")
             withContext(Dispatchers.Main) {
-                onToast(L10n.tr("chat.attachment_sent", lang))
+                pendingAttachments.add(
+                    PendingChatAttachment(
+                        name = name,
+                        bytes = data,
+                        thumbnail = thumb,
+                        isImage = isImg,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun pasteClipboardImage() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            onToast(if (lang.resolvedCode == "zh-Hans") "剪贴板中没有图片" else "No image on clipboard")
+            return
+        }
+        var imageUri: Uri? = null
+        for (i in 0 until clip.itemCount) {
+            val u = clip.getItemAt(i)?.uri
+            if (u != null) {
+                imageUri = u
+                break
+            }
+        }
+        if (imageUri == null) {
+            onToast(if (lang.resolvedCode == "zh-Hans") "剪贴板中没有图片" else "No image on clipboard")
+            return
+        }
+        val targetUri = imageUri
+        scope.launch(Dispatchers.IO) {
+            val data = runCatching {
+                context.contentResolver.openInputStream(targetUri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (data == null || data.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    onToast(if (lang.resolvedCode == "zh-Hans") "无法读取剪贴板图片" else "Failed to read clipboard image")
+                }
+                return@launch
+            }
+            val mime = runCatching { context.contentResolver.getType(targetUri) }.getOrNull().orEmpty()
+            val ext = when {
+                mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+                mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                else -> "png"
+            }
+            val name = "clipboard_${System.currentTimeMillis()}.$ext"
+            val thumb = decodeSampledThumbnail(data)
+            withContext(Dispatchers.Main) {
+                pendingAttachments.add(
+                    PendingChatAttachment(
+                        name = name,
+                        bytes = data,
+                        thumbnail = thumb,
+                        isImage = thumb != null || mime.startsWith("image/"),
+                    ),
+                )
             }
         }
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) uploadUri(uri) }
+    ) { uri -> if (uri != null) stageUri(uri) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-    ) { uri -> if (uri != null) uploadUri(uri) }
+    ) { uri -> if (uri != null) stageUri(uri) }
 
     // Ensure underlying terminal stream is attached + adaptive live polling
     LaunchedEffect(paneKey, isActive) {
@@ -311,6 +433,7 @@ fun AgentChatView(
         while (isActive) {
             val inBurst = System.currentTimeMillis() < burstUntilMs || pendingPrompts.isNotEmpty()
             val delayMs = when {
+                inlineVtOpen -> 350L
                 inBurst -> 500L
                 isWorking || isBlocked -> 850L
                 else -> 3_000L
@@ -320,24 +443,126 @@ fun AgentChatView(
         }
     }
 
-    fun submitPrompt() {
-        val text = draftText.trim()
-        if (text.isEmpty() || isSending) return
-        draftText = ""
+    fun dispatchPromptNow(text: String, staged: List<PendingChatAttachment>) {
+        if ((text.isEmpty() && staged.isEmpty()) || isSending) return
         isSending = true
-        pendingPrompts.add(
-            PendingUserPrompt(
-                text = text,
-                turnCountBefore = snapshot?.turns?.size ?: 0,
-            ),
-        )
-        burstUntilMs = System.currentTimeMillis() + 18_000L
+        val slashInfo = if (staged.isEmpty()) AgentSlashCommand.classify(text) else null
+        val isInteractive = slashInfo?.first == true
+        val isSessionReset = slashInfo?.second == true
+
+        if (isInteractive) {
+            inlineVtOpen = true
+            inlineVtCmdLabel = text
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            burstUntilMs = System.currentTimeMillis() + 20_000L
+        } else if (isSessionReset) {
+            inlineVtOpen = false
+            inlineVtCmdLabel = null
+            selectedSessionId = null
+            selectedSessionPath = null
+            snapshot = null
+            pendingPrompts.clear()
+            burstUntilMs = System.currentTimeMillis() + 12_000L
+        } else {
+            pendingPrompts.add(
+                PendingUserPrompt(
+                    text = text,
+                    attachmentNames = staged.map { it.name },
+                    attachmentThumbs = staged.map { it.thumbnail },
+                    turnCountBefore = snapshot?.turns?.size ?: 0,
+                ),
+            )
+            burstUntilMs = System.currentTimeMillis() + 18_000L
+        }
         scope.launch {
-            RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, text)
-                .onFailure { onToast(it.message ?: "Send failed") }
-            delay(450L)
-            performRefresh(forceReload = false, initial = false)
-            isSending = false
+            try {
+                if (staged.isNotEmpty()) {
+                    val total = staged.size
+                    staged.forEachIndexed { idx, att ->
+                        uploadStatusText = if (lang.resolvedCode == "zh-Hans") {
+                            "正在上传附件 ${idx + 1}/$total: ${att.name}…"
+                        } else {
+                            "Uploading ${idx + 1}/$total: ${att.name}…"
+                        }
+                        withContext(Dispatchers.IO) {
+                            RettyNativeBridge.nativeAttachFile(
+                                pane.hostId,
+                                pane.sessionId,
+                                pane.blockId,
+                                att.name,
+                                att.bytes,
+                            )
+                        }
+                        delay(200L)
+                    }
+                    delay(450L)
+                    uploadStatusText = null
+                }
+
+                if (text.isNotEmpty()) {
+                    val payload = if (staged.isEmpty()) text else " $text"
+                    RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, payload)
+                        .onFailure { onToast(it.message ?: "Send failed") }
+                } else if (staged.isNotEmpty()) {
+                    RettyNativeBridge.sendAgentQuickInput(pane.hostId, pane.sessionId, pane.blockId, "enter")
+                        .onFailure { onToast(it.message ?: "Send failed") }
+                }
+                delay(if (isSessionReset) 750L else 400L)
+                performRefresh(forceReload = isSessionReset, initial = isSessionReset)
+            } finally {
+                uploadStatusText = null
+                isSending = false
+            }
+        }
+    }
+
+    fun submitPrompt(overrideText: String? = null) {
+        val text = (overrideText ?: draftText).trim()
+        val staged = if (overrideText == null) pendingAttachments.toList() else emptyList()
+        if ((text.isEmpty() && staged.isEmpty()) || isSending) return
+        if (overrideText == null) {
+            draftText = ""
+            pendingAttachments.clear()
+        }
+        val slashInfo = if (staged.isEmpty()) AgentSlashCommand.classify(text) else null
+        if (slashInfo == null && (isAgentBusy || queuedMessages.isNotEmpty())) {
+            queuedMessages.add(QueuedUserMessage(text = text, attachments = staged))
+            return
+        }
+        dispatchPromptNow(text, staged)
+    }
+
+    fun editQueuedMessage(id: String) {
+        val idx = queuedMessages.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val item = queuedMessages.removeAt(idx)
+        if (item.attachments.isNotEmpty()) {
+            pendingAttachments.addAll(0, item.attachments)
+        }
+        val existing = draftText.trim()
+        draftText = when {
+            existing.isEmpty() -> item.text
+            item.text.isEmpty() -> existing
+            else -> "${item.text}\n$existing"
+        }
+    }
+
+    fun sendQueuedMessageNow(id: String) {
+        if (isSending) return
+        val idx = queuedMessages.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val item = queuedMessages.removeAt(idx)
+        dispatchPromptNow(item.text, item.attachments)
+    }
+
+    LaunchedEffect(isAgentBusy, isSending, queuedMessages.size) {
+        if (!isAgentBusy && !isSending && queuedMessages.isNotEmpty()) {
+            delay(400L)
+            if (!isAgentBusy && !isSending && queuedMessages.isNotEmpty()) {
+                val next = queuedMessages.removeAt(0)
+                dispatchPromptNow(next.text, next.attachments)
+            }
         }
     }
 
@@ -361,6 +586,20 @@ fun AgentChatView(
         }
     }
 
+    val viewportHeightPx by remember { derivedStateOf { listState.layoutInfo.viewportSize.height } }
+    var prevViewportHeightPx by remember(paneKey) { mutableStateOf(0) }
+
+    LaunchedEffect(viewportHeightPx) {
+        val prevH = prevViewportHeightPx
+        if (viewportHeightPx > 0) prevViewportHeightPx = viewportHeightPx
+        if (prevH > 0 && viewportHeightPx > 0) {
+            val delta = prevH - viewportHeightPx
+            if (kotlin.math.abs(delta) > 2) {
+                runCatching { listState.dispatchRawDelta(delta.toFloat()) }
+            }
+        }
+    }
+
     val liveSignature = remember(snapshot, pendingPrompts.size) {
         val s = snapshot
         val last = s?.turns?.lastOrNull()
@@ -370,7 +609,7 @@ fun AgentChatView(
     LaunchedEffect(liveSignature) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0 && (isNearBottom || pendingPrompts.isNotEmpty())) {
-            runCatching { listState.animateScrollToItem(count - 1) }
+            runCatching { listState.scrollToItem(count - 1, Int.MAX_VALUE) }
         }
     }
 
@@ -379,181 +618,7 @@ fun AgentChatView(
             .fillMaxSize()
             .background(rgbColor(theme.paneBg)),
     ) {
-        // 1. Compact Context & Session Switcher Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(rgbColor(theme.paneHeaderBg))
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            sessionMenuExpanded = true
-                            scope.launch {
-                                RettyNativeBridge.listAgentSessions(pane.hostId, pane.blockId, agentKindHint)
-                                    .onSuccess { if (it.isNotEmpty()) availableSessions = it }
-                            }
-                        }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ProgramGlyphCard(
-                        glyph = activeAgentGlyph,
-                        theme = theme,
-                        size = 20.dp,
-                        statusColor = if (isWorking) rgbColor(theme.working) else null,
-                        ringColor = rgbColor(theme.paneHeaderBg),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f, fill = false)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = snapshot?.title ?: activeAgentName,
-                                color = rgbColor(theme.text),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = rgbColor(theme.textDim),
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        val sub = snapshot?.model?.takeIf { it.isNotBlank() }
-                            ?: (snapshot?.cwd ?: pane.pwd)?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                        if (sub != null || isRefreshing) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (sub != null) {
-                                    Text(
-                                        text = sub,
-                                        color = rgbColor(theme.textDim),
-                                        fontSize = 10.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (isRefreshing) {
-                                    Spacer(Modifier.width(6.dp))
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(9.dp),
-                                        strokeWidth = 1.5.dp,
-                                        color = rgbColor(theme.accent),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                DropdownMenu(
-                    expanded = sessionMenuExpanded,
-                    onDismissRequest = { sessionMenuExpanded = false },
-                    modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
-                ) {
-                    if (availableSessions.isEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text(L10n.tr("chat.no_other_sessions", lang), color = rgbColor(theme.textDim), fontSize = 13.sp) },
-                            onClick = { sessionMenuExpanded = false },
-                        )
-                    } else {
-                        availableSessions.forEach { cand ->
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "${cand.agentDisplayName} · ${cand.title}",
-                                            color = rgbColor(theme.text),
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (cand.path == selectedSessionPath) {
-                                            Spacer(Modifier.width(8.dp))
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = rgbColor(theme.accent),
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    sessionMenuExpanded = false
-                                    selectedSessionId = cand.id
-                                    selectedSessionPath = cand.path
-                                    selectedAgentKind = cand.agent
-                                    didAutoExpandTurnId = null
-                                    expandedTurnIds.clear()
-                                    snapshot = null
-                                    errorMessage = null
-                                    scope.launch { performRefresh(forceReload = true, initial = true) }
-                                },
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = rgbColor(theme.borderSubtle))
-                    DropdownMenuItem(
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    tint = rgbColor(theme.textDim),
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(L10n.tr("chat.reload_transcript", lang), color = rgbColor(theme.text), fontSize = 13.sp)
-                            }
-                        },
-                        onClick = {
-                            sessionMenuExpanded = false
-                            selectedSessionId = null
-                            selectedSessionPath = null
-                            selectedAgentKind = null
-                            scope.launch { performRefresh(forceReload = true, initial = false) }
-                        },
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(8.dp))
-
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
-                    .clickable { onSwitchToTerminal() }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = null,
-                    tint = rgbColor(theme.text),
-                    modifier = Modifier.size(13.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = L10n.tr("common.terminal", lang),
-                    color = rgbColor(theme.text),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
-        HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.borderSubtle))
-
-        // 2. Blocked / Permission Prompt Banner with Live Terminal Preview + 1-Tap Quick Actions
+        // 1. Blocked / Permission Prompt Banner with Live Terminal Preview + 1-Tap Quick Actions
         if (isBlocked) {
             val tailLines = snapshot?.liveTailLines.orEmpty()
             Column(
@@ -778,15 +843,66 @@ fun AgentChatView(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     Spacer(Modifier.weight(1f).widthIn(min = 42.dp))
-                                    Text(
-                                        text = pending.text,
-                                        color = rgbColor(theme.text),
-                                        fontSize = 15.sp,
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(18.dp))
                                             .background(if (theme.dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.055f))
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    )
+                                    ) {
+                                        if (pending.attachmentNames.isNotEmpty()) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            ) {
+                                                pending.attachmentNames.forEachIndexed { idx, name ->
+                                                    val bmp = pending.attachmentThumbs.getOrNull(idx)
+                                                    if (bmp != null) {
+                                                        Image(
+                                                            bitmap = bmp.asImageBitmap(),
+                                                            contentDescription = name,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier
+                                                                .size(62.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .border(0.6.dp, rgbColor(theme.border), RoundedCornerShape(10.dp)),
+                                                        )
+                                                    } else {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .background(if (theme.dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.07f))
+                                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.AttachFile,
+                                                                contentDescription = null,
+                                                                tint = rgbColor(theme.textDim),
+                                                                modifier = Modifier.size(12.dp),
+                                                            )
+                                                            Text(
+                                                                text = name,
+                                                                color = rgbColor(theme.text),
+                                                                fontSize = 11.5.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (pending.text.isNotEmpty()) {
+                                            Text(
+                                                text = pending.text,
+                                                color = rgbColor(theme.text),
+                                                fontSize = 15.sp,
+                                            )
+                                        }
+                                    }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     CircularProgressIndicator(
@@ -795,7 +911,11 @@ fun AgentChatView(
                                         color = rgbColor(theme.accent),
                                     )
                                     Text(
-                                        text = L10n.tr("chat.thinking", lang),
+                                        text = if (pending.attachmentNames.isNotEmpty() && uploadStatusText != null) {
+                                            uploadStatusText ?: L10n.tr("chat.thinking", lang)
+                                        } else {
+                                            L10n.tr("chat.thinking", lang)
+                                        },
                                         color = rgbColor(theme.textDim),
                                         fontSize = 13.5.sp,
                                     )
@@ -882,81 +1002,488 @@ fun AgentChatView(
         }
 
         val liveTasks = snapshot?.tasks.orEmpty()
-        if (liveTasks.isNotEmpty()) {
-            AgentTasksChecklistCard(
-                tasks = liveTasks,
-                expandedOverride = tasksExpandedOverride,
-                onToggleExpanded = { tasksExpandedOverride = it },
+        if (inlineVtOpen) {
+            AgentInlineVtCard(
+                title = inlineVtCmdLabel ?: "Inline VT",
+                lines = snapshot?.vtScreenLines ?: emptyList(),
                 theme = theme,
                 lang = lang,
+                onSendKey = { sendQuickInput(it) },
+                onOpenFullTerminal = onSwitchToTerminal,
+                onClose = {
+                    inlineVtOpen = false
+                    inlineVtCmdLabel = null
+                },
             )
         }
 
-        // 4. Bottom Pill Composer (+ Attach, Multiline Input, Hide Keyboard, Send / Stop)
-        val trimmedDraft = draftText.trim()
-        val canSend = trimmedDraft.isNotEmpty() && !isSending
-        val imeOpen = composerFocused || WindowInsets.ime.getBottom(density) > 0
+        if (liveTasks.isNotEmpty()) {
+            val allDone = liveTasks.all { it.status == "done" || it.status == "skipped" }
+            if (!(allDone && pendingPrompts.isNotEmpty())) {
+                AgentTasksChecklistCard(
+                    tasks = liveTasks,
+                    expandedOverride = tasksExpandedOverride,
+                    onToggleExpanded = { tasksExpandedOverride = it },
+                    theme = theme,
+                    lang = lang,
+                )
+            }
+        }
 
-        Row(
+        if (queuedMessages.isNotEmpty()) {
+            AgentQueuedMessagesCard(
+                items = queuedMessages,
+                theme = theme,
+                lang = lang,
+                onEdit = { editQueuedMessage(it) },
+                onSendNow = { sendQueuedMessageNow(it) },
+                onRemove = { id -> queuedMessages.removeAll { it.id == id } },
+            )
+        }
+
+        val activeAgentKey = snapshot?.agent ?: agentKindHint ?: "claude"
+        val slashMatches = remember(draftText, activeAgentKey) {
+            val t = draftText.trimStart()
+            if (!t.startsWith("/") || t.contains('\n') || t.contains(' ')) {
+                emptyList()
+            } else {
+                val q = t.lowercase()
+                val all = AgentSlashCommand.builtIn(activeAgentKey)
+                val prefix = all.filter { it.command.lowercase().startsWith(q) }
+                val sub = if (q.length > 1) {
+                    val needle = q.drop(1)
+                    all.filter {
+                        !it.command.lowercase().startsWith(q) &&
+                            (it.command.lowercase().contains(needle) || it.description.lowercase().contains(needle))
+                    }
+                } else emptyList()
+                (prefix + sub).take(10)
+            }
+        }
+        if (slashMatches.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(slashMatches, key = { it.command }) { cmd ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(rgbColor(theme.paneHeaderBg))
+                            .border(0.7.dp, rgbColor(theme.border), RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (cmd.takesArgs && !cmd.isInteractive) {
+                                    draftText = "${cmd.command} "
+                                } else {
+                                    submitPrompt(cmd.command)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = cmd.command,
+                            color = rgbColor(theme.accent),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = cmd.description,
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                        if (cmd.isInteractive) {
+                            Text(
+                                text = "VT",
+                                color = rgbColor(theme.textDim),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live upload progress banner above composer
+        val activeUploadMsg = uploadStatusText
+        if (activeUploadMsg != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.16f else 0.10f))
+                    .border(0.7.dp, rgbColor(theme.accent).copy(alpha = 0.32f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = rgbColor(theme.accent),
+                )
+                Text(
+                    text = activeUploadMsg,
+                    color = rgbColor(theme.accent),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // 4. Bottom Pill Composer (Staged Attachments + Attach/Session Menu + Multiline Input + Send/Stop)
+        val trimmedDraft = draftText.trim()
+        val canSend = (trimmedDraft.isNotEmpty() || pendingAttachments.isNotEmpty()) && !isSending
+        val imeOpen = composerFocused || WindowInsets.ime.getBottom(density) > 0
+        val composerShape = RoundedCornerShape(if (pendingAttachments.isEmpty()) 24.dp else 18.dp)
+
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 7.dp)
-                .shadow(4.dp, RoundedCornerShape(24.dp))
-                .clip(RoundedCornerShape(24.dp))
+                .shadow(4.dp, composerShape)
+                .clip(composerShape)
                 .background(rgbColor(theme.paneHeaderBg))
-                .border(0.8.dp, rgbColor(theme.border), RoundedCornerShape(24.dp))
+                .border(0.8.dp, rgbColor(theme.border), composerShape)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Box {
-                Box(
+            if (pendingAttachments.isNotEmpty()) {
+                Column(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
-                        .clickable { attachMenuExpanded = true },
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = rgbColor(theme.text),
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = attachMenuExpanded,
-                    onDismissRequest = { attachMenuExpanded = false },
-                    modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Image, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(L10n.tr("chat.attach_photo", lang), color = rgbColor(theme.text), fontSize = 13.5.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(rgbColor(theme.online)),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (lang.resolvedCode == "zh-Hans") {
+                                "已附加 ${pendingAttachments.size} 个附件 · 发送时上传"
+                            } else {
+                                "${pendingAttachments.size} attached · uploads on send"
+                            },
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (lang.resolvedCode == "zh-Hans") "清空" else "Clear",
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { pendingAttachments.clear() }
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        pendingAttachments.forEach { att ->
+                            if (att.isImage && att.thumbnail != null) {
+                                Box(modifier = Modifier.size(64.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(60.dp)
+                                            .align(Alignment.BottomStart)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .border(0.7.dp, rgbColor(theme.border), RoundedCornerShape(10.dp)),
+                                    ) {
+                                        Image(
+                                            bitmap = att.thumbnail.asImageBitmap(),
+                                            contentDescription = att.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Text(
+                                            text = formatAttachmentSize(att.bytes.size),
+                                            color = Color.White,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(3.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color.Black.copy(alpha = 0.68f))
+                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .align(Alignment.TopEnd)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.78f))
+                                            .clickable { pendingAttachments.removeAll { it.id == att.id } },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(11.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(rgbColor(theme.paneBg))
+                                        .border(0.7.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AttachFile,
+                                        contentDescription = null,
+                                        tint = rgbColor(theme.textDim),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = att.name,
+                                        color = rgbColor(theme.text),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 140.dp),
+                                    )
+                                    Text(
+                                        text = formatAttachmentSize(att.bytes.size),
+                                        color = rgbColor(theme.textFaint),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.5.sp,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = rgbColor(theme.textFaint),
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { pendingAttachments.removeAll { it.id == att.id } },
+                                    )
+                                }
                             }
-                        },
-                        onClick = {
-                            attachMenuExpanded = false
-                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Description, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(L10n.tr("chat.attach_file", lang), color = rgbColor(theme.text), fontSize = 13.5.sp)
-                            }
-                        },
-                        onClick = {
-                            attachMenuExpanded = false
-                            filePickerLauncher.launch(arrayOf("*/*"))
-                        },
-                    )
+                        }
+                    }
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
+                            .clickable { attachMenuExpanded = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = rgbColor(theme.text),
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = attachMenuExpanded,
+                        onDismissRequest = { attachMenuExpanded = false },
+                        modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.ContentPaste, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (lang.resolvedCode == "zh-Hans") "粘贴剪贴板图片" else "Paste Clipboard Image",
+                                        color = rgbColor(theme.text),
+                                        fontSize = 13.5.sp,
+                                    )
+                                }
+                            },
+                            onClick = {
+                                attachMenuExpanded = false
+                                pasteClipboardImage()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Image, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(L10n.tr("chat.attach_photo", lang), color = rgbColor(theme.text), fontSize = 13.5.sp)
+                                }
+                            },
+                            onClick = {
+                                attachMenuExpanded = false
+                                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Description, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(L10n.tr("chat.attach_file", lang), color = rgbColor(theme.text), fontSize = 13.5.sp)
+                                }
+                            },
+                            onClick = {
+                                attachMenuExpanded = false
+                                filePickerLauncher.launch(arrayOf("*/*"))
+                            },
+                        )
+                        HorizontalDivider(color = rgbColor(theme.borderSubtle))
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.SwapHoriz, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (lang.resolvedCode == "zh-Hans") "切换会话" else "Switch Session",
+                                        color = rgbColor(theme.text),
+                                        fontSize = 13.5.sp,
+                                    )
+                                }
+                            },
+                            onClick = {
+                                attachMenuExpanded = false
+                                sessionMenuExpanded = true
+                                scope.launch {
+                                    RettyNativeBridge.listAgentSessions(pane.hostId, pane.blockId, agentKindHint)
+                                        .onSuccess { if (it.isNotEmpty()) availableSessions = it }
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Refresh, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(L10n.tr("chat.reload_transcript", lang), color = rgbColor(theme.text), fontSize = 13.5.sp)
+                                }
+                            },
+                            onClick = {
+                                attachMenuExpanded = false
+                                selectedSessionId = null
+                                selectedSessionPath = null
+                                selectedAgentKind = null
+                                scope.launch { performRefresh(forceReload = true, initial = false) }
+                            },
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = sessionMenuExpanded,
+                        onDismissRequest = { sessionMenuExpanded = false },
+                        modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
+                    ) {
+                        if (availableSessions.isEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text(L10n.tr("chat.no_other_sessions", lang), color = rgbColor(theme.textDim), fontSize = 13.sp) },
+                                onClick = { sessionMenuExpanded = false },
+                            )
+                        } else {
+                            availableSessions.forEach { cand ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "${cand.agentDisplayName} · ${cand.title}",
+                                                color = rgbColor(theme.text),
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (cand.path == selectedSessionPath) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = rgbColor(theme.accent),
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        sessionMenuExpanded = false
+                                        selectedSessionId = cand.id
+                                        selectedSessionPath = cand.path
+                                        selectedAgentKind = cand.agent
+                                        didAutoExpandTurnId = null
+                                        expandedTurnIds.clear()
+                                        snapshot = null
+                                        errorMessage = null
+                                        scope.launch { performRefresh(forceReload = true, initial = true) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (inlineVtOpen) rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.24f else 0.16f)
+                        else if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
+                    )
+                    .clickable {
+                        inlineVtOpen = !inlineVtOpen
+                        if (inlineVtOpen) {
+                            burstUntilMs = System.currentTimeMillis() + 20_000L
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Terminal,
+                    contentDescription = "Inline VT",
+                    tint = if (inlineVtOpen) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                    modifier = Modifier.size(16.dp),
+                )
             }
 
             BasicTextField(
@@ -1065,6 +1592,18 @@ fun AgentChatView(
                     }
                 }
             }
+            }
+        }
+
+        val usageSummary = snapshot?.usage
+        if (usageSummary != null && !usageSummary.isEmpty) {
+            val usageCmd = if (activeAgentKey == "codex") "/status" else "/usage"
+            AgentUsageFooterStrip(
+                usage = usageSummary,
+                usageCmdHint = usageCmd,
+                theme = theme,
+                onTap = { submitPrompt(usageCmd) },
+            )
         }
     }
 
@@ -2346,6 +2885,575 @@ private fun AgentTasksChecklistCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentInlineVtCard(
+    title: String,
+    lines: List<String>,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onSendKey: (String) -> Unit,
+    onOpenFullTerminal: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val keyItems = remember {
+        listOf(
+            Triple("↑", "up", false),
+            Triple("↓", "down", false),
+            Triple("←", "left", false),
+            Triple("→", "right", false),
+            Triple("Tab", "tab", false),
+            Triple("Space", "space", false),
+            Triple("⏎", "enter", true),
+            Triple("Esc", "esc", false),
+            Triple("Ctrl+C", "ctrl_c", false),
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(rgbColor(theme.paneHeaderBg))
+            .border(0.9.dp, rgbColor(theme.accent).copy(alpha = 0.42f), RoundedCornerShape(12.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(rgbColor(theme.online)),
+            )
+            Text(
+                text = title,
+                color = rgbColor(theme.text),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = L10n.tr("chat.open_terminal", lang),
+                color = rgbColor(theme.textDim),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                    .clickable { onOpenFullTerminal() }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable { onClose() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close",
+                    tint = rgbColor(theme.textDim),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        HorizontalDivider(color = rgbColor(theme.borderSubtle), thickness = 0.6.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp, max = 185.dp)
+                .background(Color(0xFF0C0F16))
+                .verticalScroll(rememberScrollState())
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            Text(
+                text = if (lines.isEmpty()) "…" else lines.joinToString("\n"),
+                color = Color(0xFFDCE4F0),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.5.sp,
+                lineHeight = 14.5.sp,
+            )
+        }
+        HorizontalDivider(color = rgbColor(theme.borderSubtle), thickness = 0.6.dp)
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            items(keyItems) { (label, seq, isAccent) ->
+                Text(
+                    text = label,
+                    color = if (isAccent) Color.White else rgbColor(theme.text),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            if (isAccent) rgbColor(theme.accent)
+                            else if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f),
+                        )
+                        .clickable { onSendKey(seq) }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentQueuedMessagesCard(
+    items: List<QueuedUserMessage>,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onEdit: (String) -> Unit,
+    onSendNow: (String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    val isZh = lang.resolvedCode == "zh-Hans"
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 4.dp)
+            .clip(shape)
+            .background(rgbColor(theme.paneHeaderBg))
+            .border(0.8.dp, rgbColor(theme.accent).copy(alpha = 0.32f), shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.11f else 0.07f))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.5.dp)
+                    .clip(CircleShape)
+                    .background(rgbColor(theme.accent)),
+            )
+            Text(
+                text = if (isZh) "待发送队列 (${items.size})" else "Queued (${items.size})",
+                color = rgbColor(theme.text),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (isZh) "空闲时自动发送" else "Auto-sends when idle",
+                color = rgbColor(theme.textFaint),
+                fontSize = 10.sp,
+            )
+        }
+        HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.borderSubtle))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 106.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items.forEachIndexed { idx, q ->
+                val firstThumb = q.attachments.firstNotNullOfOrNull { it.thumbnail }
+                val attCount = q.attachments.size
+                val preview = when {
+                    q.text.isNotEmpty() -> q.text
+                    isZh -> "[$attCount 个附件]"
+                    else -> "[$attCount ${if (attCount == 1) "attachment" else "attachments"}]"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (theme.dark) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.03f))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        text = "${idx + 1}.",
+                        color = rgbColor(theme.textFaint),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.width(16.dp),
+                    )
+                    if (firstThumb != null) {
+                        Image(
+                            bitmap = firstThumb.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(5.dp)),
+                        )
+                    }
+                    if (attCount > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                                .padding(horizontal = 4.5.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AttachFile,
+                                contentDescription = null,
+                                tint = rgbColor(theme.textDim),
+                                modifier = Modifier.size(10.dp),
+                            )
+                            Text(
+                                text = "$attCount",
+                                color = rgbColor(theme.textDim),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    Text(
+                        text = preview,
+                        color = rgbColor(theme.text),
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (theme.dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f))
+                            .clickable { onEdit(q.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit",
+                            tint = rgbColor(theme.textDim),
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                            .clickable { onSendNow(q.id) }
+                            .padding(horizontal = 7.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = "Send now",
+                            tint = rgbColor(theme.accent),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = if (isZh) "发送" else "Send",
+                            color = rgbColor(theme.accent),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onRemove(q.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove",
+                            tint = rgbColor(theme.textFaint),
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentUsageFooterStrip(
+    usage: AgentUsageSummary,
+    usageCmdHint: String,
+    theme: ThemePalette,
+    onTap: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onTap() }
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (!usage.planLabel.isNullOrBlank()) {
+            Text(
+                text = usage.planLabel,
+                color = rgbColor(theme.accent),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+        if (!usage.model.isNullOrBlank()) {
+            Text(
+                text = formatShortModelNameKt(usage.model),
+                color = rgbColor(theme.textDim),
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        val ctxPct = usage.contextPercent
+        if (ctxPct != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                UsageMiniProgressBar(percent = ctxPct, widthDp = 30f, theme = theme)
+                Text(
+                    text = if (usage.contextTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(usage.contextTokens)})" else "ctx $ctxPct%",
+                    color = rgbColor(theme.textDim),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                )
+            }
+        } else if (usage.contextTokens > 0L) {
+            Text(
+                text = "${formatCompactTokensKt(usage.contextTokens)} tok",
+                color = rgbColor(theme.textDim),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                maxLines = 1,
+            )
+        }
+        usage.quotaWindows.take(2).forEach { qw ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+            ) {
+                UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 24f, theme = theme)
+                Text(
+                    text = "${qw.label} ${qw.usedPercent}%",
+                    color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (usage.quotaWindows.isEmpty()) {
+            Text(
+                text = usageCmdHint,
+                color = rgbColor(theme.textFaint),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageMiniProgressBar(
+    percent: Int,
+    widthDp: Float,
+    theme: ThemePalette,
+) {
+    val clamped = percent.coerceIn(0, 100)
+    val fillColor = when {
+        clamped >= 90 -> rgbColor(theme.error)
+        clamped >= 70 -> rgbColor(theme.blocked)
+        else -> rgbColor(theme.online)
+    }
+    val frac = (clamped / 100f).coerceIn(0f, 1f)
+    Box(
+        modifier = Modifier
+            .width(widthDp.dp)
+            .height(4.5.dp)
+            .clip(CircleShape)
+            .background(if (theme.dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.11f)),
+    ) {
+        if (clamped > 0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(frac.coerceAtLeast(0.06f))
+                    .clip(CircleShape)
+                    .background(fillColor),
+            )
+        }
+    }
+}
+
+private fun formatCompactTokensKt(tokens: Long): String = when {
+    tokens >= 1_000_000L -> String.format("%.1fM", tokens / 1_000_000.0)
+    tokens >= 10_000L -> "${(tokens + 500L) / 1_000L}K"
+    tokens >= 1_000L -> String.format("%.1fK", tokens / 1_000.0)
+    else -> tokens.toString()
+}
+
+private fun formatShortModelNameKt(raw: String): String {
+    val low = raw.trim().lowercase()
+    if (low.startsWith("claude-")) {
+        val parts = low.removePrefix("claude-").split("-")
+        if (parts.size >= 3 && parts[1].all { it.isDigit() }) {
+            return "${parts[0].replaceFirstChar { it.uppercase() }} ${parts[1]}.${parts[2]}"
+        }
+    }
+    if (low.startsWith("gemini-")) {
+        return raw.split("-").take(3).joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+    }
+    return raw.take(22)
+}
+
+private object TerminalAgentUsageCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, AgentUsageSummary>()
+
+    fun get(hostId: String, blockId: String): AgentUsageSummary? = map["$hostId:$blockId"]
+
+    fun set(hostId: String, blockId: String, usage: AgentUsageSummary) {
+        map["$hostId:$blockId"] = usage
+    }
+}
+
+/**
+ * Compact bottom usage & quota strip shown in Terminal mode ONLY when a supported AI agent
+ * (`claude`, `codex`, `agy`) is running in the pane.
+ */
+@Composable
+fun TerminalAgentUsageBar(
+    hostId: String,
+    sessionId: String,
+    blockId: String,
+    agentKind: String,
+    isWorking: Boolean,
+    isActive: Boolean,
+    theme: ThemePalette,
+    modifier: Modifier = Modifier,
+) {
+    val paneKey = "$hostId:$blockId"
+    var usage by remember(paneKey) { mutableStateOf(TerminalAgentUsageCache.get(hostId, blockId)) }
+    var wasWorking by remember(paneKey) { mutableStateOf(isWorking) }
+    val latestIsWorking by rememberUpdatedState(isWorking)
+    val scope = rememberCoroutineScope()
+    val usageCmd = if (agentKind == "codex") "/status" else "/usage"
+
+    suspend fun pollOnce() {
+        RettyNativeBridge.fetchAgentChatSnapshot(
+            hostId = hostId,
+            blockId = blockId,
+            sessionId = null,
+            sessionPath = null,
+            agentKind = agentKind,
+            forceReload = false,
+        ).onSuccess { snap ->
+            val u = snap.usage
+            if (u != null && !u.isEmpty) {
+                TerminalAgentUsageCache.set(hostId, blockId, u)
+                if (usage != u) {
+                    usage = u
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(paneKey, agentKind, isActive) {
+        TerminalAgentUsageCache.get(hostId, blockId)?.let { usage = it }
+        if (!isActive) return@LaunchedEffect
+        pollOnce()
+        var agyRetryDone = false
+        while (true) {
+            val needsFastAgyRetry = !agyRetryDone &&
+                agentKind == "agy" &&
+                (usage?.quotaWindows.isNullOrEmpty())
+            val delayMs = when {
+                needsFastAgyRetry -> {
+                    agyRetryDone = true
+                    2_400L
+                }
+                latestIsWorking -> 2_200L
+                else -> 5_500L
+            }
+            delay(delayMs)
+            pollOnce()
+        }
+    }
+
+    LaunchedEffect(isWorking, isActive) {
+        val prev = wasWorking
+        wasWorking = isWorking
+        if (prev && !isWorking && isActive) {
+            delay(900L)
+            pollOnce()
+        }
+    }
+
+    val currentUsage = usage
+    if (currentUsage != null && !currentUsage.isEmpty) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(rgbColor(theme.paneBg)),
+        ) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = rgbColor(theme.border).copy(alpha = if (theme.dark) 0.5f else 0.7f),
+            )
+            Box(modifier = Modifier.padding(top = 5.dp)) {
+                AgentUsageFooterStrip(
+                    usage = currentUsage,
+                    usageCmdHint = usageCmd,
+                    theme = theme,
+                    onTap = {
+                        scope.launch {
+                            RettyNativeBridge.sendAgentChatPrompt(
+                                hostId = hostId,
+                                sessionId = sessionId,
+                                blockId = blockId,
+                                text = usageCmd,
+                            )
+                            delay(1_500L)
+                            pollOnce()
+                            delay(2_200L)
+                            pollOnce()
+                        }
+                    },
+                )
             }
         }
     }

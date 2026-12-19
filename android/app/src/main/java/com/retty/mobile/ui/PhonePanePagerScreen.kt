@@ -407,40 +407,56 @@ fun PhonePanePagerScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        LiveTerminalSurface(
-                            pane = pane,
-                            isActive = active,
-                            resizeEvenWhenInactive = false,
-                            peerOwner = host?.blocks?.get(pane.blockId)?.peerOwner,
-                            theme = theme,
-                            lang = lang,
-                            smoothScrolling = state.smoothScrolling,
-                            copyOnSelect = state.copyOnSelect,
-                            selectionActive = state.selectionActive && active,
-                            keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
-                            fitWidth = state.fitWidthOnPhone,
-                            fontSizeSp = state.workspace.fontSize,
-                            ctrlArmed = state.ctrlArmed,
-                            altArmed = state.altArmed,
-                            onConsumeStickyMods = { viewModel.clearStickyMods() },
-                            onSelectionModeChanged = { viewModel.setSelectionActive(it) },
-                            onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", lang)) },
-                            onFontSizeChanged = { viewModel.setFontSize(it) },
-                            onOpenUrl = { url ->
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }
-                            },
-                            onOpenTerminalLink = { link ->
-                                viewModel.openTerminalLink(pane.hostId, pane.blockId, link)
-                            },
-                            onOpenKittyImage = { bmp, title ->
-                                viewModel.openKittyImage(bmp, title)
-                            },
-                            onViewReady = { v ->
-                                if (active) activeSurfaceRef[0] = v
-                            },
-                        )
+                        val paneMeta = host?.blocks?.get(pane.blockId)
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            LiveTerminalSurface(
+                                pane = pane,
+                                isActive = active,
+                                resizeEvenWhenInactive = false,
+                                peerOwner = paneMeta?.peerOwner,
+                                theme = theme,
+                                lang = lang,
+                                smoothScrolling = state.smoothScrolling,
+                                copyOnSelect = state.copyOnSelect,
+                                selectionActive = state.selectionActive && active,
+                                keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+                                fitWidth = state.fitWidthOnPhone,
+                                fontSizeSp = state.workspace.fontSize,
+                                ctrlArmed = state.ctrlArmed,
+                                altArmed = state.altArmed,
+                                onConsumeStickyMods = { viewModel.clearStickyMods() },
+                                onSelectionModeChanged = { viewModel.setSelectionActive(it) },
+                                onTextCopied = { viewModel.showToast(L10n.tr("pane.copied", lang)) },
+                                onFontSizeChanged = { viewModel.setFontSize(it) },
+                                onOpenUrl = { url ->
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }
+                                },
+                                onOpenTerminalLink = { link ->
+                                    viewModel.openTerminalLink(pane.hostId, pane.blockId, link)
+                                },
+                                onOpenKittyImage = { bmp, title ->
+                                    viewModel.openKittyImage(bmp, title)
+                                },
+                                onViewReady = { v ->
+                                    if (active) activeSurfaceRef[0] = v
+                                },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                            val agentKind = paneMeta?.agentChatKind
+                            if (agentKind != null) {
+                                TerminalAgentUsageBar(
+                                    hostId = pane.hostId,
+                                    sessionId = pane.sessionId,
+                                    blockId = pane.blockId,
+                                    agentKind = agentKind,
+                                    isWorking = pane.statusState == "working" || paneMeta.statusState == "working",
+                                    isActive = active,
+                                    theme = theme,
+                                )
+                            }
+                        }
                     }
                 }
             }

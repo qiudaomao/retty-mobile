@@ -5,11 +5,112 @@ import UniformTypeIdentifiers
 
 // MARK: - Per-Pane Agent Chat State Controller
 
+/// Finds the enclosing SwiftUI `UIScrollView` and shifts `contentOffset.y` by exact
+/// viewport height deltas (`oldHeight - newHeight`) whenever the keyboard pops up/down or
+/// the composer grows, keeping the exact visible bottom content anchored right above the keyboard.
+private struct ScrollViewBottomDeltaPreserver: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(frame: .zero)
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async {
+            context.coordinator.attachIfNeeded(from: uiView)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        private weak var scrollView: UIScrollView?
+        private var boundsObs: NSKeyValueObservation?
+        private var lastHeight: CGFloat = 0
+
+        func attachIfNeeded(from view: UIView) {
+            guard scrollView == nil else { return }
+            var cur: UIView? = view.superview
+            while let c = cur {
+                if let sv = c as? UIScrollView {
+                    scrollView = sv
+                    lastHeight = sv.bounds.height
+                    boundsObs = sv.observe(\.bounds, options: [.old, .new]) { [weak self] sv, change in
+                        guard let self else { return }
+                        let oldH = change.oldValue?.height ?? self.lastHeight
+                        let newH = change.newValue?.height ?? sv.bounds.height
+                        self.lastHeight = newH
+                        let delta = oldH - newH
+                        guard oldH > 40, newH > 40, abs(delta) > 1.0 else { return }
+                        let insets = sv.adjustedContentInset
+                        let minY = -insets.top
+                        let maxY = max(minY, sv.contentSize.height + insets.bottom - newH)
+                        // Only shift if scrollable content exceeds the smaller viewport
+                        guard sv.contentSize.height > newH - insets.top - insets.bottom else { return }
+                        let targetY = min(maxY, max(minY, sv.contentOffset.y + delta))
+                        if abs(targetY - sv.contentOffset.y) > 0.5 {
+                            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: false)
+                        }
+                    }
+                    break
+                }
+                cur = c.superview
+            }
+        }
+
+        deinit {
+            boundsObs?.invalidate()
+        }
+    }
+}
+
+private struct ChatBottomMaxYKey: PreferenceKey {
+    static var defaultValue: CGFloat = .greatestFiniteMagnitude
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct BottomScrollAnchorModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.defaultScrollAnchor(.bottom)
+        } else {
+            content
+        }
+    }
+}
+
+struct PendingChatAttachment: Identifiable {
+    let id: UUID
+    let name: String
+    let data: Data
+    let thumbnail: UIImage?
+    let isImage: Bool
+}
+
+struct QueuedUserMessage: Identifiable {
+    let id: UUID
+    let text: String
+    let attachments: [PendingChatAttachment]
+}
+
 struct PendingUserPrompt: Identifiable, Equatable {
     let id: UUID
     let text: String
+    let attachmentNames: [String]
+    let attachmentThumbs: [UIImage?]
     let turnCountBefore: Int
     let sentAt: Date
+
+    static func == (lhs: PendingUserPrompt, rhs: PendingUserPrompt) -> Bool {
+        lhs.id == rhs.id
+            && lhs.text == rhs.text
+            && lhs.attachmentNames == rhs.attachmentNames
+            && lhs.turnCountBefore == rhs.turnCountBefore
+            && lhs.sentAt == rhs.sentAt
+    }
 }
 
 @MainActor
@@ -25,6 +126,7 @@ final class AgentChatStore: ObservableObject {
     @Published var draftText: String = ""
     @Published var isSending: Bool = false
     @Published var pendingPrompts: [PendingUserPrompt] = []
+    @Published var queuedMessages: [QueuedUserMessage] = []
     @Published var expandedTurnIds: Set<String> = []
     @Published var inspectedStepGroup: AgentStepGroupData? = nil
     @Published var thumbImages: [String: UIImage] = [:]
@@ -38,12 +140,14 @@ final class AgentChatStore: ObservableObject {
         pollTask?.cancel()
     }
 
-    func enqueueOptimisticPrompt(_ text: String) {
+    func enqueueOptimisticPrompt(_ text: String, attachments: [PendingChatAttachment] = []) {
         let countBefore = snapshot?.turns.count ?? 0
         pendingPrompts.append(
             PendingUserPrompt(
                 id: UUID(),
                 text: text,
+                attachmentNames: attachments.map { $0.name },
+                attachmentThumbs: attachments.map { $0.thumbnail },
                 turnCountBefore: countBefore,
                 sentAt: Date()
             )
@@ -101,6 +205,9 @@ final class AgentChatStore: ObservableObject {
         forceReload: Bool,
         initial: Bool
     ) async {
+        if (isLoading || isRefreshing) && !forceReload {
+            return
+        }
         if initial {
             isLoading = true
         } else {
@@ -142,6 +249,9 @@ final class AgentChatStore: ObservableObject {
             if snapshot != snap {
                 snapshot = snap
             }
+            if let u = snap.usage, !u.isEmpty {
+                TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
+            }
             // Reconcile optimistic sent prompts once the real turn appears in the transcript
             if !pendingPrompts.isEmpty {
                 let now = Date()
@@ -150,7 +260,7 @@ final class AgentChatStore: ObservableObject {
                 )
                 pendingPrompts.removeAll { p in
                     snap.turns.count > p.turnCountBefore
-                        || recentTexts.contains(p.text)
+                        || (!p.text.isEmpty && recentTexts.contains(p.text))
                         || now.timeIntervalSince(p.sentAt) > 35
                 }
             }
@@ -249,7 +359,16 @@ struct AgentChatView: View {
     @State private var showPhotoPicker: Bool = false
     @State private var showFileImporter: Bool = false
     @State private var showScrollToBottom: Bool = false
+    @State private var isPinnedToBottom: Bool = true
+    @State private var isKeyboardAnimating: Bool = false
+    @State private var lastScrollViewportHeight: CGFloat = 0
     @State private var tasksExpandedOverride: Bool? = nil
+    @State private var inlineVtOpen: Bool = false
+    @State private var inlineVtCmdLabel: String? = nil
+    @State private var pendingAttachments: [PendingChatAttachment] = []
+    @State private var uploadStatusText: String? = nil
+    @State private var hasClipboardImage: Bool = false
+    @State private var usedPasteboardChangeCount: Int? = nil
 
     private var isWorking: Bool {
         (blockMeta?.statusState ?? pane.statusState) == "working"
@@ -257,6 +376,10 @@ struct AgentChatView: View {
 
     private var isBlocked: Bool {
         (blockMeta?.statusState ?? pane.statusState) == "blocked"
+    }
+
+    private var isAgentBusy: Bool {
+        isWorking || isBlocked
     }
 
     private var agentKindHint: String? {
@@ -288,8 +411,6 @@ struct AgentChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            chatTopBar
-
             if isBlocked {
                 blockedAlertBanner
             }
@@ -326,14 +447,45 @@ struct AgentChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            if inlineVtOpen {
+                inlineVtCard
+            }
+
             if let tasks = store.snapshot?.tasks, !tasks.isEmpty {
-                tasksChecklistCard(tasks)
+                let allDone = tasks.allSatisfy { $0.status == "done" || $0.status == "skipped" }
+                if !(allDone && !store.pendingPrompts.isEmpty) {
+                    tasksChecklistCard(tasks)
+                }
+            }
+
+            if !store.queuedMessages.isEmpty {
+                queuedMessagesCard
+            }
+
+            if !filteredSlashCommands.isEmpty {
+                slashCommandStrip
+            }
+
+            if let uploadMsg = uploadStatusText {
+                uploadStatusBanner(uploadMsg)
+            }
+
+            if hasClipboardImage
+                && usedPasteboardChangeCount != UIPasteboard.general.changeCount
+                && pendingAttachments.isEmpty
+                && !store.isSending {
+                clipboardImageQuickBar
             }
 
             chatComposerBar
+
+            if let usage = store.snapshot?.usage, !usage.isEmpty {
+                usageFooterStrip(usage)
+            }
         }
         .background(Color(rgb: theme.paneBg))
         .onAppear {
+            hasClipboardImage = UIPasteboard.general.hasImages
             RettyBridge.shared.ensureTerminal(
                 hostId: pane.hostId,
                 sessionId: pane.sessionId,
@@ -353,8 +505,24 @@ struct AgentChatView: View {
                 )
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            hasClipboardImage = UIPasteboard.general.hasImages
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            hasClipboardImage = UIPasteboard.general.hasImages
+        }
         .onDisappear {
             store.stopPolling()
+        }
+        .onChange(of: isAgentBusy) { busy in
+            if !busy {
+                scheduleQueueAutoFlush()
+            }
+        }
+        .onChange(of: store.isSending) { sending in
+            if !sending && !isAgentBusy {
+                scheduleQueueAutoFlush()
+            }
         }
         .onChange(of: isActive) { active in
             if active {
@@ -395,17 +563,34 @@ struct AgentChatView: View {
             guard let item else { return }
             photoPickerItem = nil
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                    let name = "photo_\(Int(Date().timeIntervalSince1970)).\(ext)"
-                    RettyBridge.shared.attachFile(
-                        hostId: pane.hostId,
-                        sessionId: pane.sessionId,
-                        blockId: pane.blockId,
-                        name: name,
-                        data: data
-                    )
-                    onToast(L10n.tr("chat.attachment_sent", lang: lang))
+                if let rawData = try? await item.loadTransferable(type: Data.self), !rawData.isEmpty {
+                    let uiImg = UIImage(data: rawData)
+                    // Normalize HEIC/unusual formats to JPEG/PNG so remote CLI agents always decode them
+                    let rawExt = item.supportedContentTypes.first?.preferredFilenameExtension?.lowercased() ?? "jpg"
+                    let (finalExt, finalData): (String, Data) = {
+                        if ["png", "jpg", "jpeg", "webp", "gif"].contains(rawExt) {
+                            return (rawExt, rawData)
+                        }
+                        if let jpeg = uiImg?.jpegData(compressionQuality: 0.9) {
+                            return ("jpg", jpeg)
+                        }
+                        return (rawExt, rawData)
+                    }()
+                    let name = "photo_\(Int(Date().timeIntervalSince1970)).\(finalExt)"
+                    await MainActor.run {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            pendingAttachments.append(
+                                PendingChatAttachment(
+                                    id: UUID(),
+                                    name: name,
+                                    data: finalData,
+                                    thumbnail: uiImg,
+                                    isImage: true
+                                )
+                            )
+                        }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
                 }
             }
         }
@@ -418,14 +603,20 @@ struct AgentChatView: View {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             if let data = try? Data(contentsOf: url), !data.isEmpty {
-                RettyBridge.shared.attachFile(
-                    hostId: pane.hostId,
-                    sessionId: pane.sessionId,
-                    blockId: pane.blockId,
-                    name: url.lastPathComponent,
-                    data: data
-                )
-                onToast(L10n.tr("chat.attachment_sent", lang: lang))
+                let name = url.lastPathComponent
+                let thumb = UIImage(data: data)
+                withAnimation(.easeOut(duration: 0.16)) {
+                    pendingAttachments.append(
+                        PendingChatAttachment(
+                            id: UUID(),
+                            name: name,
+                            data: data,
+                            thumbnail: thumb,
+                            isImage: thumb != nil
+                        )
+                    )
+                }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
     }
@@ -484,37 +675,43 @@ struct AgentChatView: View {
 
             if expanded {
                 Divider().overlay(Color(rgb: theme.borderSubtle))
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(tasks) { item in
-                            let inProg = item.status == "in_progress"
-                            let isDone = item.status == "done" || item.status == "skipped"
-                            let label = inProg ? (item.activeForm ?? item.title) : item.title
-                            HStack(spacing: 8) {
-                                taskStatusIcon(item.status)
-                                Text(label)
-                                    .font(.system(size: 12.5, weight: inProg ? .medium : .regular))
-                                    .foregroundStyle(
-                                        inProg ? Color(rgb: theme.text)
-                                        : (item.status == "failed" ? Color(rgb: theme.error)
-                                           : (isDone ? Color(rgb: theme.textFaint) : Color(rgb: theme.textDim)))
-                                    )
-                                    .strikethrough(isDone)
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(inProg ? Color(rgb: theme.accent).opacity(theme.dark ? 0.14 : 0.09) : .clear)
-                            )
+                let taskRows = VStack(alignment: .leading, spacing: 5) {
+                    ForEach(tasks) { item in
+                        let inProg = item.status == "in_progress"
+                        let isDone = item.status == "done" || item.status == "skipped"
+                        let label = inProg ? (item.activeForm ?? item.title) : item.title
+                        HStack(spacing: 8) {
+                            taskStatusIcon(item.status)
+                            Text(label)
+                                .font(.system(size: 12.5, weight: inProg ? .medium : .regular))
+                                .foregroundStyle(
+                                    inProg ? Color(rgb: theme.text)
+                                    : (item.status == "failed" ? Color(rgb: theme.error)
+                                       : (isDone ? Color(rgb: theme.textFaint) : Color(rgb: theme.textDim)))
+                                )
+                                .strikethrough(isDone)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(inProg ? Color(rgb: theme.accent).opacity(theme.dark ? 0.14 : 0.09) : .clear)
+                        )
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 7)
                 }
-                .frame(maxHeight: 152)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+
+                if tasks.count > 5 {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        taskRows
+                    }
+                    .frame(height: 152)
+                } else {
+                    taskRows
+                }
             }
         }
         .background(
@@ -553,124 +750,6 @@ struct AgentChatView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Color(rgb: theme.border))
         }
-    }
-
-    // MARK: - Top Context & Session Switcher Bar
-
-    private var chatTopBar: some View {
-        HStack(spacing: 8) {
-            Menu {
-                if store.availableSessions.isEmpty {
-                    Text(L10n.tr("chat.no_other_sessions", lang: lang))
-                } else {
-                    ForEach(store.availableSessions) { cand in
-                        Button {
-                            store.selectSession(cand, hostId: pane.hostId, blockId: pane.blockId)
-                        } label: {
-                            HStack {
-                                Text("\(cand.agentDisplayName) · \(cand.title)")
-                                if cand.path == store.selectedSessionPath {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button {
-                    store.selectedSessionId = nil
-                    store.selectedSessionPath = nil
-                    store.selectedAgentKind = nil
-                    store.refreshSessionList(
-                        hostId: pane.hostId,
-                        blockId: pane.blockId,
-                        agentHint: agentKindHint
-                    )
-                    Task {
-                        await store.refresh(
-                            hostId: pane.hostId,
-                            blockId: pane.blockId,
-                            agentHint: agentKindHint,
-                            forceReload: true,
-                            initial: false
-                        )
-                    }
-                } label: {
-                    Label(L10n.tr("chat.reload_transcript", lang: lang), systemImage: "arrow.clockwise")
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    ProgramGlyphCard(
-                        glyph: activeAgentGlyph,
-                        theme: theme,
-                        size: 20,
-                        statusColor: isWorking ? Color(rgb: theme.working) : nil,
-                        ringColor: Color(rgb: theme.paneHeaderBg)
-                    )
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 4) {
-                            Text(store.snapshot?.title ?? activeAgentName)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(Color(rgb: theme.text))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(Color(rgb: theme.textDim))
-                        }
-                        HStack(spacing: 5) {
-                            if let model = store.snapshot?.model, !model.isEmpty {
-                                Text(model)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(Color(rgb: theme.textDim))
-                                    .lineLimit(1)
-                            } else if let cwd = store.snapshot?.cwd ?? pane.pwd {
-                                Text((cwd as NSString).lastPathComponent)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(Color(rgb: theme.textDim))
-                                    .lineLimit(1)
-                            }
-                            if store.isRefreshing {
-                                ProgressView()
-                                    .scaleEffect(0.55)
-                                    .frame(width: 10, height: 10)
-                            }
-                        }
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 4)
-
-            Button {
-                onSwitchToTerminal()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(L10n.tr("common.terminal", lang: lang))
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(Color(rgb: theme.text))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                )
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(rgb: theme.paneHeaderBg))
-        .overlay(
-            Rectangle()
-                .fill(Color(rgb: theme.borderSubtle))
-                .frame(height: 0.6),
-            alignment: .bottom
-        )
     }
 
     // MARK: - Blocked / Permission Prompt Banner (Live VT Preview + 1-Tap Quick Actions)
@@ -912,51 +991,91 @@ struct AgentChatView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 20) {
-                            ForEach(snap.turns) { turn in
-                                AgentTurnView(
-                                    turn: turn,
-                                    agentGlyph: snap.agentGlyph,
-                                    theme: theme,
-                                    lang: lang,
-                                    isTimelineExpanded: store.expandedTurnIds.contains(turn.id),
-                                    thumbImages: store.thumbImages,
-                                    onToggleTimeline: {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            store.toggleTurnExpanded(turn.id)
+                GeometryReader { scrollGeo in
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            // Use eager VStack (older timelines are collapsed by default) so SwiftUI
+                            // computes exact content height on insert/keyboard resize and never jumps
+                            // into a blank viewport when sending a message.
+                            VStack(alignment: .leading, spacing: 20) {
+                                ForEach(snap.turns) { turn in
+                                    AgentTurnView(
+                                        turn: turn,
+                                        agentGlyph: snap.agentGlyph,
+                                        theme: theme,
+                                        lang: lang,
+                                        isTimelineExpanded: store.expandedTurnIds.contains(turn.id),
+                                        thumbImages: store.thumbImages,
+                                        onToggleTimeline: {
+                                            withAnimation(.easeInOut(duration: 0.2)) {
+                                                store.toggleTurnExpanded(turn.id)
+                                            }
+                                        },
+                                        onInspectGroup: { group in
+                                            store.inspectedStepGroup = group
+                                        },
+                                        onNeedThumb: { img in
+                                            store.loadThumbnailIfNeeded(
+                                                hostId: pane.hostId,
+                                                blockId: pane.blockId,
+                                                image: img
+                                            )
+                                        },
+                                        onTapImage: { img in
+                                            onOpenImagePath(img.path)
+                                        },
+                                        onCopyText: { text in
+                                            UIPasteboard.general.string = text
+                                            onToast(L10n.tr("pane.copied", lang: lang))
                                         }
-                                    },
-                                    onInspectGroup: { group in
-                                        store.inspectedStepGroup = group
-                                    },
-                                    onNeedThumb: { img in
-                                        store.loadThumbnailIfNeeded(
-                                            hostId: pane.hostId,
-                                            blockId: pane.blockId,
-                                            image: img
-                                        )
-                                    },
-                                    onTapImage: { img in
-                                        onOpenImagePath(img.path)
-                                    },
-                                    onCopyText: { text in
-                                        UIPasteboard.general.string = text
-                                        onToast(L10n.tr("pane.copied", lang: lang))
-                                    }
-                                )
-                                .id(turn.id)
-                            }
+                                    )
+                                    .id(turn.id)
+                                }
 
-                            // Optimistic user bubbles shown immediately (0ms) after Send until JSONL flushes
-                            ForEach(store.pendingPrompts) { pending in
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack {
-                                        Spacer(minLength: 42)
-                                        Text(pending.text)
-                                            .font(.system(size: 15))
-                                            .foregroundStyle(Color(rgb: theme.text))
+                                // Optimistic user bubbles shown immediately (0ms) after Send until JSONL flushes
+                                ForEach(store.pendingPrompts) { pending in
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack {
+                                            Spacer(minLength: 42)
+                                            VStack(alignment: .trailing, spacing: 6) {
+                                                if !pending.attachmentNames.isEmpty {
+                                                    HStack(spacing: 6) {
+                                                        ForEach(Array(pending.attachmentNames.enumerated()), id: \.offset) { idx, name in
+                                                            if idx < pending.attachmentThumbs.count, let uiImg = pending.attachmentThumbs[idx] {
+                                                                Image(uiImage: uiImg)
+                                                                    .resizable()
+                                                                    .scaledToFill()
+                                                                    .frame(width: 62, height: 62)
+                                                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                                    .overlay(
+                                                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                                            .stroke(Color(rgb: theme.border), lineWidth: 0.6)
+                                                                    )
+                                                            } else {
+                                                                HStack(spacing: 4) {
+                                                                    Image(systemName: "paperclip")
+                                                                        .font(.system(size: 11))
+                                                                    Text(name)
+                                                                        .font(.system(size: 11.5))
+                                                                        .lineLimit(1)
+                                                                }
+                                                                .foregroundStyle(Color(rgb: theme.text))
+                                                                .padding(.horizontal, 8)
+                                                                .padding(.vertical, 5)
+                                                                .background(
+                                                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                                        .fill(theme.dark ? Color.white.opacity(0.12) : Color.black.opacity(0.07))
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if !pending.text.isEmpty {
+                                                    Text(pending.text)
+                                                        .font(.system(size: 15))
+                                                        .foregroundStyle(Color(rgb: theme.text))
+                                                }
+                                            }
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 10)
                                             .background(
@@ -967,91 +1086,187 @@ struct AgentChatView: View {
                                                             : Color.black.opacity(0.055)
                                                     )
                                             )
-                                    }
-                                    HStack(spacing: 8) {
-                                        ProgressView()
-                                            .scaleEffect(0.72)
-                                        Text(L10n.tr("chat.thinking", lang: lang))
+                                        }
+                                        HStack(spacing: 8) {
+                                            ProgressView()
+                                                .scaleEffect(0.72)
+                                            Text(
+                                                !pending.attachmentNames.isEmpty && uploadStatusText != nil
+                                                    ? (uploadStatusText ?? L10n.tr("chat.thinking", lang: lang))
+                                                    : L10n.tr("chat.thinking", lang: lang)
+                                            )
                                             .font(.system(size: 13.5))
                                             .foregroundStyle(Color(rgb: theme.textDim))
+                                        }
                                     }
+                                    .id(pending.id)
                                 }
-                                .id(pending.id)
-                            }
 
-                            // Live VT activity preview card while agent is working (bridges gap between JSONL flushes)
-                            if isWorking && !snap.liveTailLines.isEmpty {
-                                Button {
-                                    onSwitchToTerminal()
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack(spacing: 6) {
-                                            ProgressView()
-                                                .scaleEffect(0.62)
-                                                .frame(width: 12, height: 12)
-                                            Text(L10n.tr("chat.live_terminal_activity", lang: lang))
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .foregroundStyle(Color(rgb: theme.working))
-                                            Spacer()
-                                            Image(systemName: "terminal")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                // Live VT activity preview card while agent is working (bridges gap between JSONL flushes)
+                                if isWorking && !snap.liveTailLines.isEmpty {
+                                    Button {
+                                        onSwitchToTerminal()
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            HStack(spacing: 6) {
+                                                ProgressView()
+                                                    .scaleEffect(0.62)
+                                                    .frame(width: 12, height: 12)
+                                                Text(L10n.tr("chat.live_terminal_activity", lang: lang))
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .foregroundStyle(Color(rgb: theme.working))
+                                                Spacer()
+                                                Image(systemName: "terminal")
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                                            }
+                                            ForEach(Array(snap.liveTailLines.suffix(3).enumerated()), id: \.offset) { _, line in
+                                                Text(line)
+                                                    .font(.custom("JetBrainsMono-Regular", size: 11))
+                                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                                    .lineLimit(1)
+                                            }
                                         }
-                                        ForEach(Array(snap.liveTailLines.suffix(3).enumerated()), id: \.offset) { _, line in
-                                            Text(line)
-                                                .font(.custom("JetBrainsMono-Regular", size: 11))
-                                                .foregroundStyle(Color(rgb: theme.textDim))
-                                                .lineLimit(1)
-                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(Color(rgb: theme.paneHeaderBg))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                        .stroke(Color(rgb: theme.working).opacity(0.28), lineWidth: 0.8)
+                                                )
+                                        )
                                     }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 9)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .buttonStyle(.plain)
+                                    .id("agent_live_activity")
+                                }
+
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("agent_chat_bottom")
                                     .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(Color(rgb: theme.paneHeaderBg))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .stroke(Color(rgb: theme.working).opacity(0.28), lineWidth: 0.8)
+                                        GeometryReader { g in
+                                            Color.clear.preference(
+                                                key: ChatBottomMaxYKey.self,
+                                                value: g.frame(in: .named("agentChatScrollSpace")).maxY
                                             )
+                                        }
                                     )
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 14)
+                            .padding(.bottom, 18)
+                            .background(ScrollViewBottomDeltaPreserver())
+                        }
+                        .coordinateSpace(name: "agentChatScrollSpace")
+                        .modifier(BottomScrollAnchorModifier())
+                        .scrollDismissesKeyboard(.interactively)
+                        .onPreferenceChange(ChatBottomMaxYKey.self) { maxY in
+                            guard !isKeyboardAnimating,
+                                  scrollGeo.size.height > 40,
+                                  abs(scrollGeo.size.height - lastScrollViewportHeight) < 2
+                            else { return }
+                            let atBottom = maxY <= scrollGeo.size.height + 96
+                            if isPinnedToBottom != atBottom {
+                                isPinnedToBottom = atBottom
+                            }
+                            let shouldShowBtn = !atBottom
+                            if showScrollToBottom != shouldShowBtn {
+                                showScrollToBottom = shouldShowBtn
+                            }
+                        }
+                        .onChange(of: scrollGeo.size.height) { newHeight in
+                            let prevHeight = lastScrollViewportHeight
+                            lastScrollViewportHeight = newHeight
+                            guard prevHeight > 40, newHeight > 40 else { return }
+                            // Viewport shrank (keyboard popup, tasks/queued card, inline VT):
+                            // keep the bottom locked in view if the user was already at the bottom.
+                            if newHeight < prevHeight - 12 && isPinnedToBottom {
+                                isKeyboardAnimating = true
+                                showScrollToBottom = false
+                                proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                                    if isPinnedToBottom {
+                                        proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .id("agent_live_activity")
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                                    if isPinnedToBottom {
+                                        proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                    }
+                                    isKeyboardAnimating = false
+                                }
                             }
-
-                            Color.clear
-                                .frame(height: 4)
-                                .id("agent_chat_bottom")
-                                .onAppear { showScrollToBottom = false }
-                                .onDisappear { showScrollToBottom = true }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 14)
-                        .padding(.bottom, 18)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                            proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: liveScrollSignature(snap)) { _ in
-                        if !showScrollToBottom {
-                            withAnimation(.easeOut(duration: 0.2)) {
+                        .onAppear {
+                            lastScrollViewportHeight = scrollGeo.size.height
+                            isPinnedToBottom = true
+                            showScrollToBottom = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                                 proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
                             }
                         }
-                    }
-                    .onChange(of: store.pendingPrompts.count) { _ in
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                        .onChange(of: liveScrollSignature(snap)) { _ in
+                            if isPinnedToBottom {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                }
+                            }
                         }
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: .rettyAgentChatScrollBottom)) { note in
-                        if (note.object as? String) == pane.id {
-                            withAnimation(.easeOut(duration: 0.22)) {
-                                proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                        .onChange(of: store.pendingPrompts.count) { newCount in
+                            if newCount > 0 {
+                                isPinnedToBottom = true
+                                showScrollToBottom = false
+                                // Defer by one layout tick so the newly appended bubble is measured first
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                }
+                            }
+                        }
+                        .onChange(of: composerFocused) { focused in
+                            if focused && isPinnedToBottom {
+                                isKeyboardAnimating = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                    proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                                    if isPinnedToBottom {
+                                        proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                    }
+                                    isKeyboardAnimating = false
+                                }
+                            }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                            guard isPinnedToBottom else { return }
+                            isKeyboardAnimating = true
+                            let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+                            DispatchQueue.main.async {
+                                withAnimation(.easeOut(duration: min(max(dur, 0.12), 0.32))) {
+                                    proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                }
+                            }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                            if isPinnedToBottom {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                    isKeyboardAnimating = false
+                                    showScrollToBottom = false
+                                }
+                            } else {
+                                isKeyboardAnimating = false
+                            }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: .rettyAgentChatScrollBottom)) { note in
+                            if (note.object as? String) == pane.id {
+                                isPinnedToBottom = true
+                                showScrollToBottom = false
+                                withAnimation(.easeOut(duration: 0.22)) {
+                                    proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                }
                             }
                         }
                     }
@@ -1069,108 +1284,392 @@ struct AgentChatView: View {
         return "\(tCount):\(tlCount):\(rLen):\(tail)"
     }
 
+    // MARK: - Upload Status & Clipboard Paste Quick Bar
+
+    @ViewBuilder
+    private func uploadStatusBanner(_ message: String) -> some View {
+        HStack(spacing: 7) {
+            ProgressView()
+                .scaleEffect(0.68)
+                .frame(width: 14, height: 14)
+            Text(message)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(rgb: theme.accent))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.16 : 0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color(rgb: theme.accent).opacity(0.32), lineWidth: 0.7)
+                )
+        )
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private var clipboardImageQuickBar: some View {
+        HStack {
+            Button {
+                pasteClipboardImage()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(lang.resolvedCode == "zh-Hans" ? "粘贴剪贴板图片" : "Paste Clipboard Image")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(Color(rgb: theme.accent))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule()
+                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.18 : 0.11))
+                        .overlay(
+                            Capsule()
+                                .stroke(Color(rgb: theme.accent).opacity(0.30), lineWidth: 0.7)
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+    }
+
+    private func pasteClipboardImage() {
+        let pb = UIPasteboard.general
+        guard let image = pb.image else {
+            onToast(lang.resolvedCode == "zh-Hans" ? "剪贴板中没有图片" : "No image on clipboard")
+            hasClipboardImage = false
+            return
+        }
+        guard let data = image.pngData() ?? image.jpegData(compressionQuality: 0.9), !data.isEmpty else {
+            onToast(lang.resolvedCode == "zh-Hans" ? "无法读取剪贴板图片" : "Failed to read clipboard image")
+            return
+        }
+        let name = "clipboard_\(Int(Date().timeIntervalSince1970)).png"
+        usedPasteboardChangeCount = pb.changeCount
+        withAnimation(.easeOut(duration: 0.16)) {
+            pendingAttachments.append(
+                PendingChatAttachment(
+                    id: UUID(),
+                    name: name,
+                    data: data,
+                    thumbnail: image,
+                    isImage: true
+                )
+            )
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func formatByteSize(_ bytes: Int) -> String {
+        if bytes >= 1024 * 1024 {
+            return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+        } else if bytes >= 1024 {
+            return "\((bytes + 512) / 1024) KB"
+        }
+        return "\(bytes) B"
+    }
+
     // MARK: - Bottom Composer Pill
 
     private var chatComposerBar: some View {
         let trimmed = store.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canSend = !trimmed.isEmpty && !store.isSending
+        let canSend = (!trimmed.isEmpty || !pendingAttachments.isEmpty) && !store.isSending
 
-        return HStack(alignment: .bottom, spacing: 8) {
-            Menu {
-                Button {
-                    showPhotoPicker = true
-                } label: {
-                    Label(L10n.tr("chat.attach_photo", lang: lang), systemImage: "photo")
-                }
-                Button {
-                    showFileImporter = true
-                } label: {
-                    Label(L10n.tr("chat.attach_file", lang: lang), systemImage: "doc")
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color(rgb: theme.text))
-                    .frame(width: 36, height: 36)
-                    .background(
+        return VStack(spacing: 8) {
+            if !pendingAttachments.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
                         Circle()
-                            .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                    )
-            }
-            .buttonStyle(.plain)
-
-            TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
-                .font(.system(size: 15.5))
-                .foregroundStyle(Color(rgb: theme.text))
-                .lineLimit(1...5)
-                .focused($composerFocused)
-                .padding(.vertical, 8)
-                .padding(.horizontal, 4)
-
-            if composerFocused {
-                Button {
-                    composerFocused = false
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder),
-                        to: nil,
-                        from: nil,
-                        for: nil
-                    )
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .font(.system(size: 14.5, weight: .medium))
+                            .fill(Color(rgb: theme.online))
+                            .frame(width: 6, height: 6)
+                        Text(
+                            lang.resolvedCode == "zh-Hans"
+                                ? "已附加 \(pendingAttachments.count) 个附件 · 发送时上传"
+                                : "\(pendingAttachments.count) attached · uploads on send"
+                        )
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color(rgb: theme.textDim))
-                        .frame(width: 34, height: 34)
+                        Spacer(minLength: 0)
+                        Button {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                pendingAttachments.removeAll()
+                            }
+                        } label: {
+                            Text(lang.resolvedCode == "zh-Hans" ? "清空" : "Clear")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(pendingAttachments) { att in
+                                if att.isImage, let thumb = att.thumbnail {
+                                    ZStack(alignment: .topTrailing) {
+                                        ZStack(alignment: .bottomLeading) {
+                                            Image(uiImage: thumb)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 60, height: 60)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .stroke(Color(rgb: theme.border), lineWidth: 0.7)
+                                                )
+
+                                            Text(formatByteSize(att.data.count))
+                                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                        .fill(Color.black.opacity(0.68))
+                                                )
+                                                .padding(3)
+                                        }
+
+                                        Button {
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                pendingAttachments.removeAll { $0.id == att.id }
+                                            }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 18, height: 18)
+                                                .background(Circle().fill(Color.black.opacity(0.75)))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .offset(x: 4, y: -4)
+                                    }
+                                    .padding(.top, 4)
+                                    .padding(.trailing, 4)
+                                } else {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "paperclip")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Color(rgb: theme.textDim))
+                                        Text(att.name)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(Color(rgb: theme.text))
+                                            .lineLimit(1)
+                                            .frame(maxWidth: 140, alignment: .leading)
+                                        Text(formatByteSize(att.data.count))
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundStyle(Color(rgb: theme.textFaint))
+                                        Button {
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                pendingAttachments.removeAll { $0.id == att.id }
+                                            }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(Color(rgb: theme.paneBg))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                    .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.7)
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
+            }
+
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    Button {
+                        pasteClipboardImage()
+                    } label: {
+                        Label(
+                            lang.resolvedCode == "zh-Hans" ? "粘贴剪贴板图片" : "Paste Clipboard Image",
+                            systemImage: "doc.on.clipboard"
+                        )
+                    }
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label(L10n.tr("chat.attach_photo", lang: lang), systemImage: "photo")
+                    }
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label(L10n.tr("chat.attach_file", lang: lang), systemImage: "doc")
+                    }
+                    Divider()
+                    Menu {
+                        if store.availableSessions.isEmpty {
+                            Text(L10n.tr("chat.no_other_sessions", lang: lang))
+                        } else {
+                            ForEach(store.availableSessions) { cand in
+                                Button {
+                                    store.selectSession(cand, hostId: pane.hostId, blockId: pane.blockId)
+                                } label: {
+                                    HStack {
+                                        Text("\(cand.agentDisplayName) · \(cand.title)")
+                                        if cand.path == store.selectedSessionPath {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(
+                            lang.resolvedCode == "zh-Hans" ? "切换会话" : "Switch Session",
+                            systemImage: "arrow.left.arrow.right"
+                        )
+                    }
+                    Button {
+                        store.selectedSessionId = nil
+                        store.selectedSessionPath = nil
+                        store.selectedAgentKind = nil
+                        store.refreshSessionList(
+                            hostId: pane.hostId,
+                            blockId: pane.blockId,
+                            agentHint: agentKindHint
+                        )
+                        Task {
+                            await store.refresh(
+                                hostId: pane.hostId,
+                                blockId: pane.blockId,
+                                agentHint: agentKindHint,
+                                forceReload: true,
+                                initial: false
+                            )
+                        }
+                    } label: {
+                        Label(L10n.tr("chat.reload_transcript", lang: lang), systemImage: "arrow.clockwise")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .frame(width: 36, height: 36)
                         .background(
                             Circle()
                                 .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                         )
                 }
                 .buttonStyle(.plain)
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
-            }
 
-            if canSend {
                 Button {
-                    submitPrompt()
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        inlineVtOpen.toggle()
+                    }
+                    if inlineVtOpen {
+                        store.triggerBurstPolling(seconds: 20)
+                    }
                 } label: {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(inlineVtOpen ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle()
+                                .fill(inlineVtOpen
+                                      ? Color(rgb: theme.accent).opacity(theme.dark ? 0.24 : 0.16)
+                                      : (theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
+                        )
+                }
+                .buttonStyle(.plain)
+
+                TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
+                    .font(.system(size: 15.5))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .lineLimit(1...5)
+                    .focused($composerFocused)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 4)
+
+                if composerFocused {
+                    Button {
+                        composerFocused = false
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil,
+                            from: nil,
+                            for: nil
+                        )
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .frame(width: 34, height: 34)
+                            .background(
+                                Circle()
+                                    .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                }
+
+                if canSend {
+                    Button {
+                        submitPrompt()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Color(rgb: theme.accent)))
+                    }
+                    .buttonStyle(.plain)
+                } else if isWorking {
+                    Button {
+                        interruptAgent()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Color(rgb: theme.error)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("chat.stop_agent", lang: lang))
+                } else {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color(rgb: theme.textFaint))
                         .frame(width: 34, height: 34)
-                        .background(Circle().fill(Color(rgb: theme.accent)))
+                        .background(
+                            Circle()
+                                .fill(theme.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                        )
                 }
-                .buttonStyle(.plain)
-            } else if isWorking {
-                Button {
-                    interruptAgent()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(Color(rgb: theme.error)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("chat.stop_agent", lang: lang))
-            } else {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color(rgb: theme.textFaint))
-                    .frame(width: 34, height: 34)
-                    .background(
-                        Circle()
-                            .fill(theme.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
-                    )
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: pendingAttachments.isEmpty ? 24 : 18, style: .continuous)
                 .fill(Color(rgb: theme.paneHeaderBg))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    RoundedRectangle(cornerRadius: pendingAttachments.isEmpty ? 24 : 18, style: .continuous)
                         .stroke(Color(rgb: theme.border), lineWidth: 0.8)
                 )
                 .shadow(color: .black.opacity(theme.dark ? 0.25 : 0.07), radius: 10, y: 2)
@@ -1180,32 +1679,579 @@ struct AgentChatView: View {
         .padding(.bottom, 8)
     }
 
+    private var activeAgentKey: String {
+        store.snapshot?.agent ?? agentKindHint ?? "claude"
+    }
+
+    private var filteredSlashCommands: [AgentSlashCommand] {
+        let trimmed = store.draftText.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("/"), !trimmed.contains("\n"), !trimmed.contains(" ") else {
+            return []
+        }
+        let q = trimmed.lowercased()
+        let all = AgentSlashCommand.builtIn(for: activeAgentKey)
+        let prefix = all.filter { $0.command.lowercased().hasPrefix(q) }
+        let sub = q.count > 1 ? all.filter {
+            !$0.command.lowercased().hasPrefix(q) && (
+                $0.command.lowercased().contains(q.dropFirst()) ||
+                $0.description.lowercased().contains(q.dropFirst())
+            )
+        } : []
+        return Array((prefix + sub).prefix(10))
+    }
+
+    @ViewBuilder
+    private var slashCommandStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(filteredSlashCommands) { cmd in
+                    Button {
+                        if cmd.takesArgs && !cmd.isInteractive {
+                            store.draftText = "\(cmd.command) "
+                            composerFocused = true
+                        } else {
+                            store.draftText = cmd.command
+                            submitPrompt()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(cmd.command)
+                                .font(.custom("JetBrainsMono-Medium", size: 12))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                            Text(cmd.description)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                            if cmd.isInteractive {
+                                Text("VT")
+                                    .font(.custom("JetBrainsMono-Medium", size: 9))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(theme.dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
+                                    )
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(rgb: theme.paneHeaderBg))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(Color(rgb: theme.border), lineWidth: 0.7)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var inlineVtCard: some View {
+        let lines = store.snapshot?.vtScreenLines ?? []
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color(rgb: theme.online))
+                    .frame(width: 7, height: 7)
+                Text(inlineVtCmdLabel ?? "Inline VT")
+                    .font(.custom("JetBrainsMono-Medium", size: 11.5))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    onSwitchToTerminal()
+                } label: {
+                    Text(L10n.tr("chat.open_terminal", lang: lang))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        inlineVtOpen = false
+                        inlineVtCmdLabel = nil
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+
+            Divider().overlay(Color(rgb: theme.borderSubtle))
+
+            ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                Text(lines.isEmpty ? "…" : lines.joined(separator: "\n"))
+                    .font(.custom("JetBrainsMono-Regular", size: 10.5))
+                    .foregroundStyle(Color(red: 0.86, green: 0.89, blue: 0.94))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+            }
+            .frame(maxHeight: 190)
+            .background(Color(red: 0.05, green: 0.06, blue: 0.09))
+
+            Divider().overlay(Color(rgb: theme.borderSubtle))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    inlineVtKey("↑", seq: "up", accent: false)
+                    inlineVtKey("↓", seq: "down", accent: false)
+                    inlineVtKey("←", seq: "left", accent: false)
+                    inlineVtKey("→", seq: "right", accent: false)
+                    inlineVtKey("Tab", seq: "tab", accent: false)
+                    inlineVtKey("Space", seq: "space", accent: false)
+                    inlineVtKey("⏎", seq: "enter", accent: true)
+                    inlineVtKey("Esc", seq: "esc", accent: false)
+                    inlineVtKey("Ctrl+C", seq: "ctrl_c", accent: false)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(rgb: theme.paneHeaderBg))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color(rgb: theme.accent).opacity(0.42), lineWidth: 0.9)
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+    }
+
+    private func inlineVtKey(_ title: String, seq: String, accent: Bool) -> some View {
+        Button {
+            sendQuickInput(seq)
+        } label: {
+            Text(title)
+                .font(.custom("JetBrainsMono-Medium", size: 11.5))
+                .foregroundStyle(accent ? Color.white : Color(rgb: theme.text))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(accent
+                              ? Color(rgb: theme.accent)
+                              : (theme.dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07)))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func usageFooterStrip(_ usage: AgentUsageSummary) -> some View {
+        let usageCmd = activeAgentKey == "codex" ? "/status" : "/usage"
+        Button {
+            store.draftText = usageCmd
+            submitPrompt()
+        } label: {
+            HStack(spacing: 7) {
+                if let plan = usage.planLabel {
+                    Text(plan)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color(rgb: theme.accent))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                        )
+                }
+                if let model = usage.model {
+                    Text(formatShortModel(model))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if let ctxPct = usage.contextPercent {
+                    HStack(spacing: 4) {
+                        usageMiniBar(percent: ctxPct, width: 32)
+                        Text(usage.contextTokens > 0
+                             ? "ctx \(ctxPct)% (\(formatCompactTokens(usage.contextTokens)))"
+                             : "ctx \(ctxPct)%")
+                            .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .lineLimit(1)
+                    }
+                } else if usage.contextTokens > 0 {
+                    Text("\(formatCompactTokens(usage.contextTokens)) tok")
+                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                }
+                ForEach(usage.quotaWindows.prefix(2)) { qw in
+                    HStack(spacing: 3.5) {
+                        usageMiniBar(percent: qw.usedPercent, width: 24)
+                        Text("\(qw.label) \(qw.usedPercent)%")
+                            .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                            .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                            .lineLimit(1)
+                    }
+                }
+                if usage.quotaWindows.isEmpty {
+                    Text(usageCmd)
+                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                        .foregroundStyle(Color(rgb: theme.textFaint))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                        )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var queuedMessagesCard: some View {
+        let count = store.queuedMessages.count
+        let isZh = lang.resolvedCode == "zh-Hans"
+        let rowsContent = VStack(spacing: 4) {
+            ForEach(Array(store.queuedMessages.enumerated()), id: \.element.id) { idx, q in
+                let firstThumb = q.attachments.compactMap { $0.thumbnail }.first
+                let attCount = q.attachments.count
+                let previewText: String = {
+                    if !q.text.isEmpty { return q.text }
+                    return isZh
+                        ? "[\(attCount) 个附件]"
+                        : "[\(attCount) \(attCount == 1 ? "attachment" : "attachments")]"
+                }()
+
+                HStack(spacing: 6) {
+                    Text("\(idx + 1).")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color(rgb: theme.textFaint))
+                        .frame(width: 14, alignment: .leading)
+
+                    if let thumb = firstThumb {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 20, height: 20)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+
+                    if attCount > 0 {
+                        HStack(spacing: 2) {
+                            Image(systemName: "paperclip")
+                                .font(.system(size: 9))
+                            Text("\(attCount)")
+                                .font(.system(size: 9.5, weight: .medium))
+                        }
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                        )
+                    }
+
+                    Text(previewText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        editQueuedMessage(q.id)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .frame(width: 24, height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(theme.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        sendQueuedMessageNow(q.id)
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(isZh ? "发送" : "Send")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(rgb: theme.accent))
+                        .padding(.horizontal, 6.5)
+                        .frame(height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            store.queuedMessages.removeAll { $0.id == q.id }
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                            .frame(width: 20, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(theme.dark ? Color.white.opacity(0.04) : Color.black.opacity(0.03))
+                )
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+
+        VStack(spacing: 0) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Color(rgb: theme.accent))
+                    .frame(width: 5.5, height: 5.5)
+                Text(isZh ? "待发送队列 (\(count))" : "Queued (\(count))")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.text))
+                Spacer(minLength: 4)
+                Text(isZh ? "空闲时自动发送" : "Auto-sends when idle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(rgb: theme.textFaint))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color(rgb: theme.accent).opacity(theme.dark ? 0.11 : 0.07))
+
+            Divider().overlay(Color(rgb: theme.borderSubtle))
+
+            if count > 3 {
+                ScrollView(.vertical, showsIndicators: false) {
+                    rowsContent
+                }
+                .frame(height: 106)
+            } else {
+                rowsContent
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color(rgb: theme.paneHeaderBg))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(Color(rgb: theme.accent).opacity(0.32), lineWidth: 0.8)
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+    }
+
+    private func editQueuedMessage(_ id: UUID) {
+        guard let idx = store.queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let item = store.queuedMessages.remove(at: idx)
+        if !item.attachments.isEmpty {
+            pendingAttachments = item.attachments + pendingAttachments
+        }
+        let existing = store.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if existing.isEmpty {
+            store.draftText = item.text
+        } else if !item.text.isEmpty {
+            store.draftText = "\(item.text)\n\(existing)"
+        }
+        composerFocused = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func sendQueuedMessageNow(_ id: UUID) {
+        guard !store.isSending,
+              let idx = store.queuedMessages.firstIndex(where: { $0.id == id })
+        else { return }
+        let item = store.queuedMessages.remove(at: idx)
+        dispatchPromptNow(text: item.text, staged: item.attachments)
+    }
+
+    private func scheduleQueueAutoFlush() {
+        guard !isAgentBusy, !store.isSending, !store.queuedMessages.isEmpty else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            await MainActor.run {
+                guard !isAgentBusy, !store.isSending, !store.queuedMessages.isEmpty else { return }
+                let next = store.queuedMessages.removeFirst()
+                dispatchPromptNow(text: next.text, staged: next.attachments)
+            }
+        }
+    }
+
+    private func usageMiniBar(percent: Int, width: CGFloat) -> some View {
+        let clamped = max(0, min(100, percent))
+        let fillColor: Color = clamped >= 90
+            ? Color(rgb: theme.error)
+            : (clamped >= 70 ? Color(rgb: theme.blocked) : Color(rgb: theme.online))
+        let fillW = max(clamped > 0 ? 2 : 0, width * CGFloat(clamped) / 100.0)
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(theme.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.11))
+                .frame(width: width, height: 4.5)
+            Capsule()
+                .fill(fillColor)
+                .frame(width: fillW, height: 4.5)
+        }
+    }
+
+    private func formatCompactTokens(_ tokens: UInt64) -> String {
+        if tokens >= 1_000_000 {
+            return String(format: "%.1fM", Double(tokens) / 1_000_000.0)
+        } else if tokens >= 10_000 {
+            return "\((tokens + 500) / 1_000)K"
+        } else if tokens >= 1_000 {
+            return String(format: "%.1fK", Double(tokens) / 1_000.0)
+        }
+        return "\(tokens)"
+    }
+
+    private func formatShortModel(_ raw: String) -> String {
+        let low = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasPrefix("claude-") {
+            let parts = low.dropFirst("claude-".count).split(separator: "-")
+            if parts.count >= 3, parts[1].allSatisfy({ $0.isNumber }) {
+                return "\(parts[0].capitalized) \(parts[1]).\(parts[2])"
+            }
+        }
+        if low.hasPrefix("gemini-") {
+            return raw.split(separator: "-").prefix(3).map { $0.capitalized }.joined(separator: " ")
+        }
+        return String(raw.prefix(22))
+    }
+
     private func submitPrompt() {
         let text = store.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !store.isSending else { return }
+        let staged = pendingAttachments
+        guard (!text.isEmpty || !staged.isEmpty), !store.isSending else { return }
         store.draftText = ""
+        pendingAttachments = []
+        let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
+
+        // Queue normal messages while the agent is busy (or behind existing queued items)
+        if slashInfo == nil && (isAgentBusy || !store.queuedMessages.isEmpty) {
+            withAnimation(.easeOut(duration: 0.16)) {
+                store.queuedMessages.append(
+                    QueuedUserMessage(id: UUID(), text: text, attachments: staged)
+                )
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
+
+        dispatchPromptNow(text: text, staged: staged)
+    }
+
+    private func dispatchPromptNow(text: String, staged: [PendingChatAttachment]) {
+        guard (!text.isEmpty || !staged.isEmpty), !store.isSending else { return }
         store.isSending = true
-        store.enqueueOptimisticPrompt(text)
+        let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
+        let isInteractive = slashInfo?.isInteractive == true
+        let isSessionReset = slashInfo?.isSessionReset == true
+
+        if isInteractive {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                inlineVtOpen = true
+                inlineVtCmdLabel = text
+            }
+            composerFocused = false
+            store.triggerBurstPolling(seconds: 20)
+        } else if isSessionReset {
+            inlineVtOpen = false
+            inlineVtCmdLabel = nil
+            store.selectedSessionId = nil
+            store.selectedSessionPath = nil
+            store.snapshot = nil
+            store.pendingPrompts.removeAll()
+            store.triggerBurstPolling(seconds: 12)
+        } else {
+            store.enqueueOptimisticPrompt(text, attachments: staged)
+        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Task {
             do {
-                try await RettyBridge.shared.sendAgentChatPrompt(
-                    hostId: pane.hostId,
-                    sessionId: pane.sessionId,
-                    blockId: pane.blockId,
-                    text: text
-                )
-                try? await Task.sleep(nanoseconds: 450_000_000)
+                if !staged.isEmpty {
+                    let total = staged.count
+                    for (idx, att) in staged.enumerated() {
+                        uploadStatusText = lang.resolvedCode == "zh-Hans"
+                            ? "正在上传附件 \(idx + 1)/\(total): \(att.name)…"
+                            : "Uploading \(idx + 1)/\(total): \(att.name)…"
+                        RettyBridge.shared.attachFile(
+                            hostId: pane.hostId,
+                            sessionId: pane.sessionId,
+                            blockId: pane.blockId,
+                            name: att.name,
+                            data: att.data
+                        )
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                    // Give the remote CLI agent time to ingest the pasted image path(s)
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    uploadStatusText = nil
+                }
+
+                if !text.isEmpty {
+                    let payload = staged.isEmpty ? text : " \(text)"
+                    try await RettyBridge.shared.sendAgentChatPrompt(
+                        hostId: pane.hostId,
+                        sessionId: pane.sessionId,
+                        blockId: pane.blockId,
+                        text: payload
+                    )
+                } else if !staged.isEmpty {
+                    try await RettyBridge.shared.sendAgentQuickInput(
+                        hostId: pane.hostId,
+                        sessionId: pane.sessionId,
+                        blockId: pane.blockId,
+                        sequence: "enter"
+                    )
+                }
+
+                try? await Task.sleep(nanoseconds: isSessionReset ? 750_000_000 : 400_000_000)
                 await store.refresh(
                     hostId: pane.hostId,
                     blockId: pane.blockId,
                     agentHint: agentKindHint,
-                    forceReload: false,
-                    initial: false
+                    forceReload: isSessionReset,
+                    initial: isSessionReset
                 )
             } catch {
+                uploadStatusText = nil
                 onToast(error.localizedDescription)
             }
+            uploadStatusText = nil
             store.isSending = false
         }
     }
@@ -2247,4 +3293,234 @@ private func formatDurationShort(_ secs: UInt64) -> String {
 
 extension Notification.Name {
     static let rettyAgentChatScrollBottom = Notification.Name("retty.agentChat.scrollBottom")
+}
+
+// MARK: - Terminal-Mode Agent Usage Bar
+
+@MainActor
+final class TerminalAgentUsageCache {
+    static let shared = TerminalAgentUsageCache()
+    private var entries: [String: AgentUsageSummary] = [:]
+
+    func get(hostId: String, blockId: String) -> AgentUsageSummary? {
+        entries["\(hostId):\(blockId)"]
+    }
+
+    func set(_ usage: AgentUsageSummary, hostId: String, blockId: String) {
+        entries["\(hostId):\(blockId)"] = usage
+    }
+
+    func clear(hostId: String, blockId: String) {
+        entries.removeValue(forKey: "\(hostId):\(blockId)")
+    }
+}
+
+/// Compact bottom usage & quota strip shown in Terminal mode ONLY when a supported AI agent
+/// (`claude`, `codex`, `agy`) is running in the pane.
+struct TerminalAgentUsageBar: View {
+    let hostId: String
+    let sessionId: String
+    let blockId: String
+    let agentKind: String
+    let isWorking: Bool
+    let isActive: Bool
+    let theme: ThemePalette
+
+    @State private var usage: AgentUsageSummary? = nil
+    @State private var isRefreshing: Bool = false
+    @State private var wasWorking: Bool = false
+
+    private var usageCmd: String {
+        agentKind == "codex" ? "/status" : "/usage"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let usage, !usage.isEmpty {
+                Rectangle()
+                    .fill(Color(rgb: theme.border).opacity(theme.dark ? 0.5 : 0.7))
+                    .frame(height: 0.5)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task {
+                        try? await RettyBridge.shared.sendAgentChatPrompt(
+                            hostId: hostId,
+                            sessionId: sessionId,
+                            blockId: blockId,
+                            text: usageCmd
+                        )
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await pollOnce()
+                        try? await Task.sleep(nanoseconds: 2_200_000_000)
+                        await pollOnce()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        if let plan = usage.planLabel {
+                            Text(plan)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                                )
+                        }
+                        if let model = usage.model {
+                            Text(formatShortModelShared(model))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if let ctxPct = usage.contextPercent {
+                            HStack(spacing: 4) {
+                                terminalUsageMiniBar(percent: ctxPct, width: 32)
+                                Text(usage.contextTokens > 0
+                                     ? "ctx \(ctxPct)% (\(formatCompactTokensShared(usage.contextTokens)))"
+                                     : "ctx \(ctxPct)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                            }
+                        } else if usage.contextTokens > 0 {
+                            Text("\(formatCompactTokensShared(usage.contextTokens)) tok")
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                        }
+                        ForEach(usage.quotaWindows.prefix(2)) { qw in
+                            HStack(spacing: 3.5) {
+                                terminalUsageMiniBar(percent: qw.usedPercent, width: 24)
+                                Text("\(qw.label) \(qw.usedPercent)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                            }
+                        }
+                        if usage.quotaWindows.isEmpty {
+                            Text(usageCmd)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                )
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5.5)
+                    .background(Color(rgb: theme.paneBg))
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                // Concrete 0pt view so SwiftUI always mounts and executes .task/.onAppear
+                // even before the first usage snapshot arrives.
+                Color.clear.frame(height: 0)
+            }
+        }
+        .onAppear {
+            wasWorking = isWorking
+            if usage == nil {
+                usage = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId)
+            }
+        }
+        .onChange(of: isWorking) { nowWorking in
+            let prev = wasWorking
+            wasWorking = nowWorking
+            if prev && !nowWorking && isActive {
+                Task {
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    await pollOnce()
+                }
+            }
+        }
+        .task(id: "\(hostId):\(blockId):\(agentKind):\(isActive)") {
+            if let cached = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId) {
+                usage = cached
+            }
+            guard isActive else { return }
+            await pollOnce()
+            var agyRetryDone = false
+            while !Task.isCancelled {
+                let needsFastAgyRetry = !agyRetryDone
+                    && agentKind == "agy"
+                    && (usage?.quotaWindows.isEmpty ?? true)
+                let delayNs: UInt64 = needsFastAgyRetry
+                    ? 2_400_000_000
+                    : (isWorking ? 2_200_000_000 : 5_500_000_000)
+                if needsFastAgyRetry {
+                    agyRetryDone = true
+                }
+                try? await Task.sleep(nanoseconds: delayNs)
+                if Task.isCancelled { break }
+                await pollOnce()
+            }
+        }
+    }
+
+    @MainActor
+    private func pollOnce() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        if let snap = try? await RettyBridge.shared.fetchAgentChatSnapshot(
+            hostId: hostId,
+            blockId: blockId,
+            sessionId: nil,
+            sessionPath: nil,
+            agentKind: agentKind,
+            forceReload: false
+        ), let u = snap.usage, !u.isEmpty {
+            TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
+            if usage != u {
+                usage = u
+            }
+        }
+    }
+
+    private func terminalUsageMiniBar(percent: Int, width: CGFloat) -> some View {
+        let clamped = max(0, min(100, percent))
+        let fillColor: Color = clamped >= 90
+            ? Color(rgb: theme.error)
+            : (clamped >= 70 ? Color(rgb: theme.blocked) : Color(rgb: theme.online))
+        let fillW = max(clamped > 0 ? 2 : 0, width * CGFloat(clamped) / 100.0)
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(theme.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.11))
+                .frame(width: width, height: 4.5)
+            Capsule()
+                .fill(fillColor)
+                .frame(width: fillW, height: 4.5)
+        }
+    }
+}
+
+private func formatCompactTokensShared(_ tokens: UInt64) -> String {
+    if tokens >= 1_000_000 {
+        return String(format: "%.1fM", Double(tokens) / 1_000_000.0)
+    } else if tokens >= 10_000 {
+        return "\((tokens + 500) / 1_000)K"
+    } else if tokens >= 1_000 {
+        return String(format: "%.1fK", Double(tokens) / 1_000.0)
+    }
+    return "\(tokens)"
+}
+
+private func formatShortModelShared(_ raw: String) -> String {
+    let low = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if low.hasPrefix("claude-") {
+        let parts = low.dropFirst("claude-".count).split(separator: "-")
+        if parts.count >= 3, parts[1].allSatisfy({ $0.isNumber }) {
+            return "\(parts[0].capitalized) \(parts[1]).\(parts[2])"
+        }
+    }
+    if low.hasPrefix("gemini-") {
+        return raw.split(separator: "-").prefix(3).map { $0.capitalized }.joined(separator: " ")
+    }
+    return String(raw.prefix(22))
 }

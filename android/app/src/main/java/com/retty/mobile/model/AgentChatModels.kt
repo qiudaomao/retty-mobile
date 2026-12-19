@@ -212,6 +212,117 @@ data class AgentTaskItem(
     }
 }
 
+data class AgentQuotaWindow(
+    val label: String,
+    val usedPercent: Int,
+    val resetHint: String?,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): AgentQuotaWindow = AgentQuotaWindow(
+            label = o.optString("label", "Quota"),
+            usedPercent = o.optInt("used_percent", 0).coerceIn(0, 100),
+            resetHint = o.optStringOrNull("reset_hint"),
+        )
+    }
+}
+
+data class AgentUsageSummary(
+    val model: String?,
+    val planLabel: String?,
+    val contextTokens: Long,
+    val contextWindow: Long?,
+    val contextPercent: Int?,
+    val totalInputTokens: Long,
+    val totalOutputTokens: Long,
+    val costLabel: String?,
+    val quotaWindows: List<AgentQuotaWindow>,
+) {
+    val isEmpty: Boolean
+        get() = model == null && planLabel == null && contextTokens == 0L && contextPercent == null &&
+            totalInputTokens == 0L && totalOutputTokens == 0L && costLabel == null && quotaWindows.isEmpty()
+
+    companion object {
+        fun fromJson(o: JSONObject): AgentUsageSummary = AgentUsageSummary(
+            model = o.optStringOrNull("model"),
+            planLabel = o.optStringOrNull("plan_label"),
+            contextTokens = o.optLong("context_tokens", 0L),
+            contextWindow = if (o.has("context_window") && !o.isNull("context_window")) o.optLong("context_window") else null,
+            contextPercent = if (o.has("context_percent") && !o.isNull("context_percent")) o.optInt("context_percent").coerceIn(0, 100) else null,
+            totalInputTokens = o.optLong("total_input_tokens", 0L),
+            totalOutputTokens = o.optLong("total_output_tokens", 0L),
+            costLabel = o.optStringOrNull("cost_label"),
+            quotaWindows = o.optJSONArray("quota_windows").toObjectList { AgentQuotaWindow.fromJson(it) },
+        )
+    }
+}
+
+data class AgentSlashCommand(
+    val command: String,
+    val description: String,
+    val isInteractive: Boolean,
+    val isSessionReset: Boolean,
+    val takesArgs: Boolean,
+) {
+    companion object {
+        fun builtIn(agent: String): List<AgentSlashCommand> = when (agent) {
+            "codex" -> listOf(
+                AgentSlashCommand("/model", "Model & effort", true, false, false),
+                AgentSlashCommand("/status", "Status & limits", true, false, false),
+                AgentSlashCommand("/compact", "Compact context", true, false, false),
+                AgentSlashCommand("/new", "New session", false, true, false),
+                AgentSlashCommand("/resume", "Resume session", true, false, false),
+                AgentSlashCommand("/plan", "Plan task", false, false, true),
+                AgentSlashCommand("/review", "Code review", false, false, false),
+                AgentSlashCommand("/approvals", "Approval policy", true, false, false),
+                AgentSlashCommand("/diff", "Show git diff", true, false, false),
+                AgentSlashCommand("/mcp", "MCP tools", true, false, false),
+                AgentSlashCommand("/help", "Help", true, false, false),
+            )
+            "agy" -> listOf(
+                AgentSlashCommand("/compact", "Compact context", true, false, false),
+                AgentSlashCommand("/model", "Switch model", true, false, false),
+                AgentSlashCommand("/plan", "Step-by-step plan", false, false, true),
+                AgentSlashCommand("/grill-me", "Design interview", false, false, false),
+                AgentSlashCommand("/goal", "Long-running goal", false, false, true),
+                AgentSlashCommand("/boost", "Deep work mode", false, false, true),
+                AgentSlashCommand("/clear", "Clear session", false, true, false),
+                AgentSlashCommand("/usage", "Account quota (5h / 7d)", true, false, false),
+                AgentSlashCommand("/credits", "AI credits balance", true, false, false),
+                AgentSlashCommand("/help", "Help", true, false, false),
+            )
+            else -> listOf(
+                AgentSlashCommand("/compact", "Compact context", true, false, false),
+                AgentSlashCommand("/model", "Switch model", true, false, false),
+                AgentSlashCommand("/clear", "Clear session", false, true, false),
+                AgentSlashCommand("/resume", "Resume session", true, false, false),
+                AgentSlashCommand("/usage", "Account quota", true, false, false),
+                AgentSlashCommand("/context", "Context usage", true, false, false),
+                AgentSlashCommand("/cost", "Token cost", true, false, false),
+                AgentSlashCommand("/status", "Session status", true, false, false),
+                AgentSlashCommand("/plan", "Plan mode", false, false, true),
+                AgentSlashCommand("/review", "Code review", false, false, false),
+                AgentSlashCommand("/permissions", "Permissions", true, false, false),
+                AgentSlashCommand("/mcp", "MCP servers", true, false, false),
+                AgentSlashCommand("/help", "Help", true, false, false),
+            )
+        }
+
+        fun classify(text: String): Pair<Boolean, Boolean>? {
+            val trimmed = text.trim()
+            if (!trimmed.startsWith("/") || trimmed.length < 2) return null
+            val tok = trimmed.split(Regex("\\s+")).firstOrNull()?.lowercase() ?: return null
+            return when (tok) {
+                "/clear", "/new", "/reset" -> Pair(false, true)
+                "/model", "/models", "/resume", "/permissions", "/approvals", "/mcp", "/config",
+                "/settings", "/theme", "/status", "/cost", "/context", "/usage", "/credits", "/diff",
+                "/compact", "/help", "/memory", "/agents", "/hooks", "/fast", "/effort",
+                "/login", "/logout", "/doctor", "/stats" -> Pair(true, false)
+                else -> Pair(false, false)
+            }
+        }
+    }
+}
+
 data class AgentConversationSnapshot(
     val sessionId: String,
     val sessionPath: String,
@@ -226,6 +337,8 @@ data class AgentConversationSnapshot(
     val availableSessions: List<AgentSessionCandidate>,
     val liveTailLines: List<String>,
     val tasks: List<AgentTaskItem>,
+    val usage: AgentUsageSummary?,
+    val vtScreenLines: List<String>,
 ) {
     val agentDisplayName: String
         get() = when (agent) {
@@ -255,6 +368,13 @@ data class AgentConversationSnapshot(
             } else {
                 emptyList()
             }
+            val vtArr = o.optJSONArray("vt_screen_lines")
+            val vtLines = if (vtArr != null) {
+                (0 until vtArr.length()).map { i -> vtArr.optString(i) }
+            } else {
+                emptyList()
+            }
+            val usageObj = o.optJSONObject("usage")
             return AgentConversationSnapshot(
                 sessionId = o.optString("session_id"),
                 sessionPath = o.optString("session_path"),
@@ -269,6 +389,8 @@ data class AgentConversationSnapshot(
                 availableSessions = sessions,
                 liveTailLines = tail,
                 tasks = tasks,
+                usage = usageObj?.let { AgentUsageSummary.fromJson(it) },
+                vtScreenLines = vtLines,
             )
         }
     }

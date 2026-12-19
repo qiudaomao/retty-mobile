@@ -219,6 +219,137 @@ struct AgentTaskItem: Codable, Identifiable, Equatable {
     }
 }
 
+struct AgentQuotaWindow: Codable, Equatable, Identifiable {
+    let label: String
+    let usedPercent: Int
+    let resetHint: String?
+
+    var id: String { label }
+
+    enum CodingKeys: String, CodingKey {
+        case label
+        case usedPercent = "used_percent"
+        case resetHint = "reset_hint"
+    }
+}
+
+struct AgentUsageSummary: Codable, Equatable {
+    let model: String?
+    let planLabel: String?
+    let contextTokens: UInt64
+    let contextWindow: UInt64?
+    let contextPercent: Int?
+    let totalInputTokens: UInt64
+    let totalOutputTokens: UInt64
+    let costLabel: String?
+    let quotaWindows: [AgentQuotaWindow]
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case planLabel = "plan_label"
+        case contextTokens = "context_tokens"
+        case contextWindow = "context_window"
+        case contextPercent = "context_percent"
+        case totalInputTokens = "total_input_tokens"
+        case totalOutputTokens = "total_output_tokens"
+        case costLabel = "cost_label"
+        case quotaWindows = "quota_windows"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
+        planLabel = try? c.decodeIfPresent(String.self, forKey: .planLabel)
+        contextTokens = (try? c.decode(UInt64.self, forKey: .contextTokens)) ?? 0
+        contextWindow = try? c.decodeIfPresent(UInt64.self, forKey: .contextWindow)
+        contextPercent = try? c.decodeIfPresent(Int.self, forKey: .contextPercent)
+        totalInputTokens = (try? c.decode(UInt64.self, forKey: .totalInputTokens)) ?? 0
+        totalOutputTokens = (try? c.decode(UInt64.self, forKey: .totalOutputTokens)) ?? 0
+        costLabel = try? c.decodeIfPresent(String.self, forKey: .costLabel)
+        quotaWindows = (try? c.decode([AgentQuotaWindow].self, forKey: .quotaWindows)) ?? []
+    }
+
+    var isEmpty: Bool {
+        model == nil && planLabel == nil && contextTokens == 0 && contextPercent == nil
+            && totalInputTokens == 0 && totalOutputTokens == 0 && costLabel == nil && quotaWindows.isEmpty
+    }
+}
+
+struct AgentSlashCommand: Identifiable, Equatable {
+    let command: String
+    let description: String
+    let isInteractive: Bool
+    let isSessionReset: Bool
+    let takesArgs: Bool
+
+    var id: String { command }
+
+    static func builtIn(for agent: String) -> [AgentSlashCommand] {
+        switch agent {
+        case "codex":
+            return [
+                .init(command: "/model", description: "Model & effort", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/status", description: "Status & limits", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/compact", description: "Compact context", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/new", description: "New session", isInteractive: false, isSessionReset: true, takesArgs: false),
+                .init(command: "/resume", description: "Resume session", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/plan", description: "Plan task", isInteractive: false, isSessionReset: false, takesArgs: true),
+                .init(command: "/review", description: "Code review", isInteractive: false, isSessionReset: false, takesArgs: false),
+                .init(command: "/approvals", description: "Approval policy", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/diff", description: "Show git diff", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/mcp", description: "MCP tools", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
+            ]
+        case "agy":
+            return [
+                .init(command: "/compact", description: "Compact context", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/model", description: "Switch model", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/plan", description: "Step-by-step plan", isInteractive: false, isSessionReset: false, takesArgs: true),
+                .init(command: "/grill-me", description: "Design interview", isInteractive: false, isSessionReset: false, takesArgs: false),
+                .init(command: "/goal", description: "Long-running goal", isInteractive: false, isSessionReset: false, takesArgs: true),
+                .init(command: "/boost", description: "Deep work mode", isInteractive: false, isSessionReset: false, takesArgs: true),
+                .init(command: "/clear", description: "Clear session", isInteractive: false, isSessionReset: true, takesArgs: false),
+                .init(command: "/usage", description: "Account quota (5h / 7d)", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/credits", description: "AI credits balance", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
+            ]
+        default:
+            return [
+                .init(command: "/compact", description: "Compact context", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/model", description: "Switch model", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/clear", description: "Clear session", isInteractive: false, isSessionReset: true, takesArgs: false),
+                .init(command: "/resume", description: "Resume session", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/usage", description: "Account quota", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/context", description: "Context usage", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/cost", description: "Token cost", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/status", description: "Session status", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/plan", description: "Plan mode", isInteractive: false, isSessionReset: false, takesArgs: true),
+                .init(command: "/review", description: "Code review", isInteractive: false, isSessionReset: false, takesArgs: false),
+                .init(command: "/permissions", description: "Permissions", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/mcp", description: "MCP servers", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
+            ]
+        }
+    }
+
+    static func classify(_ text: String) -> (isInteractive: Bool, isSessionReset: Bool)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), trimmed.count >= 2 else { return nil }
+        let tok = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+        switch tok {
+        case "/clear", "/new", "/reset":
+            return (false, true)
+        case "/model", "/models", "/resume", "/permissions", "/approvals", "/mcp", "/config",
+             "/settings", "/theme", "/status", "/cost", "/context", "/usage", "/credits", "/diff",
+             "/compact", "/help", "/memory", "/agents", "/hooks", "/fast", "/effort",
+             "/login", "/logout", "/doctor", "/stats":
+            return (true, false)
+        default:
+            return (false, false)
+        }
+    }
+}
+
 struct AgentConversationSnapshot: Codable, Equatable {
     let sessionId: String
     let sessionPath: String
@@ -233,15 +364,18 @@ struct AgentConversationSnapshot: Codable, Equatable {
     let availableSessions: [AgentSessionCandidate]
     let liveTailLines: [String]
     let tasks: [AgentTaskItem]
+    let usage: AgentUsageSummary?
+    let vtScreenLines: [String]
 
     enum CodingKeys: String, CodingKey {
-        case agent, driver, title, model, cwd, turns, tasks
+        case agent, driver, title, model, cwd, turns, tasks, usage
         case sessionId = "session_id"
         case sessionPath = "session_path"
         case fileBytes = "file_bytes"
         case totalSteps = "total_steps"
         case availableSessions = "available_sessions"
         case liveTailLines = "live_tail_lines"
+        case vtScreenLines = "vt_screen_lines"
     }
 
     init(from decoder: Decoder) throws {
@@ -259,6 +393,8 @@ struct AgentConversationSnapshot: Codable, Equatable {
         availableSessions = (try? c.decode([AgentSessionCandidate].self, forKey: .availableSessions)) ?? []
         liveTailLines = (try? c.decode([String].self, forKey: .liveTailLines)) ?? []
         tasks = (try? c.decode([AgentTaskItem].self, forKey: .tasks)) ?? []
+        usage = try? c.decodeIfPresent(AgentUsageSummary.self, forKey: .usage)
+        vtScreenLines = (try? c.decode([String].self, forKey: .vtScreenLines)) ?? []
     }
 
     var agentDisplayName: String {
