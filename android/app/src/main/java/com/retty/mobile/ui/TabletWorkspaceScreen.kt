@@ -1880,7 +1880,20 @@ private fun TabletPaneCard(
                     }
 
                     val chatOn = state.isAgentChatActive(host.id, blockId)
-                    val hasAgent = meta?.agentChatKind != null
+                    val agentKind = meta?.agentChatKind
+                    val hasAgent = agentKind != null
+                    if (agentKind != null && !chatOn) {
+                        TerminalAgentUsageHeaderPill(
+                            hostId = host.id,
+                            sessionId = session.sessionId,
+                            blockId = blockId,
+                            agentKind = agentKind,
+                            isWorking = isWorking,
+                            isActive = true,
+                            theme = theme,
+                        )
+                        Spacer(Modifier.width(3.dp))
+                    }
                     if (hasAgent || chatOn) {
                         PaneHeaderIconBtn(onClick = { viewModel.toggleAgentChat(host.id, blockId) }) {
                             Icon(
@@ -1981,18 +1994,6 @@ private fun TabletPaneCard(
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-                val agentKind = meta?.agentChatKind
-                if (agentKind != null) {
-                    TerminalAgentUsageBar(
-                        hostId = host.id,
-                        sessionId = session.sessionId,
-                        blockId = blockId,
-                        agentKind = agentKind,
-                        isWorking = isWorking,
-                        isActive = true,
-                        theme = theme,
-                    )
-                }
             }
         }
 

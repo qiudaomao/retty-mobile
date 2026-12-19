@@ -1662,6 +1662,18 @@ private struct TabletPaneCardView: View {
 
                     let chatOn = vm.isAgentChatActive(hostId: host.id, blockId: blockId)
                     let hasAgent = meta?.agentChatKind != nil
+                    if let agentKind = meta?.agentChatKind, !chatOn {
+                        TerminalAgentUsageHeaderPill(
+                            hostId: host.id,
+                            sessionId: session.sessionId,
+                            blockId: blockId,
+                            agentKind: agentKind,
+                            isWorking: isWorking,
+                            isActive: true,
+                            theme: theme
+                        )
+                        .padding(.trailing, 3)
+                    }
                     if hasAgent || chatOn {
                         paneHeaderBtn {
                             withAnimation(.easeInOut(duration: 0.18)) {
@@ -1834,18 +1846,6 @@ private struct TabletPaneCardView: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if let agentKind = meta?.agentChatKind {
-                    TerminalAgentUsageBar(
-                        hostId: host.id,
-                        sessionId: session.sessionId,
-                        blockId: blockId,
-                        agentKind: agentKind,
-                        isWorking: isWorking,
-                        isActive: true,
-                        theme: theme
-                    )
-                }
             }
         }
 

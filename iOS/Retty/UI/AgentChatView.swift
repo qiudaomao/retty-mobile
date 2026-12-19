@@ -3524,3 +3524,173 @@ private func formatShortModelShared(_ raw: String) -> String {
     }
     return String(raw.prefix(22))
 }
+
+/// Compact Desktop-style stacked 2–3 row progress-bar pill rendered inside the iPad pane
+/// titlebar in Terminal mode ONLY when a supported AI agent (`claude`, `codex`, `agy`) is running.
+struct TerminalAgentUsageHeaderPill: View {
+    let hostId: String
+    let sessionId: String
+    let blockId: String
+    let agentKind: String
+    let isWorking: Bool
+    let isActive: Bool
+    let theme: ThemePalette
+
+    @State private var usage: AgentUsageSummary? = nil
+    @State private var isRefreshing: Bool = false
+    @State private var wasWorking: Bool = false
+
+    private var usageCmd: String {
+        agentKind == "codex" ? "/status" : "/usage"
+    }
+
+    var body: some View {
+        ZStack {
+            if let usage, !usage.isEmpty {
+                let rows: [(String, Int)] = {
+                    var out: [(String, Int)] = []
+                    if let ctxPct = usage.contextPercent {
+                        out.append(("ctx", ctxPct))
+                    }
+                    for qw in usage.quotaWindows.prefix(2) {
+                        out.append((qw.label, qw.usedPercent))
+                    }
+                    return out
+                }()
+                let rowCount = rows.count
+                let rowH: CGFloat = rowCount >= 3 ? 7.5 : (rowCount == 2 ? 9.5 : 18.0)
+                let barW: CGFloat = rowCount >= 3 ? 26.0 : 28.0
+                let barH: CGFloat = rowCount >= 3 ? 3.0 : (rowCount == 2 ? 3.5 : 4.0)
+                let fontSz: CGFloat = rowCount >= 3 ? 7.5 : (rowCount == 2 ? 8.5 : 9.5)
+                let rowGap: CGFloat = rowCount >= 3 ? 0.5 : (rowCount == 2 ? 1.5 : 0.0)
+                let pillBg = theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task {
+                        try? await RettyBridge.shared.sendAgentChatPrompt(
+                            hostId: hostId,
+                            sessionId: sessionId,
+                            blockId: blockId,
+                            text: usageCmd
+                        )
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await pollOnce()
+                        try? await Task.sleep(nanoseconds: 2_200_000_000)
+                        await pollOnce()
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: rowGap) {
+                        if !rows.isEmpty {
+                            ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
+                                let lbl = item.0
+                                let pct = max(0, min(100, item.1))
+                                let fillColor: Color = pct >= 90
+                                    ? Color(rgb: theme.error)
+                                    : (pct >= 70 ? Color(rgb: theme.blocked) : Color(rgb: theme.online))
+                                let fillW = max(pct > 0 ? 2 : 0, barW * CGFloat(pct) / 100.0)
+                                let pctColor = pct >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim)
+
+                                HStack(spacing: 3.5) {
+                                    Text(lbl)
+                                        .font(.custom("JetBrainsMono-Regular", size: fontSz))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                        .frame(width: rowCount >= 2 ? 15 : 18, alignment: .leading)
+                                        .lineLimit(1)
+                                    ZStack(alignment: .leading) {
+                                        Capsule()
+                                            .fill(theme.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.11))
+                                            .frame(width: barW, height: barH)
+                                        Capsule()
+                                            .fill(fillColor)
+                                            .frame(width: fillW, height: barH)
+                                    }
+                                    Text("\(pct)%")
+                                        .font(.custom("JetBrainsMono-Regular", size: fontSz))
+                                        .foregroundStyle(pctColor)
+                                        .frame(width: rowCount >= 2 ? 21 : 25, alignment: .trailing)
+                                        .lineLimit(1)
+                                }
+                                .frame(height: rowH)
+                            }
+                        } else {
+                            Text(usage.contextTokens > 0
+                                 ? "\(formatCompactTokensShared(usage.contextTokens)) tok"
+                                 : usageCmd)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .frame(height: 18)
+                        }
+                    }
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, rowCount >= 3 ? 1.0 : 2.0)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .fill(pillBg)
+                    )
+                }
+                .buttonStyle(.plain)
+            } else {
+                Color.clear.frame(width: 0, height: 0)
+            }
+        }
+        .onAppear {
+            wasWorking = isWorking
+            if usage == nil {
+                usage = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId)
+            }
+        }
+        .onChange(of: isWorking) { nowWorking in
+            let prev = wasWorking
+            wasWorking = nowWorking
+            if prev && !nowWorking && isActive {
+                Task {
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    await pollOnce()
+                }
+            }
+        }
+        .task(id: "\(hostId):\(blockId):\(agentKind):\(isActive)") {
+            if let cached = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId) {
+                usage = cached
+            }
+            guard isActive else { return }
+            await pollOnce()
+            var agyRetryDone = false
+            while !Task.isCancelled {
+                let needsFastAgyRetry = !agyRetryDone
+                    && agentKind == "agy"
+                    && (usage?.quotaWindows.isEmpty ?? true)
+                let delayNs: UInt64 = needsFastAgyRetry
+                    ? 2_400_000_000
+                    : (isWorking ? 2_200_000_000 : 5_500_000_000)
+                if needsFastAgyRetry {
+                    agyRetryDone = true
+                }
+                try? await Task.sleep(nanoseconds: delayNs)
+                if Task.isCancelled { break }
+                await pollOnce()
+            }
+        }
+    }
+
+    @MainActor
+    private func pollOnce() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        if let snap = try? await RettyBridge.shared.fetchAgentChatSnapshot(
+            hostId: hostId,
+            blockId: blockId,
+            sessionId: nil,
+            sessionPath: nil,
+            agentKind: agentKind,
+            forceReload: false
+        ), let u = snap.usage, !u.isEmpty {
+            TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
+            if usage != u {
+                usage = u
+            }
+        }
+    }
+}

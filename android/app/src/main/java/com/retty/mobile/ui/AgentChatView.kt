@@ -3458,3 +3458,201 @@ fun TerminalAgentUsageBar(
         }
     }
 }
+
+/**
+ * Compact Desktop-style stacked 2–3 row progress-bar pill rendered inside the Android Tablet
+ * pane titlebar in Terminal mode ONLY when a supported AI agent (`claude`, `codex`, `agy`) is running.
+ */
+@Composable
+fun TerminalAgentUsageHeaderPill(
+    hostId: String,
+    sessionId: String,
+    blockId: String,
+    agentKind: String,
+    isWorking: Boolean,
+    isActive: Boolean,
+    theme: ThemePalette,
+    modifier: Modifier = Modifier,
+) {
+    val paneKey = "$hostId:$blockId"
+    var usage by remember(paneKey) { mutableStateOf(TerminalAgentUsageCache.get(hostId, blockId)) }
+    var wasWorking by remember(paneKey) { mutableStateOf(isWorking) }
+    val latestIsWorking by rememberUpdatedState(isWorking)
+    val scope = rememberCoroutineScope()
+    val usageCmd = if (agentKind == "codex") "/status" else "/usage"
+
+    suspend fun pollOnce() {
+        RettyNativeBridge.fetchAgentChatSnapshot(
+            hostId = hostId,
+            blockId = blockId,
+            sessionId = null,
+            sessionPath = null,
+            agentKind = agentKind,
+            forceReload = false,
+        ).onSuccess { snap ->
+            val u = snap.usage
+            if (u != null && !u.isEmpty) {
+                TerminalAgentUsageCache.set(hostId, blockId, u)
+                if (usage != u) {
+                    usage = u
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(paneKey, agentKind, isActive) {
+        TerminalAgentUsageCache.get(hostId, blockId)?.let { usage = it }
+        if (!isActive) return@LaunchedEffect
+        pollOnce()
+        var agyRetryDone = false
+        while (true) {
+            val needsFastAgyRetry = !agyRetryDone &&
+                agentKind == "agy" &&
+                (usage?.quotaWindows.isNullOrEmpty())
+            val delayMs = when {
+                needsFastAgyRetry -> {
+                    agyRetryDone = true
+                    2_400L
+                }
+                latestIsWorking -> 2_200L
+                else -> 5_500L
+            }
+            delay(delayMs)
+            pollOnce()
+        }
+    }
+
+    LaunchedEffect(isWorking, isActive) {
+        val prev = wasWorking
+        wasWorking = isWorking
+        if (prev && !isWorking && isActive) {
+            delay(900L)
+            pollOnce()
+        }
+    }
+
+    val currentUsage = usage
+    if (currentUsage != null && !currentUsage.isEmpty) {
+        val rows = buildList {
+            currentUsage.contextPercent?.let { add("ctx" to it) }
+            currentUsage.quotaWindows.take(2).forEach { qw -> add(qw.label to qw.usedPercent) }
+        }
+        val rowCount = rows.size
+        val rowHDp = when {
+            rowCount >= 3 -> 7.5.dp
+            rowCount == 2 -> 9.5.dp
+            else -> 18.dp
+        }
+        val barWDp = if (rowCount >= 3) 26.dp else 28.dp
+        val barHDp = when {
+            rowCount >= 3 -> 3.dp
+            rowCount == 2 -> 3.5.dp
+            else -> 4.dp
+        }
+        val fontSp = when {
+            rowCount >= 3 -> 7.5.sp
+            rowCount == 2 -> 8.5.sp
+            else -> 9.5.sp
+        }
+        val lineHeightSp = when {
+            rowCount >= 3 -> 7.5.sp
+            rowCount == 2 -> 9.5.sp
+            else -> 12.sp
+        }
+        val rowGapDp = when {
+            rowCount >= 3 -> 0.5.dp
+            rowCount == 2 -> 1.5.dp
+            else -> 0.dp
+        }
+        val pillBg = if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+
+        Column(
+            modifier = modifier
+                .clip(RoundedCornerShape(5.5.dp))
+                .background(pillBg)
+                .clickable {
+                    scope.launch {
+                        RettyNativeBridge.sendAgentChatPrompt(
+                            hostId = hostId,
+                            sessionId = sessionId,
+                            blockId = blockId,
+                            text = usageCmd,
+                        )
+                        delay(1_500L)
+                        pollOnce()
+                        delay(2_200L)
+                        pollOnce()
+                    }
+                }
+                .padding(horizontal = 5.5.dp, vertical = if (rowCount >= 3) 1.dp else 2.dp),
+            verticalArrangement = Arrangement.spacedBy(rowGapDp),
+        ) {
+            if (rows.isNotEmpty()) {
+                rows.forEach { (lbl, rawPct) ->
+                    val pct = rawPct.coerceIn(0, 100)
+                    val fillColor = when {
+                        pct >= 90 -> rgbColor(theme.error)
+                        pct >= 70 -> rgbColor(theme.blocked)
+                        else -> rgbColor(theme.online)
+                    }
+                    val pctColor = if (pct >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim)
+                    val frac = (pct / 100f).coerceIn(0f, 1f)
+                    Row(
+                        modifier = Modifier.height(rowHDp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                    ) {
+                        Text(
+                            text = lbl,
+                            color = rgbColor(theme.textFaint),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = fontSp,
+                            lineHeight = lineHeightSp,
+                            maxLines = 1,
+                            modifier = Modifier.width(if (rowCount >= 2) 15.dp else 18.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(barWDp)
+                                .height(barHDp)
+                                .clip(CircleShape)
+                                .background(if (theme.dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.11f)),
+                        ) {
+                            if (pct > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(frac.coerceAtLeast(0.07f))
+                                        .clip(CircleShape)
+                                        .background(fillColor),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "$pct%",
+                            color = pctColor,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = fontSp,
+                            lineHeight = lineHeightSp,
+                            maxLines = 1,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(if (rowCount >= 2) 21.dp else 25.dp),
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = if (currentUsage.contextTokens > 0L) {
+                        "${formatCompactTokensKt(currentUsage.contextTokens)} tok"
+                    } else {
+                        usageCmd
+                    },
+                    color = rgbColor(theme.textDim),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
