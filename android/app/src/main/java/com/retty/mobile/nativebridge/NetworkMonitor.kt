@@ -1,0 +1,122 @@
+package com.retty.mobile.nativebridge
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
+
+/**
+ * Watches the default system network route (Wi-Fi <-> 5G/Cellular, VPN/Tailscale,
+ * offline <-> online) via [ConnectivityManager.registerDefaultNetworkCallback] and
+ * invokes [onNetworkChanged] (debounced on the main thread) whenever the active route
+ * switches or recovers after a drop so Retty immediately recycles stale SSH/WS sockets.
+ */
+class NetworkMonitor(
+    context: Context,
+    private val onNetworkChanged: () -> Unit,
+) {
+    private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private data class RouteSignature(
+        val handle: Long,
+        val transportsMask: Int,
+    )
+
+    private var registered = false
+    private var baseline: RouteSignature? = null
+    private var lastCommitted: RouteSignature? = null
+    private var wasOffline = false
+    private var pendingDispatch: Runnable? = null
+
+    private val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val caps = cm?.getNetworkCapabilities(network)
+            handleRoute(network, caps)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            handleRoute(network, caps)
+        }
+
+        override fun onLost(network: Network) {
+            mainHandler.post {
+                val active = cm?.activeNetwork
+                if (active == null || active.networkHandle == network.networkHandle) {
+                    wasOffline = true
+                    cancelPending()
+                }
+            }
+        }
+    }
+
+    fun start() {
+        val mgr = cm ?: return
+        if (registered) return
+        val active = mgr.activeNetwork
+        if (active != null) {
+            val sig = buildSignature(active, mgr.getNetworkCapabilities(active))
+            baseline = sig
+            lastCommitted = sig
+        }
+        runCatching {
+            mgr.registerDefaultNetworkCallback(callback)
+            registered = true
+        }
+    }
+
+    fun stop() {
+        cancelPending()
+        val mgr = cm ?: return
+        if (!registered) return
+        runCatching { mgr.unregisterNetworkCallback(callback) }
+        registered = false
+    }
+
+    private fun buildSignature(network: Network, caps: NetworkCapabilities?): RouteSignature {
+        var mask = 0
+        if (caps != null) {
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) mask = mask or 1
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mask = mask or 2
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) mask = mask or 4
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) mask = mask or 8
+        }
+        return RouteSignature(handle = network.networkHandle, transportsMask = mask)
+    }
+
+    private fun handleRoute(network: Network, caps: NetworkCapabilities?) {
+        if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return
+        }
+        val sig = buildSignature(network, caps)
+        mainHandler.post {
+            if (baseline == null && !wasOffline) {
+                baseline = sig
+                lastCommitted = sig
+                return@post
+            }
+            val changed = wasOffline || lastCommitted != sig
+            if (!changed) return@post
+
+            cancelPending()
+            val task = Runnable {
+                pendingDispatch = null
+                val stillDifferent = wasOffline || lastCommitted != sig
+                lastCommitted = sig
+                wasOffline = false
+                if (stillDifferent) {
+                    onNetworkChanged()
+                }
+            }
+            pendingDispatch = task
+            mainHandler.postDelayed(task, 450L)
+        }
+    }
+
+    private fun cancelPending() {
+        pendingDispatch?.let { mainHandler.removeCallbacks(it) }
+        pendingDispatch = null
+    }
+}

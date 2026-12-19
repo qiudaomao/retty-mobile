@@ -1123,6 +1123,14 @@ fun SettingsBottomSheet(
                 )
                 SettingsDivider(theme)
                 SettingsToggleRow(
+                    title = L10n.tr("settings.agent_notifications", lang),
+                    subtitle = L10n.tr("settings.agent_notifications_sub", lang),
+                    checked = state.agentNotifications,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setAgentNotifications(it) },
+                )
+                SettingsDivider(theme)
+                SettingsToggleRow(
                     title = L10n.tr("settings.fit_width", lang),
                     subtitle = L10n.tr("settings.fit_width_sub", lang),
                     checked = state.fitWidthOnPhone,

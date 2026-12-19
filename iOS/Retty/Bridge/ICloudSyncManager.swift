@@ -25,6 +25,8 @@ struct SyncedPreferences: Codable, Equatable {
     let smoothScrolling: Bool
     let copyOnSelect: Bool?
     let terminalInputField: Bool?
+    let agentNotifications: Bool?
+    let liveActivitiesEnabled: Bool?
     let fitWidthOnPhone: Bool
     let paneIconCutout: Bool
     let verticalTabs: Bool?

@@ -8,6 +8,9 @@ struct RettyMobileApp: App {
     var body: some Scene {
         WindowGroup {
             RettyRootView(vm: vm)
+                .onOpenURL { url in
+                    vm.handleDeepLinkURL(url)
+                }
         }
         .onChange(of: scenePhase) { phase in
             switch phase {

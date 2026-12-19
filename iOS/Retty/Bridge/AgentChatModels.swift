@@ -355,6 +355,36 @@ struct AgentSlashCommand: Identifiable, Equatable {
     }
 }
 
+struct AgentApprovalOption: Codable, Equatable, Identifiable {
+    let label: String
+    let inputSeq: String
+    let style: String
+
+    var id: String { "\(inputSeq):\(label)" }
+
+    enum CodingKeys: String, CodingKey {
+        case label, style
+        case inputSeq = "input_seq"
+    }
+}
+
+struct AgentPendingApproval: Codable, Equatable {
+    let toolName: String
+    let summary: String
+    let commandPreview: String?
+    let filePath: String?
+    let diffPreview: String?
+    let options: [AgentApprovalOption]
+
+    enum CodingKeys: String, CodingKey {
+        case summary, options
+        case toolName = "tool_name"
+        case commandPreview = "command_preview"
+        case filePath = "file_path"
+        case diffPreview = "diff_preview"
+    }
+}
+
 struct AgentConversationSnapshot: Codable, Equatable {
     let sessionId: String
     let sessionPath: String
@@ -371,6 +401,7 @@ struct AgentConversationSnapshot: Codable, Equatable {
     let tasks: [AgentTaskItem]
     let usage: AgentUsageSummary?
     let vtScreenLines: [String]
+    let pendingApproval: AgentPendingApproval?
 
     enum CodingKeys: String, CodingKey {
         case agent, driver, title, model, cwd, turns, tasks, usage
@@ -381,6 +412,7 @@ struct AgentConversationSnapshot: Codable, Equatable {
         case availableSessions = "available_sessions"
         case liveTailLines = "live_tail_lines"
         case vtScreenLines = "vt_screen_lines"
+        case pendingApproval = "pending_approval"
     }
 
     init(from decoder: Decoder) throws {
@@ -400,6 +432,7 @@ struct AgentConversationSnapshot: Codable, Equatable {
         tasks = (try? c.decode([AgentTaskItem].self, forKey: .tasks)) ?? []
         usage = try? c.decodeIfPresent(AgentUsageSummary.self, forKey: .usage)
         vtScreenLines = (try? c.decode([String].self, forKey: .vtScreenLines)) ?? []
+        pendingApproval = try? c.decodeIfPresent(AgentPendingApproval.self, forKey: .pendingApproval)
     }
 
     var agentDisplayName: String {
@@ -566,6 +599,31 @@ extension RettyBridge {
             "block_id": blockId,
             "sequence": sequence,
         ])
+    }
+
+    func probeAgentChatUsage(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKind: String? = nil,
+        activeModel: String? = nil,
+        manual: Bool = true
+    ) async -> AgentUsageSummary? {
+        var payload: [String: Any] = [
+            "type": "agent_chat_probe_usage",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+            "manual": manual,
+        ]
+        if let agentKind, !agentKind.isEmpty { payload["agent_kind"] = agentKind }
+        if let activeModel, !activeModel.isEmpty { payload["active_model"] = activeModel }
+        guard let jsonStr = try? await dispatchAsync(payload),
+              let data = jsonStr.data(using: .utf8)
+        else {
+            return nil
+        }
+        return try? JSONDecoder().decode(AgentUsageSummary.self, from: data)
     }
 
     func fetchAgentThumbnail(

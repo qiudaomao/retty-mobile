@@ -1,3 +1,4 @@
+import Combine
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -133,11 +134,113 @@ final class AgentChatStore: ObservableObject {
 
     private var inFlightThumbs: Set<String> = []
     private var pollTask: Task<Void, Never>? = nil
+    private var dirtyCancellable: AnyCancellable? = nil
+    private var dirtyDebounceTask: Task<Void, Never>? = nil
+    private var queueFlushTask: Task<Void, Never>? = nil
+    private var postTurnUsageTask: Task<Void, Never>? = nil
+    var sentPromptThisTurn: Bool = false
     private var didAutoExpandLastTurnId: String? = nil
     private var burstUntil: Date = .distantPast
 
     deinit {
         pollTask?.cancel()
+        dirtyCancellable?.cancel()
+        dirtyDebounceTask?.cancel()
+        queueFlushTask?.cancel()
+        postTurnUsageTask?.cancel()
+    }
+
+    func scheduleQueueFlush(
+        isBusy: @escaping () -> Bool,
+        dispatchNext: @escaping (QueuedUserMessage) -> Void
+    ) {
+        guard !queuedMessages.isEmpty, !isSending, pendingPrompts.isEmpty, !isBusy() else {
+            return
+        }
+        if queueFlushTask != nil { return }
+        queueFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.queueFlushTask = nil
+            guard !self.queuedMessages.isEmpty,
+                  !self.isSending,
+                  self.pendingPrompts.isEmpty,
+                  !isBusy()
+            else { return }
+            let next = self.queuedMessages.removeFirst()
+            dispatchNext(next)
+        }
+    }
+
+    func cancelQueueFlush() {
+        queueFlushTask?.cancel()
+        queueFlushTask = nil
+    }
+
+    func cancelPostTurnUsageProbe() {
+        postTurnUsageTask?.cancel()
+        postTurnUsageTask = nil
+    }
+
+    func schedulePostTurnUsageProbe(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKey: String,
+        agentHint: String?,
+        isBusy: @escaping () -> Bool
+    ) {
+        guard agentKey == "agy", queuedMessages.isEmpty, pendingPrompts.isEmpty, !isSending else {
+            return
+        }
+        cancelPostTurnUsageProbe()
+        let initiatedHere = sentPromptThisTurn
+        sentPromptThisTurn = false
+        let delayNs: UInt64 = initiatedHere ? 1_100_000_000 : 3_200_000_000
+        postTurnUsageTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled else { return }
+            self.postTurnUsageTask = nil
+            guard self.queuedMessages.isEmpty,
+                  self.pendingPrompts.isEmpty,
+                  !self.isSending,
+                  !isBusy()
+            else { return }
+            await self.probeUsageViaSlash(
+                hostId: hostId,
+                sessionId: sessionId,
+                blockId: blockId,
+                agentKey: agentKey,
+                agentHint: agentHint,
+                manual: false
+            )
+        }
+    }
+
+    func probeUsageViaSlash(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKey: String,
+        agentHint: String?,
+        manual: Bool
+    ) async {
+        let activeModel = snapshot?.model ?? snapshot?.usage?.model
+        _ = await RettyBridge.shared.probeAgentChatUsage(
+            hostId: hostId,
+            sessionId: sessionId,
+            blockId: blockId,
+            agentKind: agentKey.isEmpty ? agentHint : agentKey,
+            activeModel: activeModel,
+            manual: manual
+        )
+        await refresh(
+            hostId: hostId,
+            blockId: blockId,
+            agentHint: agentHint,
+            forceReload: true,
+            initial: false
+        )
     }
 
     func enqueueOptimisticPrompt(_ text: String, attachments: [PendingChatAttachment] = []) {
@@ -166,6 +269,30 @@ final class AgentChatStore: ObservableObject {
         isActiveRun: @escaping () -> Bool
     ) {
         stopPolling()
+
+        // Event-driven push stream: subscribe to live PTY dirty events for this pane
+        // and coalesce bursts into ~180ms incremental transcript/VT refreshes.
+        dirtyCancellable = RettyBridge.shared.terminalDirty
+            .filter { $0.hostId == hostId && $0.blockId == blockId }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.dirtyDebounceTask != nil { return }
+                self.dirtyDebounceTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    self.dirtyDebounceTask = nil
+                    await self.refresh(
+                        hostId: hostId,
+                        blockId: blockId,
+                        agentHint: agentHint,
+                        forceReload: false,
+                        initial: false
+                    )
+                }
+            }
+
+        // Initial fetch + gentle safety heartbeat (15s when idle, 1.5s–2.5s when active/burst)
         pollTask = Task { [weak self] in
             guard let self else { return }
             await self.refresh(
@@ -178,8 +305,8 @@ final class AgentChatStore: ObservableObject {
             while !Task.isCancelled {
                 let inBurst = Date() < self.burstUntil || !self.pendingPrompts.isEmpty
                 let delayNs: UInt64 = inBurst
-                    ? 500_000_000
-                    : (isActiveRun() ? 850_000_000 : 3_000_000_000)
+                    ? 1_500_000_000
+                    : (isActiveRun() ? 2_500_000_000 : 15_000_000_000)
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { break }
                 await self.refresh(
@@ -196,6 +323,10 @@ final class AgentChatStore: ObservableObject {
     func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+        dirtyCancellable?.cancel()
+        dirtyCancellable = nil
+        dirtyDebounceTask?.cancel()
+        dirtyDebounceTask = nil
     }
 
     func refresh(
@@ -374,12 +505,16 @@ struct AgentChatView: View {
     @State private var workspaceFilesCwd: String? = nil
     @State private var workspaceFilesLoading: Bool = false
 
+    private var effectiveStatusState: String? {
+        blockMeta != nil ? blockMeta?.statusState : pane.statusState
+    }
+
     private var isWorking: Bool {
-        (blockMeta?.statusState ?? pane.statusState) == "working"
+        effectiveStatusState == "working"
     }
 
     private var isBlocked: Bool {
-        (blockMeta?.statusState ?? pane.statusState) == "blocked"
+        effectiveStatusState == "blocked"
     }
 
     private var isAgentBusy: Bool {
@@ -511,6 +646,7 @@ struct AgentChatView: View {
                         return st == "working" || st == "blocked"
                     }
                 )
+                scheduleQueueAutoFlush()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
@@ -521,14 +657,63 @@ struct AgentChatView: View {
         }
         .onDisappear {
             store.stopPolling()
+            store.cancelPostTurnUsageProbe()
         }
         .onChange(of: isAgentBusy) { busy in
-            if !busy {
+            if busy {
+                store.cancelQueueFlush()
+                store.cancelPostTurnUsageProbe()
+            } else {
+                scheduleQueueAutoFlush()
+                if isActive && activeAgentKey == "agy" && store.queuedMessages.isEmpty {
+                    let hid = pane.hostId
+                    let sid = pane.sessionId
+                    let bid = pane.blockId
+                    let akey = activeAgentKey
+                    let ahint = agentKindHint
+                    store.schedulePostTurnUsageProbe(
+                        hostId: hid,
+                        sessionId: sid,
+                        blockId: bid,
+                        agentKey: akey,
+                        agentHint: ahint,
+                        isBusy: { [weak vm] in
+                            let st = vm?.workspace.hosts
+                                .first(where: { $0.id == hid })?
+                                .blocks[bid]?.statusState
+                            return st == "working" || st == "blocked"
+                        }
+                    )
+                }
+            }
+        }
+        .onChange(of: effectiveStatusState) { _ in
+            guard isActive else { return }
+            Task {
+                await store.refresh(
+                    hostId: pane.hostId,
+                    blockId: pane.blockId,
+                    agentHint: agentKindHint,
+                    forceReload: false,
+                    initial: false
+                )
+            }
+            if !isAgentBusy {
                 scheduleQueueAutoFlush()
             }
         }
         .onChange(of: store.isSending) { sending in
             if !sending && !isAgentBusy {
+                scheduleQueueAutoFlush()
+            }
+        }
+        .onChange(of: store.pendingPrompts.count) { count in
+            if count == 0 && !isAgentBusy {
+                scheduleQueueAutoFlush()
+            }
+        }
+        .onChange(of: store.queuedMessages.count) { count in
+            if count > 0 && !isAgentBusy {
                 scheduleQueueAutoFlush()
             }
         }
@@ -557,6 +742,7 @@ struct AgentChatView: View {
                 )
             } else {
                 store.stopPolling()
+                store.cancelPostTurnUsageProbe()
                 composerFocused = false
             }
         }
@@ -765,28 +951,51 @@ struct AgentChatView: View {
         }
     }
 
-    // MARK: - Blocked / Permission Prompt Banner (Live VT Preview + 1-Tap Quick Actions)
+    // MARK: - Blocked / Structured Permission & Diff Approval Card
 
     private var blockedAlertBanner: some View {
+        let approval = store.snapshot?.pendingApproval
         let tailLines = store.snapshot?.liveTailLines ?? []
+        let toolBadge = approval?.toolName ?? L10n.tr("chat.waiting_approval", lang: lang)
+        let headline = approval?.summary
+            ?? blockMeta?.statusTitle
+            ?? L10n.tr("chat.waiting_approval", lang: lang)
+        let filePath = approval?.filePath.flatMap { $0 == headline ? nil : $0 }
+        let cmdPreview = approval?.commandPreview
+        let diffPreview = approval?.diffPreview
+        let showFallbackTail = cmdPreview == nil && diffPreview == nil && !tailLines.isEmpty
+        let options: [AgentApprovalOption] = {
+            if let opts = approval?.options, !opts.isEmpty {
+                return opts
+            }
+            return [
+                AgentApprovalOption(label: L10n.tr("chat.quick_confirm", lang: lang), inputSeq: "enter", style: "approve"),
+                AgentApprovalOption(label: L10n.tr("chat.quick_yes", lang: lang), inputSeq: "yes", style: "allow_session"),
+                AgentApprovalOption(label: L10n.tr("chat.quick_no", lang: lang), inputSeq: "no", style: "reject"),
+                AgentApprovalOption(label: "Esc", inputSeq: "esc", style: "neutral"),
+            ]
+        }()
+
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(Color(rgb: theme.blocked))
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(blockMeta?.statusTitle ?? L10n.tr("chat.waiting_approval", lang: lang))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .lineLimit(1)
-                    if let msg = blockMeta?.statusMsg, !msg.isEmpty {
-                        Text(msg)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color(rgb: theme.textDim))
-                            .lineLimit(2)
-                    }
-                }
+                Text(toolBadge)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(Color(rgb: theme.blocked))
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color(rgb: theme.blocked).opacity(theme.dark ? 0.24 : 0.16))
+                    )
+
+                Text(headline)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .lineLimit(1)
 
                 Spacer(minLength: 4)
 
@@ -794,10 +1003,10 @@ struct AgentChatView: View {
                     onSwitchToTerminal()
                 } label: {
                     Text(L10n.tr("chat.open_terminal", lang: lang))
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color(rgb: theme.text))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4.5)
                         .background(
                             Capsule()
                                 .fill(theme.dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
@@ -806,7 +1015,67 @@ struct AgentChatView: View {
                 .buttonStyle(.plain)
             }
 
-            if !tailLines.isEmpty {
+            if let filePath, !filePath.isEmpty {
+                Text(filePath)
+                    .font(.custom("JetBrainsMono-Regular", size: 11))
+                    .foregroundStyle(Color(rgb: theme.textDim))
+                    .lineLimit(1)
+            }
+
+            if let cmd = cmdPreview, !cmd.isEmpty {
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(Color(rgb: theme.blocked))
+                        .frame(width: 2.5)
+                    Text("$ \(cmd)")
+                        .font(.custom("JetBrainsMono-Regular", size: 11.5))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .lineLimit(5)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(Color(rgb: theme.paneBg).opacity(0.84))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if let diff = diffPreview, !diff.isEmpty {
+                let diffLines = Array(diff.components(separatedBy: "\n").prefix(22))
+                ScrollView([.vertical, .horizontal], showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(diffLines.enumerated()), id: \.offset) { _, line in
+                            let isAdd = line.hasPrefix("+") && !line.hasPrefix("+++")
+                            let isDel = line.hasPrefix("-") && !line.hasPrefix("---")
+                            let isHunk = line.hasPrefix("@@")
+                            let fg: Color = isAdd ? Color(rgb: theme.online)
+                                : (isDel ? Color(rgb: theme.error)
+                                   : (isHunk ? Color(rgb: theme.accent) : Color(rgb: theme.textDim)))
+                            let bg: Color = isAdd ? Color(rgb: theme.online).opacity(theme.dark ? 0.16 : 0.12)
+                                : (isDel ? Color(rgb: theme.error).opacity(theme.dark ? 0.16 : 0.12)
+                                   : (isHunk ? Color(rgb: theme.accent).opacity(theme.dark ? 0.12 : 0.08) : .clear))
+                            Text(line)
+                                .font(.custom("JetBrainsMono-Regular", size: 10.5))
+                                .foregroundStyle(fg)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(bg)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(maxHeight: 150)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(rgb: theme.paneBg).opacity(0.86))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.6)
+                        )
+                )
+            }
+
+            if showFallbackTail {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(tailLines.suffix(3).enumerated()), id: \.offset) { _, line in
                         Text(line)
@@ -824,49 +1093,32 @@ struct AgentChatView: View {
                 )
             }
 
-            HStack(spacing: 8) {
-                quickActionPill(
-                    title: L10n.tr("chat.quick_confirm", lang: lang),
-                    systemImage: "return",
-                    tint: Color(rgb: theme.online),
-                    filled: true
-                ) {
-                    sendQuickInput("enter")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(options) { opt in
+                        let (tint, filled, icon): (Color, Bool, String?) = {
+                            switch opt.style {
+                            case "approve": return (Color(rgb: theme.online), true, "checkmark")
+                            case "allow_session": return (Color(rgb: theme.accent), false, "checkmark.shield")
+                            case "reject": return (Color(rgb: theme.error), false, "xmark")
+                            default: return (Color(rgb: theme.textDim), false, nil)
+                            }
+                        }()
+                        quickActionPill(
+                            title: opt.label,
+                            systemImage: icon,
+                            tint: tint,
+                            filled: filled
+                        ) {
+                            sendQuickInput(opt.inputSeq)
+                        }
+                    }
                 }
-
-                quickActionPill(
-                    title: L10n.tr("chat.quick_yes", lang: lang),
-                    systemImage: "checkmark",
-                    tint: Color(rgb: theme.accent),
-                    filled: false
-                ) {
-                    sendQuickInput("yes")
-                }
-
-                quickActionPill(
-                    title: L10n.tr("chat.quick_no", lang: lang),
-                    systemImage: "xmark",
-                    tint: Color(rgb: theme.error),
-                    filled: false
-                ) {
-                    sendQuickInput("no")
-                }
-
-                quickActionPill(
-                    title: "Esc",
-                    systemImage: nil,
-                    tint: Color(rgb: theme.textDim),
-                    filled: false
-                ) {
-                    sendQuickInput("esc")
-                }
-
-                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(Color(rgb: theme.blocked).opacity(theme.dark ? 0.14 : 0.10))
+        .background(Color(rgb: theme.blocked).opacity(theme.dark ? 0.13 : 0.09))
         .overlay(
             Rectangle()
                 .fill(Color(rgb: theme.blocked).opacity(0.35))
@@ -2050,13 +2302,15 @@ struct AgentChatView: View {
         let usageCmd = activeAgentKey == "codex" ? "/status" : "/usage"
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            guard !isAgentBusy else { return }
             Task {
-                await store.refresh(
+                await store.probeUsageViaSlash(
                     hostId: pane.hostId,
+                    sessionId: pane.sessionId,
                     blockId: pane.blockId,
+                    agentKey: activeAgentKey,
                     agentHint: agentKindHint,
-                    forceReload: true,
-                    initial: false
+                    manual: true
                 )
             }
         } label: {
@@ -2294,15 +2548,21 @@ struct AgentChatView: View {
     }
 
     private func scheduleQueueAutoFlush() {
-        guard !isAgentBusy, !store.isSending, !store.queuedMessages.isEmpty else { return }
-        Task {
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            await MainActor.run {
-                guard !isAgentBusy, !store.isSending, !store.queuedMessages.isEmpty else { return }
-                let next = store.queuedMessages.removeFirst()
-                dispatchPromptNow(text: next.text, staged: next.attachments)
+        let hostId = pane.hostId
+        let blockId = pane.blockId
+        store.scheduleQueueFlush(
+            isBusy: { [weak vm] in
+                guard let vm else { return false }
+                let host = vm.workspace.hosts.first(where: { $0.id == hostId })
+                if let meta = host?.blocks[blockId] {
+                    return meta.statusState == "working" || meta.statusState == "blocked"
+                }
+                return false
+            },
+            dispatchNext: { item in
+                dispatchPromptNow(text: item.text, staged: item.attachments)
             }
-        }
+        )
     }
 
     private func usageMiniBar(percent: Int, width: CGFloat) -> some View {
@@ -2354,8 +2614,8 @@ struct AgentChatView: View {
         pendingAttachments = []
         let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
 
-        // Queue normal messages while the agent is busy (or behind existing queued items)
-        if slashInfo == nil && (isAgentBusy || !store.queuedMessages.isEmpty) {
+        // Queue normal messages while the agent is busy (or behind existing queued/pending items)
+        if slashInfo == nil && (isAgentBusy || !store.pendingPrompts.isEmpty || !store.queuedMessages.isEmpty) {
             withAnimation(.easeOut(duration: 0.16)) {
                 store.queuedMessages.append(
                     QueuedUserMessage(id: UUID(), text: text, attachments: staged)
@@ -2412,6 +2672,8 @@ struct AgentChatView: View {
             store.pendingPrompts.removeAll()
             store.triggerBurstPolling(seconds: 12)
         } else {
+            store.sentPromptThisTurn = true
+            store.cancelPostTurnUsageProbe()
             store.enqueueOptimisticPrompt(text, attachments: staged)
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -3566,7 +3828,16 @@ struct TerminalAgentUsageBar: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    guard !isWorking else { return }
                     Task {
+                        _ = await RettyBridge.shared.probeAgentChatUsage(
+                            hostId: hostId,
+                            sessionId: sessionId,
+                            blockId: blockId,
+                            agentKind: agentKind,
+                            activeModel: usage.model,
+                            manual: true
+                        )
                         await pollOnce()
                     }
                 } label: {
@@ -3660,17 +3931,8 @@ struct TerminalAgentUsageBar: View {
                 return
             }
             await pollOnce()
-            var agyRetryDone = false
             while !Task.isCancelled {
-                let needsFastAgyRetry = !agyRetryDone
-                    && agentKind == "agy"
-                    && (usage?.quotaWindows.isEmpty ?? true)
-                let delayNs: UInt64 = needsFastAgyRetry
-                    ? 2_400_000_000
-                    : (isWorking ? 2_200_000_000 : 5_500_000_000)
-                if needsFastAgyRetry {
-                    agyRetryDone = true
-                }
+                let delayNs: UInt64 = isWorking ? 2_200_000_000 : 5_500_000_000
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { break }
                 await pollOnce()
@@ -3784,7 +4046,16 @@ struct TerminalAgentUsageHeaderPill: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    guard !isWorking else { return }
                     Task {
+                        _ = await RettyBridge.shared.probeAgentChatUsage(
+                            hostId: hostId,
+                            sessionId: sessionId,
+                            blockId: blockId,
+                            agentKind: agentKind,
+                            activeModel: usage.model,
+                            manual: true
+                        )
                         await pollOnce()
                     }
                 } label: {
@@ -3865,17 +4136,8 @@ struct TerminalAgentUsageHeaderPill: View {
                 return
             }
             await pollOnce()
-            var agyRetryDone = false
             while !Task.isCancelled {
-                let needsFastAgyRetry = !agyRetryDone
-                    && agentKind == "agy"
-                    && (usage?.quotaWindows.isEmpty ?? true)
-                let delayNs: UInt64 = needsFastAgyRetry
-                    ? 2_400_000_000
-                    : (isWorking ? 2_200_000_000 : 5_500_000_000)
-                if needsFastAgyRetry {
-                    agyRetryDone = true
-                }
+                let delayNs: UInt64 = isWorking ? 2_200_000_000 : 5_500_000_000
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { break }
                 await pollOnce()

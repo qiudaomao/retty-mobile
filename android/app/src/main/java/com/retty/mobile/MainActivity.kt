@@ -1,11 +1,15 @@
 package com.retty.mobile
 
+import android.Manifest
+import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -36,6 +40,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.nativebridge.AgentNotificationManager
 import com.retty.mobile.ui.ActionMenuOverlay
 import com.retty.mobile.ui.ActiveShortcutRegistry
 import com.retty.mobile.ui.CompactLevel
@@ -56,9 +61,20 @@ class MainActivity : ComponentActivity() {
     private val viewModel: RettyViewModel by viewModels()
     private var wentToBackground = false
 
+    private val requestNotifPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* Permission granted or denied; AgentNotificationManager checks permission before posting */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleNotificationIntent(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            viewModel.ui.value.agentNotifications &&
+            !AgentNotificationManager.hasPermission(this)
+        ) {
+            requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
         // Observe IME visibility directly on decorView (before Compose consumes insets),
         // so both docked keyboards and floating tablet keyboards (where bottom == 0 while
@@ -103,6 +119,21 @@ class MainActivity : ComponentActivity() {
                 RettyRootScreen(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val hostId = intent?.getStringExtra(AgentNotificationManager.EXTRA_HOST_ID) ?: return
+        val sessionId = intent.getStringExtra(AgentNotificationManager.EXTRA_SESSION_ID) ?: return
+        val windowId = intent.getStringExtra(AgentNotificationManager.EXTRA_WINDOW_ID) ?: return
+        val blockId = intent.getStringExtra(AgentNotificationManager.EXTRA_BLOCK_ID) ?: return
+        intent.removeExtra(AgentNotificationManager.EXTRA_HOST_ID)
+        viewModel.jumpToPaneFromNotification(hostId, sessionId, windowId, blockId)
     }
 
     override fun onStart() {

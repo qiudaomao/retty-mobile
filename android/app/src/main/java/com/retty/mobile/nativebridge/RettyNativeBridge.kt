@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import com.retty.mobile.model.AgentConversationSnapshot
 import com.retty.mobile.model.AgentSessionCandidate
+import com.retty.mobile.model.AgentUsageSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -285,6 +286,27 @@ object RettyNativeBridge {
                 .put("sequence", sequence),
         )
         Unit
+    }
+
+    suspend fun probeAgentChatUsage(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKind: String? = null,
+        activeModel: String? = null,
+        manual: Boolean = true,
+    ): Result<AgentUsageSummary?> = runCatching {
+        val payload = JSONObject()
+            .put("type", "agent_chat_probe_usage")
+            .put("host_id", hostId)
+            .put("session_id", sessionId)
+            .put("block_id", blockId)
+            .put("manual", manual)
+        if (!agentKind.isNullOrBlank()) payload.put("agent_kind", agentKind)
+        if (!activeModel.isNullOrBlank()) payload.put("active_model", activeModel)
+        val valStr = dispatchIo(payload).trim()
+        if (valStr.isBlank() || valStr == "null") return@runCatching null
+        AgentUsageSummary.fromJson(JSONObject(valStr))
     }
 
     suspend fun fetchAgentThumbnail(

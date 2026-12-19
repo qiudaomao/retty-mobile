@@ -228,5 +228,13 @@
 "terminal.input_send" = "发送并回车";
 "terminal.input_insert" = "仅输入不回车";
 "terminal.input_toggle" = "切换终端输入框";
+"settings.agent_notifications" = "Agent 状态通知";
+"settings.agent_notifications_sub" = "当 AI Agent 任务完成或等待审批时发送本地通知";
+"settings.live_activities" = "实时活动 (灵动岛)";
+"settings.live_activities_sub" = "在锁屏和灵动岛实时显示运行中或待审批的 Agent";
+"notify.agent_blocked_title" = "%@ · 等待审批";
+"notify.agent_done_title" = "%@ · 已完成";
+"notify.agent_error_title" = "%@ · 出错";
+"network.reconnecting_toast" = "网络已切换 · 正在重连…";
 "chat.tasks_title" = "任务清单 (%@/%@)";
 "chat.tasks_all_done" = "全部 %@ 项任务已完成";

@@ -810,6 +810,34 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    Toggle(isOn: $vm.agentNotifications) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.agent_notifications", lang: lang))
+                                Text(L10n.tr("settings.agent_notifications_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "bell.badge.fill", color: .red)
+                        }
+                    }
+
+                    if #available(iOS 16.2, *) {
+                        Toggle(isOn: $vm.liveActivitiesEnabled) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.tr("settings.live_activities", lang: lang))
+                                    Text(L10n.tr("settings.live_activities_sub", lang: lang))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                SettingsIconBadge(systemName: "platter.filled.top.iphone", color: .cyan)
+                            }
+                        }
+                    }
+
                     Toggle(isOn: $vm.fitWidthOnPhone) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {

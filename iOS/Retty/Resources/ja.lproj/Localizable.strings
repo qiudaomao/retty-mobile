@@ -228,5 +228,13 @@
 "terminal.input_send" = "送信 (Enter付き)";
 "terminal.input_insert" = "入力のみ (Enterなし)";
 "terminal.input_toggle" = "入力欄を切替";
+"settings.agent_notifications" = "Agent 通知";
+"settings.agent_notifications_sub" = "AI エージェントが完了または承認待ちのときに通知";
+"settings.live_activities" = "ライブアクティビティ";
+"settings.live_activities_sub" = "ロック画面と Dynamic Island に実行中・待機中のエージェントを表示";
+"notify.agent_blocked_title" = "%@ · 承認待ち";
+"notify.agent_done_title" = "%@ · 完了";
+"notify.agent_error_title" = "%@ · エラー";
+"network.reconnecting_toast" = "ネットワーク切替 · 再接続中…";
 "chat.tasks_title" = "タスク (%@/%@)";
 "chat.tasks_all_done" = "全 %@ 件のタスクが完了";

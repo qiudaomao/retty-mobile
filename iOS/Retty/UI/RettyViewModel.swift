@@ -185,8 +185,42 @@ final class RettyViewModel: ObservableObject {
             pushPreferencesToICloudIfNeeded()
         }
     }
+    @Published var agentNotifications: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.agentNotifications") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.agentNotifications")
+    }() {
+        didSet {
+            UserDefaults.standard.set(agentNotifications, forKey: "retty.agentNotifications")
+            if agentNotifications {
+                AgentNotificationManager.shared.requestAuthorizationIfNeeded(forcePrompt: true)
+            }
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var liveActivitiesEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.liveActivitiesEnabled") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.liveActivitiesEnabled")
+    }() {
+        didSet {
+            UserDefaults.standard.set(liveActivitiesEnabled, forKey: "retty.liveActivitiesEnabled")
+            if !liveActivitiesEnabled {
+                AgentLiveActivityManager.shared.endAll(immediate: true)
+            } else {
+                AgentLiveActivityManager.shared.sync(
+                    hosts: workspace.hosts,
+                    enabled: true,
+                    isForeground: !isInBackground
+                )
+            }
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
     private var seededAgentHosts: Set<String> = []
     private var knownPaneAgents: [String: String] = [:]
+    private var knownPaneStates: [String: String] = [:]
+    private var networkMonitor: NetworkMonitor?
+    private var isInBackground: Bool = false
+    private var pendingNetworkReconnect: Bool = false
     @Published var appLanguage: AppLanguage = L10n.currentLanguage {
         didSet {
             L10n.currentLanguage = appLanguage
@@ -489,6 +523,24 @@ final class RettyViewModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             self?.syncWithICloud()
         }
+
+        AgentNotificationManager.shared.installDelegate()
+        AgentNotificationManager.shared.onJumpToPane = { [weak self] hId, sId, wId, bId in
+            self?.jumpToPaneFromNotification(hostId: hId, sessionId: sId, windowId: wId, blockId: bId)
+        }
+        if agentNotifications {
+            AgentNotificationManager.shared.requestAuthorizationIfNeeded()
+        }
+
+        if networkMonitor == nil {
+            let mon = NetworkMonitor { [weak self] in
+                Task { @MainActor in
+                    self?.onNetworkPathChanged()
+                }
+            }
+            mon.start()
+            networkMonitor = mon
+        }
     }
 
     func updateSystemDark(_ dark: Bool) {
@@ -545,11 +597,60 @@ final class RettyViewModel: ObservableObject {
                 } else {
                     knownPaneAgents.removeValue(forKey: k)
                 }
+
+                // Local notifications on blocked / done / error state transitions
+                let curState = meta.statusState
+                let prevState = knownPaneStates[k]
+                if !isFirstLoad && agentNotifications && curState != prevState {
+                    let isBlockedTransition = curState == "blocked"
+                    let isDoneOrErrorTransition = prevState == "working" && (curState == "done" || curState == "error")
+                    if isBlockedTransition || isDoneOrErrorTransition {
+                        let isFocusedVisible = !isInBackground
+                            && selectedHostId == h.id
+                            && focusedBlockId == bid
+                            && (!isCompactFormFactor || !compactNavPath.isEmpty)
+                        if !isFocusedVisible, let located = locatePane(in: h, blockId: bid) {
+                            let agentName: String = {
+                                switch curKind {
+                                case "claude": return "Claude Code"
+                                case "codex": return "Codex"
+                                case "agy": return "Antigravity"
+                                default: return meta.program.isEmpty ? "Agent" : meta.program
+                                }
+                            }()
+                            AgentNotificationManager.shared.postAgentNotification(
+                                hostId: h.id,
+                                sessionId: located.session.sessionId,
+                                windowId: located.pane.windowId,
+                                blockId: bid,
+                                agentName: agentName,
+                                state: curState ?? "done",
+                                sessionLabel: located.session.label,
+                                paneTitle: located.pane.paneTitle,
+                                statusTitle: meta.statusTitle,
+                                statusMsg: meta.statusMsg,
+                                lang: appLanguage
+                            )
+                        }
+                    }
+                }
+                if let curState {
+                    knownPaneStates[k] = curState
+                } else {
+                    knownPaneStates.removeValue(forKey: k)
+                }
             }
             let prefix = "\(h.id)::"
             knownPaneAgents = knownPaneAgents.filter { !$0.key.hasPrefix(prefix) || currentKeys.contains($0.key) }
+            knownPaneStates = knownPaneStates.filter { !$0.key.hasPrefix(prefix) || currentKeys.contains($0.key) }
             seededAgentHosts.insert(h.id)
         }
+
+        AgentLiveActivityManager.shared.sync(
+            hosts: ws.hosts,
+            enabled: liveActivitiesEnabled,
+            isForeground: !isInBackground
+        )
 
         // Attempt to resume the exact host / session / tab / pane from before app close
         if let target = pendingRestore {
@@ -733,6 +834,7 @@ final class RettyViewModel: ObservableObject {
             }
         }
         persistCurrentSelection()
+        AgentNotificationManager.shared.clearForPane(hostId: hostId, blockId: blockId)
         RettyBridge.shared.ensureTerminal(hostId: hostId, sessionId: sessionId, blockId: blockId)
         if windowChanged {
             _ = RettyBridge.shared.dispatch([
@@ -764,6 +866,53 @@ final class RettyViewModel: ObservableObject {
             blockId: item.blockId,
             enterCompactPane: isCompact
         )
+    }
+
+    func jumpToPaneFromNotification(hostId: String, sessionId: String, windowId: String, blockId: String) {
+        waitingSheetOpen = false
+        settingsSheetOpen = false
+        sessionPanesSheetOpen = false
+        actionMenuOpen = false
+        focusPane(
+            hostId: hostId,
+            sessionId: sessionId,
+            windowId: windowId,
+            blockId: blockId,
+            enterCompactPane: true
+        )
+    }
+
+    func handleDeepLinkURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "retty",
+              url.host?.lowercased() == "pane",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = comps.queryItems
+        else { return }
+        let dict = Dictionary(uniqueKeysWithValues: items.compactMap { item in
+            item.value.map { (item.name, $0) }
+        })
+        guard let hostId = dict["host"], !hostId.isEmpty,
+              let blockId = dict["block"], !blockId.isEmpty
+        else { return }
+        var sessionId = dict["session"] ?? ""
+        var windowId = dict["window"] ?? ""
+        if (sessionId.isEmpty || windowId.isEmpty),
+           let h = workspace.hosts.first(where: { $0.id == hostId }),
+           let loc = locatePane(in: h, blockId: blockId) {
+            if sessionId.isEmpty { sessionId = loc.session.sessionId }
+            if windowId.isEmpty { windowId = loc.pane.windowId }
+        }
+        guard !sessionId.isEmpty, !windowId.isEmpty else { return }
+        jumpToPaneFromNotification(hostId: hostId, sessionId: sessionId, windowId: windowId, blockId: blockId)
+    }
+
+    private func locatePane(in host: HostState, blockId: String) -> (session: SessionState, pane: OrderedPaneRef)? {
+        for sess in host.sessions {
+            if let pane = sess.orderedPanes.first(where: { $0.blockId == blockId }) {
+                return (sess, pane)
+            }
+        }
+        return nil
     }
 
     // MARK: - Host & Session Commands
@@ -1297,10 +1446,36 @@ final class RettyViewModel: ObservableObject {
         syncWithICloud()
     }
 
+    func onNetworkPathChanged() {
+        guard !workspace.hosts.isEmpty else { return }
+        if isInBackground && backgroundTaskExpired {
+            pendingNetworkReconnect = true
+            return
+        }
+        for host in workspace.hosts {
+            resetHostDisconnectGrace(hostId: host.id)
+        }
+        _ = RettyBridge.shared.dispatch(["type": "reconnect_all"])
+        if !isInBackground {
+            showToast(L10n.tr("network.reconnecting_toast", lang: appLanguage))
+        }
+        if let h = selectedHostId, let s = selectedSessionId, let b = focusedBlockId {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                RettyBridge.shared.ensureTerminal(hostId: h, sessionId: s, blockId: b)
+            }
+        }
+    }
+
     func onForeground() {
+        isInBackground = false
         endBackgroundKeepAliveTask()
         // Always re-sync system dark/light mode (including brief Control Center toggles where backgroundEnteredAt is nil).
         updateSystemDark(Self.currentSystemDark())
+        AgentLiveActivityManager.shared.sync(
+            hosts: workspace.hosts,
+            enabled: liveActivitiesEnabled,
+            isForeground: true
+        )
         guard let entered = backgroundEnteredAt else {
             // Cold launch or brief Control Center / Face ID `.inactive -> .active` — never disrupt live sockets
             return
@@ -1308,12 +1483,14 @@ final class RettyViewModel: ObservableObject {
         backgroundEnteredAt = nil
         let expired = backgroundTaskExpired
         backgroundTaskExpired = false
+        let networkSwitched = pendingNetworkReconnect
+        pendingNetworkReconnect = false
 
         syncWithICloud()
 
         let elapsed = Date().timeIntervalSince(entered)
-        if expired || elapsed >= 25 {
-            // iOS suspended the process after the background grace window; cleanly rebuild sockets
+        if expired || networkSwitched || elapsed >= 25 {
+            // iOS suspended the process after the background grace window or route changed; cleanly rebuild sockets
             _ = RettyBridge.shared.dispatch(["type": "reconnect_all"])
         } else {
             // Returned while background keep-alive was still active: preserve healthy online connections
@@ -1328,6 +1505,7 @@ final class RettyViewModel: ObservableObject {
     }
 
     func onBackground() {
+        isInBackground = true
         persistCurrentSelection()
         backgroundEnteredAt = Date()
         backgroundTaskExpired = false
@@ -1761,6 +1939,8 @@ final class RettyViewModel: ObservableObject {
             smoothScrolling: smoothScrolling,
             copyOnSelect: copyOnSelect,
             terminalInputField: terminalInputField,
+            agentNotifications: agentNotifications,
+            liveActivitiesEnabled: liveActivitiesEnabled,
             fitWidthOnPhone: fitWidthOnPhone,
             paneIconCutout: paneIconCutout,
             verticalTabs: existingCloud?.verticalTabs ?? verticalTabs,
@@ -1902,6 +2082,12 @@ final class RettyViewModel: ObservableObject {
                 }
                 if let tif = cp.terminalInputField {
                     terminalInputField = tif
+                }
+                if let an = cp.agentNotifications {
+                    agentNotifications = an
+                }
+                if let la = cp.liveActivitiesEnabled {
+                    liveActivitiesEnabled = la
                 }
                 fitWidthOnPhone = cp.fitWidthOnPhone
                 paneIconCutout = cp.paneIconCutout

@@ -24,8 +24,10 @@ import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.WaitingItem
 import com.retty.mobile.model.WindowViewState
 import com.retty.mobile.model.WorkspaceSnapshot
+import com.retty.mobile.nativebridge.AgentNotificationManager
 import com.retty.mobile.nativebridge.DetectedLinkKind
 import com.retty.mobile.nativebridge.DetectedTerminalLink
+import com.retty.mobile.nativebridge.NetworkMonitor
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.security.SshKeyStore
 import com.retty.mobile.update.ApkUpdater
@@ -97,6 +99,7 @@ data class UiState(
     val copyOnSelect: Boolean = true,
     val autoSwitchAgentChat: Boolean = false,
     val terminalInputField: Boolean = false,
+    val agentNotifications: Boolean = true,
     val fitWidthOnPhone: Boolean = true,
     val paneIconCutout: Boolean = true,
     val verticalTabs: Boolean = false,
@@ -216,6 +219,9 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     private var updateJob: Job? = null
     private var pendingRestore: SavedSelectionState? = loadSavedSelection()
     private var backgroundEnteredAtMs: Long? = null
+    private var networkMonitor: NetworkMonitor? = null
+    private var isInBackground: Boolean = false
+    private var pendingNetworkReconnect: Boolean = false
 
     private val _ui = MutableStateFlow(loadInitialUiState(app))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -253,6 +259,15 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+
+        AgentNotificationManager.ensureChannel(app, initial.appLanguage)
+        networkMonitor = NetworkMonitor(app) { onNetworkChanged() }.also { it.start() }
+    }
+
+    override fun onCleared() {
+        networkMonitor?.stop()
+        networkMonitor = null
+        super.onCleared()
     }
 
     private var isCompactFormFactor: Boolean = (app.resources.configuration.smallestScreenWidthDp < 600)
@@ -303,6 +318,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
             autoSwitchAgentChat = prefs.getBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, false),
             terminalInputField = prefs.getBoolean(KEY_TERMINAL_INPUT_FIELD, false),
+            agentNotifications = prefs.getBoolean(KEY_AGENT_NOTIFICATIONS, true),
             fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
             paneIconCutout = prefs.getBoolean(KEY_PANE_CUTOUT, true),
             verticalTabs = readVerticalTabsPref(),
@@ -561,11 +577,19 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         setTerminalInputField(!_ui.value.terminalInputField)
     }
 
+    fun setAgentNotifications(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AGENT_NOTIFICATIONS, enabled).apply()
+        _ui.update { it.copy(agentNotifications = enabled) }
+    }
+
     private val seededAgentHosts = mutableSetOf<String>()
     private val knownPaneAgents = mutableMapOf<String, String>()
+    private val knownPaneStates = mutableMapOf<String, String?>()
 
     private fun reconcileAutoSwitchAgentChat(hosts: List<HostState>) {
-        val autoEnabled = _ui.value.autoSwitchAgentChat
+        val curUi = _ui.value
+        val autoEnabled = curUi.autoSwitchAgentChat
+        val notifyEnabled = curUi.agentNotifications
         for (h in hosts) {
             if (h.status != "online") continue
             val isFirstLoad = h.id !in seededAgentHosts
@@ -589,11 +613,60 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     knownPaneAgents.remove(k)
                 }
+
+                // Detect agent blocked / done / error state transitions for local notifications
+                val curState = meta.statusState
+                val prevState = knownPaneStates[k]
+                if (!isFirstLoad && notifyEnabled && curState != prevState) {
+                    val isBlockedTransition = curState == "blocked"
+                    val isDoneOrErrorTransition = prevState == "working" && (curState == "done" || curState == "error")
+                    if (isBlockedTransition || isDoneOrErrorTransition) {
+                        val isFocusedVisible = !isInBackground &&
+                            curUi.selectedHostId == h.id &&
+                            curUi.focusedBlockId == bid &&
+                            (!isCompactFormFactor || curUi.compactLevel == CompactLevel.PANE_PAGER)
+                        if (!isFocusedVisible) {
+                            val located = locatePane(h, bid)
+                            if (located != null) {
+                                val agentName = when (curKind) {
+                                    "claude" -> "Claude Code"
+                                    "codex" -> "Codex"
+                                    "agy" -> "Antigravity"
+                                    else -> meta.program.ifBlank { "Agent" }
+                                }
+                                AgentNotificationManager.postAgentNotification(
+                                    context = getApplication(),
+                                    hostId = h.id,
+                                    sessionId = located.first.sessionId,
+                                    windowId = located.second.windowId,
+                                    blockId = bid,
+                                    agentName = agentName,
+                                    state = curState ?: "done",
+                                    sessionLabel = located.first.label,
+                                    paneTitle = located.second.paneTitle,
+                                    statusTitle = meta.statusTitle,
+                                    statusMsg = meta.statusMsg,
+                                    lang = curUi.appLanguage,
+                                )
+                            }
+                        }
+                    }
+                }
+                knownPaneStates[k] = curState
             }
             val prefix = "${h.id}::"
             knownPaneAgents.keys.removeAll { it.startsWith(prefix) && it !in currentKeys }
+            knownPaneStates.keys.removeAll { it.startsWith(prefix) && it !in currentKeys }
             seededAgentHosts.add(h.id)
         }
+    }
+
+    private fun locatePane(host: HostState, blockId: String): Pair<SessionState, OrderedPaneRef>? {
+        for (sess in host.sessions) {
+            val pane = sess.orderedPanes.firstOrNull { it.blockId == blockId }
+            if (pane != null) return sess to pane
+        }
+        return null
     }
 
     fun setFitWidthOnPhone(enabled: Boolean) {
@@ -827,6 +900,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         }
         persistSelection(_ui.value)
         markSeen(hostId, blockId)
+        AgentNotificationManager.cancelForPane(getApplication(), hostId, blockId)
         dispatch(
             JSONObject()
                 .put("type", "focus_block")
@@ -841,6 +915,18 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         focusPane(item.hostId, item.sessionId, item.windowId, item.blockId, enterCompactPane = isCompact)
     }
 
+    fun jumpToPaneFromNotification(hostId: String, sessionId: String, windowId: String, blockId: String) {
+        _ui.update {
+            it.copy(
+                showWaitingSheet = false,
+                showSettingsSheet = false,
+                showSessionPanesSheet = false,
+                actionMenuOpen = false,
+            )
+        }
+        focusPane(hostId, sessionId, windowId, blockId, enterCompactPane = true)
+    }
+
     fun markSeen(hostId: String, blockId: String) {
         dispatch(
             JSONObject()
@@ -850,13 +936,35 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    // Background / Foreground lifecycle with smart reconnect grace
+    // Background / Foreground lifecycle with smart reconnect grace + instant network-switch recovery
+    fun onNetworkChanged() {
+        val cur = _ui.value
+        if (cur.workspace.hosts.isEmpty()) return
+        if (isInBackground) {
+            pendingNetworkReconnect = true
+            return
+        }
+        reconnectAllOnForeground()
+        showToast(L10n.tr("network.reconnecting_toast", cur.appLanguage))
+        val h = cur.selectedHostId
+        val s = cur.selectedSessionId
+        val b = cur.focusedBlockId
+        if (h != null && s != null && b != null) {
+            viewModelScope.launch {
+                delay(650L)
+                RettyNativeBridge.nativeEnsureTerminal(h, s, b)
+            }
+        }
+    }
+
     fun onBackground() {
+        isInBackground = true
         backgroundEnteredAtMs = System.currentTimeMillis()
         persistSelection(_ui.value)
     }
 
     fun onForeground() {
+        isInBackground = false
         // Re-sync system dark/light mode in case the user toggled it while backgrounded
         updateSystemDark(isSystemDark(getApplication()))
 
@@ -870,9 +978,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
 
         val leftAt = backgroundEnteredAtMs
         backgroundEnteredAtMs = null
+        val networkSwitched = pendingNetworkReconnect
+        pendingNetworkReconnect = false
         val elapsed = if (leftAt != null) System.currentTimeMillis() - leftAt else Long.MAX_VALUE
         val hosts = _ui.value.workspace.hosts
-        if (elapsed < QUICK_SWITCH_GRACE_MS) {
+        if (!networkSwitched && elapsed < QUICK_SWITCH_GRACE_MS) {
             // Preserve healthy online connections; only reconnect dropped hosts
             val dropped = hosts.filter { it.status != "online" }
             if (dropped.isNotEmpty()) {
@@ -1868,6 +1978,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_COPY_ON_SELECT = "copy_on_select"
         private const val KEY_AUTO_SWITCH_AGENT_CHAT = "auto_switch_agent_chat"
         private const val KEY_TERMINAL_INPUT_FIELD = "terminal_input_field"
+        private const val KEY_AGENT_NOTIFICATIONS = "agent_notifications"
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"
         private const val KEY_PANE_CUTOUT = "pane_icon_cutout"
         private const val KEY_VERTICAL_TABS = "vertical_tabs"

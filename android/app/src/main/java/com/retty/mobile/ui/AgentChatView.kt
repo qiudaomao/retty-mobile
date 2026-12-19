@@ -125,6 +125,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.retty.mobile.model.AgentApprovalOption
 import com.retty.mobile.model.AgentConversationSnapshot
 import com.retty.mobile.model.AgentImageRef
 import com.retty.mobile.model.AgentSessionCandidate
@@ -243,7 +244,7 @@ fun AgentChatView(
     val thumbBitmaps = remember(paneKey) { mutableStateMapOf<String, Bitmap>() }
     val inFlightThumbs = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
 
-    val statusState = blockMeta?.statusState ?: pane.statusState
+    val statusState = if (blockMeta != null) blockMeta.statusState else pane.statusState
     val isWorking = statusState == "working"
     val isBlocked = statusState == "blocked"
     val isAgentBusy = isWorking || isBlocked
@@ -433,21 +434,85 @@ fun AgentChatView(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri -> if (uri != null) stageUri(uri) }
 
-    // Ensure underlying terminal stream is attached + adaptive live polling
+    // Ensure underlying terminal stream is attached + event-driven push streaming via terminalDirty
     LaunchedEffect(paneKey, isActive) {
         RettyNativeBridge.nativeEnsureTerminal(pane.hostId, pane.sessionId, pane.blockId)
         if (!isActive) return@LaunchedEffect
         performRefresh(forceReload = false, initial = snapshot == null)
-        while (isActive) {
-            val inBurst = System.currentTimeMillis() < burstUntilMs || pendingPrompts.isNotEmpty()
-            val delayMs = when {
-                inlineVtOpen -> 350L
-                inBurst -> 500L
-                isWorking || isBlocked -> 850L
-                else -> 3_000L
+
+        // Push subscriber: react within ~180ms to live PTY dirty events for this pane
+        var pendingDirtyJob: kotlinx.coroutines.Job? = null
+        val dirtyCollector = launch {
+            RettyNativeBridge.terminalDirty.collect { ev ->
+                if (ev.hostId == pane.hostId && ev.blockId == pane.blockId) {
+                    if (pendingDirtyJob?.isActive != true) {
+                        pendingDirtyJob = launch {
+                            delay(if (inlineVtOpen) 120L else 180L)
+                            performRefresh(forceReload = false, initial = false)
+                        }
+                    }
+                }
             }
-            delay(delayMs)
+        }
+
+        // Gentle fallback safety heartbeat (15s idle, 1.5s–2.5s active/burst)
+        try {
+            while (isActive) {
+                val inBurst = System.currentTimeMillis() < burstUntilMs || pendingPrompts.isNotEmpty()
+                val delayMs = when {
+                    inlineVtOpen -> 600L
+                    inBurst -> 1_500L
+                    isWorking || isBlocked -> 2_500L
+                    else -> 15_000L
+                }
+                delay(delayMs)
+                performRefresh(forceReload = false, initial = false)
+            }
+        } finally {
+            dirtyCollector.cancel()
+            pendingDirtyJob?.cancel()
+        }
+    }
+
+    // Immediate refresh when BlockMeta statusState transitions (e.g. working -> blocked / done)
+    LaunchedEffect(paneKey, statusState, isActive) {
+        if (isActive && snapshot != null) {
             performRefresh(forceReload = false, initial = false)
+        }
+    }
+
+    // Track whether this client initiated the current turn so post-turn `/usage` runs cleanly.
+    var sentPromptThisTurn by remember(paneKey) { mutableStateOf(false) }
+    var wasBusyForUsage by remember(paneKey) { mutableStateOf(isAgentBusy) }
+    val latestActiveAgentKey by rememberUpdatedState(snapshot?.agent ?: agentKindHint ?: "")
+    val latestIsBusyForUsage by rememberUpdatedState(isAgentBusy)
+    val latestIsSendingForUsage by rememberUpdatedState(isSending)
+
+    // After an Antigravity conversation turn settles to idle in Chat mode, run inner `/usage`
+    // once inside the pane PTY to refresh 5h/7d quota without any external CLI polling.
+    LaunchedEffect(paneKey, isAgentBusy, isActive) {
+        val prevBusy = wasBusyForUsage
+        wasBusyForUsage = isAgentBusy
+        if (prevBusy && !isAgentBusy && isActive && latestActiveAgentKey == "agy") {
+            val initiatedHere = sentPromptThisTurn
+            sentPromptThisTurn = false
+            delay(if (initiatedHere) 1_100L else 3_200L)
+            if (!latestIsBusyForUsage &&
+                !latestIsSendingForUsage &&
+                queuedMessages.isEmpty() &&
+                pendingPrompts.isEmpty() &&
+                latestActiveAgentKey == "agy"
+            ) {
+                RettyNativeBridge.probeAgentChatUsage(
+                    hostId = pane.hostId,
+                    sessionId = pane.sessionId,
+                    blockId = pane.blockId,
+                    agentKind = "agy",
+                    activeModel = snapshot?.model ?: snapshot?.usage?.model,
+                    manual = false,
+                )
+                performRefresh(forceReload = true, initial = false)
+            }
         }
     }
 
@@ -492,6 +557,7 @@ fun AgentChatView(
             pendingPrompts.clear()
             burstUntilMs = System.currentTimeMillis() + 12_000L
         } else {
+            sentPromptThisTurn = true
             pendingPrompts.add(
                 PendingUserPrompt(
                     text = text,
@@ -553,7 +619,7 @@ fun AgentChatView(
             pendingAttachments.clear()
         }
         val slashInfo = if (staged.isEmpty()) AgentSlashCommand.classify(text) else null
-        if (slashInfo == null && (isAgentBusy || queuedMessages.isNotEmpty())) {
+        if (slashInfo == null && (isAgentBusy || pendingPrompts.isNotEmpty() || queuedMessages.isNotEmpty())) {
             queuedMessages.add(QueuedUserMessage(text = text, attachments = staged))
             return
         }
@@ -583,10 +649,12 @@ fun AgentChatView(
         dispatchPromptNow(item.text, item.attachments)
     }
 
-    LaunchedEffect(isAgentBusy, isSending, queuedMessages.size) {
-        if (!isAgentBusy && !isSending && queuedMessages.isNotEmpty()) {
-            delay(400L)
-            if (!isAgentBusy && !isSending && queuedMessages.isNotEmpty()) {
+    val latestAgentBusy by rememberUpdatedState(isAgentBusy)
+    val latestSending by rememberUpdatedState(isSending)
+    LaunchedEffect(isActive, isAgentBusy, isSending, pendingPrompts.size, queuedMessages.size) {
+        if (isActive && !isAgentBusy && !isSending && pendingPrompts.isEmpty() && queuedMessages.isNotEmpty()) {
+            delay(650L)
+            if (!latestAgentBusy && !latestSending && pendingPrompts.isEmpty() && queuedMessages.isNotEmpty()) {
                 val next = queuedMessages.removeAt(0)
                 dispatchPromptNow(next.text, next.attachments)
             }
@@ -692,59 +760,158 @@ fun AgentChatView(
             .fillMaxSize()
             .background(rgbColor(theme.paneBg)),
     ) {
-        // 1. Blocked / Permission Prompt Banner with Live Terminal Preview + 1-Tap Quick Actions
+        // 1. Blocked / Structured Permission & Diff Approval Card
         if (isBlocked) {
+            val approval = snapshot?.pendingApproval
             val tailLines = snapshot?.liveTailLines.orEmpty()
+            val toolBadge = approval?.toolName ?: L10n.tr("chat.waiting_approval", lang)
+            val headline = approval?.summary
+                ?: blockMeta?.statusTitle
+                ?: L10n.tr("chat.waiting_approval", lang)
+            val filePath = approval?.filePath?.takeIf { it.isNotBlank() && it != headline }
+            val cmdPreview = approval?.commandPreview?.takeIf { it.isNotBlank() }
+            val diffPreview = approval?.diffPreview?.takeIf { it.isNotBlank() }
+            val showFallbackTail = cmdPreview == null && diffPreview == null && tailLines.isNotEmpty()
+            val options = approval?.options?.takeIf { it.isNotEmpty() } ?: listOf(
+                AgentApprovalOption(L10n.tr("chat.quick_confirm", lang), "enter", "approve"),
+                AgentApprovalOption(L10n.tr("chat.quick_yes", lang), "yes", "allow_session"),
+                AgentApprovalOption(L10n.tr("chat.quick_no", lang), "no", "reject"),
+                AgentApprovalOption("Esc", "esc", "neutral"),
+            )
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.14f else 0.10f))
+                    .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.13f else 0.09f))
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Warning,
                         contentDescription = null,
                         tint = rgbColor(theme.blocked),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = blockMeta?.statusTitle ?: L10n.tr("chat.waiting_approval", lang),
-                            color = rgbColor(theme.text),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val msg = blockMeta?.statusMsg
-                        if (!msg.isNullOrBlank()) {
-                            Text(
-                                text = msg,
-                                color = rgbColor(theme.textDim),
-                                fontSize = 11.5.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = toolBadge,
+                        color = rgbColor(theme.blocked),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.24f else 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                    Text(
+                        text = headline,
+                        color = rgbColor(theme.text),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     Text(
                         text = L10n.tr("chat.open_terminal", lang),
                         color = rgbColor(theme.text),
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f))
                             .clickable { onSwitchToTerminal() }
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                            .padding(horizontal = 9.dp, vertical = 4.5.dp),
                     )
                 }
 
-                if (tailLines.isNotEmpty()) {
+                if (filePath != null) {
+                    Text(
+                        text = filePath,
+                        color = rgbColor(theme.textDim),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (cmdPreview != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(rgbColor(theme.paneBg).copy(alpha = 0.84f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .fillMaxHeight()
+                                .background(rgbColor(theme.blocked)),
+                        )
+                        Text(
+                            text = "$ $cmdPreview",
+                            color = rgbColor(theme.text),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                if (diffPreview != null) {
+                    val diffLines = remember(diffPreview) { diffPreview.lines().take(22) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 155.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(rgbColor(theme.paneBg).copy(alpha = 0.86f))
+                            .border(0.6.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(8.dp))
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp),
+                    ) {
+                        diffLines.forEach { line ->
+                            val isAdd = line.startsWith("+") && !line.startsWith("+++")
+                            val isDel = line.startsWith("-") && !line.startsWith("---")
+                            val isHunk = line.startsWith("@@")
+                            val fg = when {
+                                isAdd -> rgbColor(theme.online)
+                                isDel -> rgbColor(theme.error)
+                                isHunk -> rgbColor(theme.accent)
+                                else -> rgbColor(theme.textDim)
+                            }
+                            val bg = when {
+                                isAdd -> rgbColor(theme.online).copy(alpha = if (theme.dark) 0.16f else 0.12f)
+                                isDel -> rgbColor(theme.error).copy(alpha = if (theme.dark) 0.16f else 0.12f)
+                                isHunk -> rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.12f else 0.08f)
+                                else -> Color.Transparent
+                            }
+                            Text(
+                                text = line,
+                                color = fg,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(bg)
+                                    .padding(horizontal = 7.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (showFallbackTail) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -766,35 +933,27 @@ fun AgentChatView(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    QuickActionPill(
-                        title = L10n.tr("chat.quick_confirm", lang),
-                        icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                        tint = rgbColor(theme.online),
-                        filled = true,
-                        dark = theme.dark,
-                    ) { sendQuickInput("enter") }
-                    QuickActionPill(
-                        title = L10n.tr("chat.quick_yes", lang),
-                        icon = Icons.Rounded.Check,
-                        tint = rgbColor(theme.accent),
-                        filled = false,
-                        dark = theme.dark,
-                    ) { sendQuickInput("yes") }
-                    QuickActionPill(
-                        title = L10n.tr("chat.quick_no", lang),
-                        icon = Icons.Rounded.Close,
-                        tint = rgbColor(theme.error),
-                        filled = false,
-                        dark = theme.dark,
-                    ) { sendQuickInput("no") }
-                    QuickActionPill(
-                        title = "Esc",
-                        icon = null,
-                        tint = rgbColor(theme.textDim),
-                        filled = false,
-                        dark = theme.dark,
-                    ) { sendQuickInput("esc") }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    options.forEach { opt ->
+                        val (tint, filled, icon) = when (opt.style) {
+                            "approve" -> Triple(rgbColor(theme.online), true, Icons.Rounded.Check)
+                            "allow_session" -> Triple(rgbColor(theme.accent), false, Icons.Rounded.CheckCircle)
+                            "reject" -> Triple(rgbColor(theme.error), false, Icons.Rounded.Close)
+                            else -> Triple(rgbColor(theme.textDim), false, null)
+                        }
+                        QuickActionPill(
+                            title = opt.label,
+                            icon = icon,
+                            tint = tint,
+                            filled = filled,
+                            dark = theme.dark,
+                        ) { sendQuickInput(opt.inputSeq) }
+                    }
                 }
             }
             HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.blocked).copy(alpha = 0.35f))
@@ -1772,7 +1931,21 @@ fun AgentChatView(
                 usage = usageSummary,
                 usageCmdHint = usageCmd,
                 theme = theme,
-                onTap = { scope.launch { performRefresh(forceReload = true, initial = false) } },
+                onTap = {
+                    if (!isAgentBusy) {
+                        scope.launch {
+                            RettyNativeBridge.probeAgentChatUsage(
+                                hostId = pane.hostId,
+                                sessionId = pane.sessionId,
+                                blockId = pane.blockId,
+                                agentKind = activeAgentKey.ifEmpty { agentKindHint },
+                                activeModel = snapshot?.model ?: usageSummary.model,
+                                manual = true,
+                            )
+                            performRefresh(forceReload = true, initial = false)
+                        }
+                    }
+                },
             )
         }
     }
@@ -3637,19 +3810,8 @@ fun TerminalAgentUsageBar(
         TerminalAgentUsageCache.get(hostId, blockId)?.let { usage = it }
         if (!isActive) return@LaunchedEffect
         pollOnce()
-        var agyRetryDone = false
         while (true) {
-            val needsFastAgyRetry = !agyRetryDone &&
-                agentKind == "agy" &&
-                (usage?.quotaWindows.isNullOrEmpty())
-            val delayMs = when {
-                needsFastAgyRetry -> {
-                    agyRetryDone = true
-                    2_400L
-                }
-                latestIsWorking -> 2_200L
-                else -> 5_500L
-            }
+            val delayMs = if (latestIsWorking) 2_200L else 5_500L
             delay(delayMs)
             pollOnce()
         }
@@ -3681,8 +3843,18 @@ fun TerminalAgentUsageBar(
                     usageCmdHint = usageCmd,
                     theme = theme,
                     onTap = {
-                        scope.launch {
-                            pollOnce()
+                        if (!latestIsWorking) {
+                            scope.launch {
+                                RettyNativeBridge.probeAgentChatUsage(
+                                    hostId = hostId,
+                                    sessionId = sessionId,
+                                    blockId = blockId,
+                                    agentKind = agentKind,
+                                    activeModel = currentUsage.model,
+                                    manual = true,
+                                )
+                                pollOnce()
+                            }
                         }
                     },
                 )
@@ -3739,20 +3911,8 @@ fun TerminalAgentUsageHeaderPill(
             return@LaunchedEffect
         }
         pollOnce()
-        var agyRetryDone = false
         while (true) {
-            val cur = TerminalAgentUsageCache.get(hostId, blockId)
-            val needsFastAgyRetry = !agyRetryDone &&
-                agentKind == "agy" &&
-                (cur?.quotaWindows.isNullOrEmpty())
-            val delayMs = when {
-                needsFastAgyRetry -> {
-                    agyRetryDone = true
-                    2_400L
-                }
-                latestIsWorking -> 2_200L
-                else -> 5_500L
-            }
+            val delayMs = if (latestIsWorking) 2_200L else 5_500L
             delay(delayMs)
             pollOnce()
         }
@@ -3807,8 +3967,18 @@ fun TerminalAgentUsageHeaderPill(
                 .clip(RoundedCornerShape(5.5.dp))
                 .background(pillBg)
                 .clickable {
-                    scope.launch {
-                        pollOnce()
+                    if (!latestIsWorking) {
+                        scope.launch {
+                            RettyNativeBridge.probeAgentChatUsage(
+                                hostId = hostId,
+                                sessionId = sessionId,
+                                blockId = blockId,
+                                agentKind = agentKind,
+                                activeModel = currentUsage.model,
+                                manual = true,
+                            )
+                            pollOnce()
+                        }
                     }
                 }
                 .padding(horizontal = 5.5.dp, vertical = if (rowCount >= 3) 1.dp else 2.dp),

@@ -7,12 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		05CF6763C979E6741B28F781 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4C8A54298474C0A19089B261 /* WidgetKit.framework */; };
+		07B34EC9183BBEDD352100D7 /* RettyAgentLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B908C6CF80FCD7A28E1E7EF /* RettyAgentLiveActivity.swift */; };
 		0A39EC5258B36609D678D96B /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C894B460B674AE2467BE642 /* AgentChatView.swift */; };
+		0BAF2CCF06117EFB6853BD06 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D289B4F22F706CC4E0F21E32 /* Network.framework */; };
 		0BDC9869A43EB926E2B5523D /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FFBC66105FB2055562D9A09E /* Security.framework */; };
 		10938C75B1D923588DAB7BEF /* JetBrainsMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = F1E700CE697E8909F08A1B41 /* JetBrainsMono-Regular.ttf */; };
 		10DE959E71EDB255EF650484 /* en.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 42FF2261B05D63DE261C9868 /* en.lproj */; };
 		1243315B09B7D61FFD160347 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A079D687F008772B12A493BE /* Assets.xcassets */; };
 		17B2A9AED8248A2FED80A84E /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3C64C990829245F11AE4D400 /* CoreGraphics.framework */; };
+		1BD476D1FF682A0043FAA6B6 /* RettyAgentActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD1D64F4449125EAF54599EC /* RettyAgentActivityAttributes.swift */; };
 		24200FCC66D01A3E10A6FCC7 /* ICloudSyncManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD7AB12ABB9DE274963C6BC6 /* ICloudSyncManager.swift */; };
 		29FB84CF678854A7D832C2FB /* CoreText.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1CCB12A9F72ED4F65E4D5C99 /* CoreText.framework */; };
 		2A275E4426509FCA70E7E652 /* RettyIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14A9EF7ACB1F7B03B106853 /* RettyIcons.swift */; };
@@ -21,23 +25,32 @@
 		4D3337FB3921A1FAD19B12EB /* TerminalFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED5F64DB0838964DC9333EF2 /* TerminalFrame.swift */; };
 		507791501175DA670A905DA0 /* AgentChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2846B240B0521271BA178F /* AgentChatModels.swift */; };
 		5269EB5B56AC6BE3F50CAFA2 /* TabletWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDB04997890399C0DDD5F381 /* TabletWorkspaceView.swift */; };
+		52C77A0B29B6FDF076C8F2B2 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8E20A20635BF34F67B842BB6 /* UserNotifications.framework */; };
 		5451C0DF35A444F74A817A81 /* JetBrainsMono-BoldItalic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 6147DB8E9883320E6C69D5D1 /* JetBrainsMono-BoldItalic.ttf */; };
 		603E103837F38D75C44D63F9 /* ko.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 199B465C8B5A73F8EF02DF69 /* ko.lproj */; };
+		605A2A253EB272A5AF441E6F /* AgentNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBE31CD4847BD7C4503DD7B5 /* AgentNotificationManager.swift */; };
 		643F2DC01CA578189D813255 /* GlyphCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649AA9D6407D4DD89916931B /* GlyphCardView.swift */; };
+		6A7A010E0F1706BE7C23A03B /* RettyAgentActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD1D64F4449125EAF54599EC /* RettyAgentActivityAttributes.swift */; };
 		6E7B56711A5739AC0C41AAF5 /* RettyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24E70575248F12ABFE90CBA4 /* RettyApp.swift */; };
+		70F67C0E1CFAE4C4F115AC48 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E639F820F542E7543F4D7242 /* NetworkMonitor.swift */; };
 		7342C846711987F8C597C87A /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3359F6322B0AB66D1B8EDBC7 /* SidebarView.swift */; };
+		73C2FA7737025D99E9D7B667 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6E575DEC59BFA7A290B553FC /* ActivityKit.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 		74D95225FD725F455D73AC2E /* WorkspaceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99E2EC0D8854370F22B0DFFE /* WorkspaceModels.swift */; };
 		789B4B254D47DFF50B570D23 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B3FD7270D68C1DE808A07BA6 /* QuartzCore.framework */; };
 		7F412FBE8660A7EE46C9D392 /* ja.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 4CAAA1899BA0059F3E03DDE9 /* ja.lproj */; };
 		8899B958C366B55E0DF799AC /* PaneEffectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B525CEE1A905E99419C5923F /* PaneEffectsView.swift */; };
+		8D7146AF3843B00F07FF1C31 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6E575DEC59BFA7A290B553FC /* ActivityKit.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 		92001DCA0501FE405A9289B5 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 0F694C5948851751D08212B2 /* PrivacyInfo.xcprivacy */; };
 		94D4756433ED5840FEE92388 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D55D18BC3FDA8DCC56CADB8C /* UIKit.framework */; };
 		9633179E041EE1D520E80BF1 /* ActionMenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281F8C14D8CCEA731AA63202 /* ActionMenuView.swift */; };
+		981908A2B9CB1F7C75708DCF /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B9277BE12E678B5B03003535 /* SwiftUI.framework */; };
 		ABDDCF504F06468EE172664E /* zh-Hans.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 22C7DC4AD971CEA6882B2819 /* zh-Hans.lproj */; };
 		ACB61CD81EF09359D8CAC66C /* ShortcutStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4309D0571B6E0393D3870A25 /* ShortcutStore.swift */; };
 		B21204CB7D8ADBA69AA6F84C /* JetBrainsMono-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E6560A42348E24DA04D1F55C /* JetBrainsMono-Italic.ttf */; };
+		B39204FC5BBA8A8EA87E0067 /* AgentLiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0AA817C83E159A2ACE91E66 /* AgentLiveActivityManager.swift */; };
 		B987FEDA5ECBE07D9DBF6A8A /* RettyCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = FA9274132CC462F519DAA557 /* RettyCore.xcframework */; };
 		BBE63A572E4BE600F3EA3AB0 /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE5D81D1DD7DBCDDFDCC3B36 /* Localization.swift */; };
+		C43D67720E5E19B98C01251C /* RettyWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 21C1696066067668E4815BAA /* RettyWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C6AB75090BDD69BDD2548865 /* ModalsAndSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12D485C78806135B657670A1 /* ModalsAndSheets.swift */; };
 		CA2686D467FB134EF1F633D0 /* TerminalSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C946C8033E657D748A31070 /* TerminalSurfaceView.swift */; };
 		E4AA1B2DB911A351F912440A /* PhonePanePagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E418B4CA60FFAF822E810498 /* PhonePanePagerView.swift */; };
@@ -46,25 +59,54 @@
 		F9F960BD67EE5D732467E28C /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFC82C0905C2392EB6A7BAC2 /* KeychainStore.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		BE953857FBBEBD2E4D19D48C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 35ED239A55883A5BFF02E64C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 280C71E4F5D96785F56C619E;
+			remoteInfo = RettyWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		0BE0BF0953220796AADDB29E /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				C43D67720E5E19B98C01251C /* RettyWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		0F694C5948851751D08212B2 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		12D485C78806135B657670A1 /* ModalsAndSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModalsAndSheets.swift; sourceTree = "<group>"; };
 		1631FE1D18B8B702F3FD5DFE /* RettyViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RettyViewModel.swift; sourceTree = "<group>"; };
 		199B465C8B5A73F8EF02DF69 /* ko.lproj */ = {isa = PBXFileReference; path = ko.lproj; sourceTree = "<group>"; };
 		1CCB12A9F72ED4F65E4D5C99 /* CoreText.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreText.framework; path = System/Library/Frameworks/CoreText.framework; sourceTree = SDKROOT; };
+		21C1696066067668E4815BAA /* RettyWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RettyWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		22C7DC4AD971CEA6882B2819 /* zh-Hans.lproj */ = {isa = PBXFileReference; path = "zh-Hans.lproj"; sourceTree = "<group>"; };
 		24E70575248F12ABFE90CBA4 /* RettyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RettyApp.swift; sourceTree = "<group>"; };
 		281F8C14D8CCEA731AA63202 /* ActionMenuView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActionMenuView.swift; sourceTree = "<group>"; };
+		2B908C6CF80FCD7A28E1E7EF /* RettyAgentLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RettyAgentLiveActivity.swift; sourceTree = "<group>"; };
 		3359F6322B0AB66D1B8EDBC7 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		3C64C990829245F11AE4D400 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
 		3C894B460B674AE2467BE642 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentChatView.swift; sourceTree = "<group>"; };
 		3DF0380E9CB3D629504BACFE /* JetBrainsMono-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMono-Bold.ttf"; sourceTree = "<group>"; };
 		42FF2261B05D63DE261C9868 /* en.lproj */ = {isa = PBXFileReference; path = en.lproj; sourceTree = "<group>"; };
 		4309D0571B6E0393D3870A25 /* ShortcutStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutStore.swift; sourceTree = "<group>"; };
+		4C8A54298474C0A19089B261 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		4CAAA1899BA0059F3E03DDE9 /* ja.lproj */ = {isa = PBXFileReference; path = ja.lproj; sourceTree = "<group>"; };
 		6147DB8E9883320E6C69D5D1 /* JetBrainsMono-BoldItalic.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMono-BoldItalic.ttf"; sourceTree = "<group>"; };
 		649AA9D6407D4DD89916931B /* GlyphCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlyphCardView.swift; sourceTree = "<group>"; };
+		6E575DEC59BFA7A290B553FC /* ActivityKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; path = System/Library/Frameworks/ActivityKit.framework; sourceTree = SDKROOT; };
 		8C946C8033E657D748A31070 /* TerminalSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceView.swift; sourceTree = "<group>"; };
+		8E20A20635BF34F67B842BB6 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		99E2EC0D8854370F22B0DFFE /* WorkspaceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModels.swift; sourceTree = "<group>"; };
 		A079D687F008772B12A493BE /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A14A9EF7ACB1F7B03B106853 /* RettyIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RettyIcons.swift; sourceTree = "<group>"; };
@@ -72,12 +114,19 @@
 		AF78EDCBEABD019303343509 /* RettyBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RettyBridge.swift; sourceTree = "<group>"; };
 		B3FD7270D68C1DE808A07BA6 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		B525CEE1A905E99419C5923F /* PaneEffectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneEffectsView.swift; sourceTree = "<group>"; };
+		B9277BE12E678B5B03003535 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		BDB04997890399C0DDD5F381 /* TabletWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletWorkspaceView.swift; sourceTree = "<group>"; };
+		CD1D64F4449125EAF54599EC /* RettyAgentActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RettyAgentActivityAttributes.swift; sourceTree = "<group>"; };
 		CE5D81D1DD7DBCDDFDCC3B36 /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
+		D289B4F22F706CC4E0F21E32 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
 		D2E28061BC7D15762D3988DB /* Glyphs */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Glyphs; path = Retty/Resources/Glyphs; sourceTree = SOURCE_ROOT; };
 		D55D18BC3FDA8DCC56CADB8C /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		DBE31CD4847BD7C4503DD7B5 /* AgentNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNotificationManager.swift; sourceTree = "<group>"; };
 		DFC82C0905C2392EB6A7BAC2 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		E0AA817C83E159A2ACE91E66 /* AgentLiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentLiveActivityManager.swift; sourceTree = "<group>"; };
+		E0C96E2964C87D3BA4D8D070 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		E418B4CA60FFAF822E810498 /* PhonePanePagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePanePagerView.swift; sourceTree = "<group>"; };
+		E639F820F542E7543F4D7242 /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
 		E6560A42348E24DA04D1F55C /* JetBrainsMono-Italic.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMono-Italic.ttf"; sourceTree = "<group>"; };
 		EC9AB60A04DABC25A5987700 /* Retty.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Retty.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED5F64DB0838964DC9333EF2 /* TerminalFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalFrame.swift; sourceTree = "<group>"; };
@@ -88,6 +137,16 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		4F94DE4827153FB65D226B61 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				05CF6763C979E6741B28F781 /* WidgetKit.framework in Frameworks */,
+				981908A2B9CB1F7C75708DCF /* SwiftUI.framework in Frameworks */,
+				8D7146AF3843B00F07FF1C31 /* ActivityKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B93342D440E4A4649034FA05 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -98,6 +157,9 @@
 				17B2A9AED8248A2FED80A84E /* CoreGraphics.framework in Frameworks */,
 				789B4B254D47DFF50B570D23 /* QuartzCore.framework in Frameworks */,
 				94D4756433ED5840FEE92388 /* UIKit.framework in Frameworks */,
+				0BAF2CCF06117EFB6853BD06 /* Network.framework in Frameworks */,
+				52C77A0B29B6FDF076C8F2B2 /* UserNotifications.framework in Frameworks */,
+				73C2FA7737025D99E9D7B667 /* ActivityKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -120,8 +182,11 @@
 			isa = PBXGroup;
 			children = (
 				FD2846B240B0521271BA178F /* AgentChatModels.swift */,
+				E0AA817C83E159A2ACE91E66 /* AgentLiveActivityManager.swift */,
+				DBE31CD4847BD7C4503DD7B5 /* AgentNotificationManager.swift */,
 				AD7AB12ABB9DE274963C6BC6 /* ICloudSyncManager.swift */,
 				DFC82C0905C2392EB6A7BAC2 /* KeychainStore.swift */,
+				E639F820F542E7543F4D7242 /* NetworkMonitor.swift */,
 				AF78EDCBEABD019303343509 /* RettyBridge.swift */,
 				ED5F64DB0838964DC9333EF2 /* TerminalFrame.swift */,
 				99E2EC0D8854370F22B0DFFE /* WorkspaceModels.swift */,
@@ -176,14 +241,27 @@
 		91D7F53415A765962582A3B7 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				6E575DEC59BFA7A290B553FC /* ActivityKit.framework */,
 				3C64C990829245F11AE4D400 /* CoreGraphics.framework */,
 				1CCB12A9F72ED4F65E4D5C99 /* CoreText.framework */,
+				D289B4F22F706CC4E0F21E32 /* Network.framework */,
 				B3FD7270D68C1DE808A07BA6 /* QuartzCore.framework */,
 				FA9274132CC462F519DAA557 /* RettyCore.xcframework */,
 				FFBC66105FB2055562D9A09E /* Security.framework */,
+				B9277BE12E678B5B03003535 /* SwiftUI.framework */,
 				D55D18BC3FDA8DCC56CADB8C /* UIKit.framework */,
+				8E20A20635BF34F67B842BB6 /* UserNotifications.framework */,
+				4C8A54298474C0A19089B261 /* WidgetKit.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		A6FA6820D77DA7C16FFF12E8 /* RettyShared */ = {
+			isa = PBXGroup;
+			children = (
+				CD1D64F4449125EAF54599EC /* RettyAgentActivityAttributes.swift */,
+			);
+			path = RettyShared;
 			sourceTree = "<group>";
 		};
 		AA95A67BEC55E029506A83BD /* App */ = {
@@ -203,6 +281,8 @@
 				240D5820685E948F14BBA9A1 /* Bridge */,
 				08551641BF7EF2DD1F392465 /* Fonts */,
 				38FBB00AE37ECE0C2FAFF8D0 /* Resources */,
+				A6FA6820D77DA7C16FFF12E8 /* RettyShared */,
+				E199F2F9F446BDCA047BBC62 /* RettyWidgets */,
 				5F9A2FA7A244CCCE106FCABE /* Terminal */,
 				5963D3C911B293D7461A7B8E /* UI */,
 				91D7F53415A765962582A3B7 /* Frameworks */,
@@ -210,10 +290,20 @@
 			);
 			sourceTree = "<group>";
 		};
+		E199F2F9F446BDCA047BBC62 /* RettyWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				E0C96E2964C87D3BA4D8D070 /* Info.plist */,
+				2B908C6CF80FCD7A28E1E7EF /* RettyAgentLiveActivity.swift */,
+			);
+			path = RettyWidgets;
+			sourceTree = "<group>";
+		};
 		E2DA2C5DAC18EBEC33569B8C /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				EC9AB60A04DABC25A5987700 /* Retty.app */,
+				21C1696066067668E4815BAA /* RettyWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -221,6 +311,24 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		280C71E4F5D96785F56C619E /* RettyWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8ED72AD79C2B1B8604472B7E /* Build configuration list for PBXNativeTarget "RettyWidgets" */;
+			buildPhases = (
+				6833C3D9CF9692ABFE01E97A /* Sources */,
+				4F94DE4827153FB65D226B61 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RettyWidgets;
+			packageProductDependencies = (
+			);
+			productName = RettyWidgets;
+			productReference = 21C1696066067668E4815BAA /* RettyWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		9231C1BB34AA971D11CEB289 /* Retty */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = AD9DE7607DFD1B5CBE7E91D4 /* Build configuration list for PBXNativeTarget "Retty" */;
@@ -228,10 +336,12 @@
 				786F980E6EB7E02E04DD2960 /* Sources */,
 				A1DE13E29F736D033C10FD87 /* Resources */,
 				B93342D440E4A4649034FA05 /* Frameworks */,
+				0BE0BF0953220796AADDB29E /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				D09C6B37FB91518526B0E310 /* PBXTargetDependency */,
 			);
 			name = Retty;
 			packageProductDependencies = (
@@ -249,6 +359,10 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					280C71E4F5D96785F56C619E = {
+						DevelopmentTeam = SGZE33W2XX;
+						ProvisioningStyle = Automatic;
+					};
 					9231C1BB34AA971D11CEB289 = {
 						DevelopmentTeam = SGZE33W2XX;
 						ProvisioningStyle = Automatic;
@@ -270,6 +384,7 @@
 			projectRoot = "";
 			targets = (
 				9231C1BB34AA971D11CEB289 /* Retty */,
+				280C71E4F5D96785F56C619E /* RettyWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -296,6 +411,15 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		6833C3D9CF9692ABFE01E97A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6A7A010E0F1706BE7C23A03B /* RettyAgentActivityAttributes.swift in Sources */,
+				07B34EC9183BBEDD352100D7 /* RettyAgentLiveActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		786F980E6EB7E02E04DD2960 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -303,13 +427,17 @@
 				9633179E041EE1D520E80BF1 /* ActionMenuView.swift in Sources */,
 				507791501175DA670A905DA0 /* AgentChatModels.swift in Sources */,
 				0A39EC5258B36609D678D96B /* AgentChatView.swift in Sources */,
+				B39204FC5BBA8A8EA87E0067 /* AgentLiveActivityManager.swift in Sources */,
+				605A2A253EB272A5AF441E6F /* AgentNotificationManager.swift in Sources */,
 				643F2DC01CA578189D813255 /* GlyphCardView.swift in Sources */,
 				24200FCC66D01A3E10A6FCC7 /* ICloudSyncManager.swift in Sources */,
 				F9F960BD67EE5D732467E28C /* KeychainStore.swift in Sources */,
 				BBE63A572E4BE600F3EA3AB0 /* Localization.swift in Sources */,
 				C6AB75090BDD69BDD2548865 /* ModalsAndSheets.swift in Sources */,
+				70F67C0E1CFAE4C4F115AC48 /* NetworkMonitor.swift in Sources */,
 				8899B958C366B55E0DF799AC /* PaneEffectsView.swift in Sources */,
 				E4AA1B2DB911A351F912440A /* PhonePanePagerView.swift in Sources */,
+				1BD476D1FF682A0043FAA6B6 /* RettyAgentActivityAttributes.swift in Sources */,
 				6E7B56711A5739AC0C41AAF5 /* RettyApp.swift in Sources */,
 				3A0C8BAC37C199AB97DB380A /* RettyBridge.swift in Sources */,
 				2A275E4426509FCA70E7E652 /* RettyIcons.swift in Sources */,
@@ -324,6 +452,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D09C6B37FB91518526B0E310 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 280C71E4F5D96785F56C619E /* RettyWidgets */;
+			targetProxy = BE953857FBBEBD2E4D19D48C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		7A84CC5B5B57768F1A59426A /* Release */ = {
@@ -451,6 +587,54 @@
 			};
 			name = Debug;
 		};
+		B388D034D8941837D99981E4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = SGZE33W2XX;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = RettyWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zfu.retty.mobile.widgets;
+				PRODUCT_NAME = RettyWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B9C58310B20323D197421970 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = SGZE33W2XX;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = RettyWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zfu.retty.mobile.widgets;
+				PRODUCT_NAME = RettyWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		D1AE3E49A5F51672F69370FE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -524,6 +708,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		8ED72AD79C2B1B8604472B7E /* Build configuration list for PBXNativeTarget "RettyWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B388D034D8941837D99981E4 /* Debug */,
+				B9C58310B20323D197421970 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		AD9DE7607DFD1B5CBE7E91D4 /* Build configuration list for PBXNativeTarget "Retty" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

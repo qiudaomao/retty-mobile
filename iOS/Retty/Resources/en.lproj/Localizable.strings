@@ -228,5 +228,13 @@
 "terminal.input_send" = "Send with Enter";
 "terminal.input_insert" = "Insert without Enter";
 "terminal.input_toggle" = "Toggle Input Field";
+"settings.agent_notifications" = "Agent Notifications";
+"settings.agent_notifications_sub" = "Notify when an AI agent finishes or needs approval";
+"settings.live_activities" = "Live Activities";
+"settings.live_activities_sub" = "Show active & waiting agents on the Lock Screen and Dynamic Island";
+"notify.agent_blocked_title" = "%@ · Needs Approval";
+"notify.agent_done_title" = "%@ · Finished";
+"notify.agent_error_title" = "%@ · Error";
+"network.reconnecting_toast" = "Network changed · Reconnecting…";
 "chat.tasks_title" = "Tasks (%@/%@)";
 "chat.tasks_all_done" = "All %@ tasks completed";

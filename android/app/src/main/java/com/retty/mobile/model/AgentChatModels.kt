@@ -327,6 +327,40 @@ data class AgentSlashCommand(
     }
 }
 
+data class AgentApprovalOption(
+    val label: String,
+    val inputSeq: String,
+    val style: String,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): AgentApprovalOption = AgentApprovalOption(
+            label = o.optString("label", "Approve"),
+            inputSeq = o.optString("input_seq", "enter"),
+            style = o.optString("style", "neutral"),
+        )
+    }
+}
+
+data class AgentPendingApproval(
+    val toolName: String,
+    val summary: String,
+    val commandPreview: String?,
+    val filePath: String?,
+    val diffPreview: String?,
+    val options: List<AgentApprovalOption>,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): AgentPendingApproval = AgentPendingApproval(
+            toolName = o.optString("tool_name", "Approval"),
+            summary = o.optString("summary", "Waiting for approval"),
+            commandPreview = o.optStringOrNull("command_preview"),
+            filePath = o.optStringOrNull("file_path"),
+            diffPreview = o.optStringOrNull("diff_preview"),
+            options = o.optJSONArray("options").toObjectList { AgentApprovalOption.fromJson(it) },
+        )
+    }
+}
+
 data class AgentConversationSnapshot(
     val sessionId: String,
     val sessionPath: String,
@@ -343,6 +377,7 @@ data class AgentConversationSnapshot(
     val tasks: List<AgentTaskItem>,
     val usage: AgentUsageSummary?,
     val vtScreenLines: List<String>,
+    val pendingApproval: AgentPendingApproval?,
 ) {
     val agentDisplayName: String
         get() = when (agent) {
@@ -379,6 +414,7 @@ data class AgentConversationSnapshot(
                 emptyList()
             }
             val usageObj = o.optJSONObject("usage")
+            val approvalObj = o.optJSONObject("pending_approval")
             return AgentConversationSnapshot(
                 sessionId = o.optString("session_id"),
                 sessionPath = o.optString("session_path"),
@@ -395,6 +431,7 @@ data class AgentConversationSnapshot(
                 tasks = tasks,
                 usage = usageObj?.let { AgentUsageSummary.fromJson(it) },
                 vtScreenLines = vtLines,
+                pendingApproval = approvalObj?.let { AgentPendingApproval.fromJson(it) },
             )
         }
     }

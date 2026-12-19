@@ -228,5 +228,13 @@
 "terminal.input_send" = "전송 (Enter 포함)";
 "terminal.input_insert" = "입력만 (Enter 없음)";
 "terminal.input_toggle" = "입력창 전환";
+"settings.agent_notifications" = "에이전트 알림";
+"settings.agent_notifications_sub" = "AI 에이전트가 완료되거나 승인 대기 중일 때 알림";
+"settings.live_activities" = "실시간 현황 (Live Activity)";
+"settings.live_activities_sub" = "잠금 화면 및 Dynamic Island에 실행/대기 중인 에이전트 표시";
+"notify.agent_blocked_title" = "%@ · 승인 필요";
+"notify.agent_done_title" = "%@ · 완료됨";
+"notify.agent_error_title" = "%@ · 오류";
+"network.reconnecting_toast" = "네트워크 변경 · 다시 연결 중…";
 "chat.tasks_title" = "작업 (%@/%@)";
 "chat.tasks_all_done" = "%@개 작업 모두 완료";

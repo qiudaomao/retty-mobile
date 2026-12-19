@@ -268,6 +268,15 @@ pub enum MobileCommand {
         block_id: String,
         sequence: String,
     },
+    AgentChatProbeUsage {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        agent_kind: Option<String>,
+        active_model: Option<String>,
+        #[serde(default)]
+        manual: bool,
+    },
     AgentChatFetchThumb {
         host_id: String,
         block_id: String,
@@ -1059,7 +1068,16 @@ impl MobileEngine {
                 agent_kind,
                 force_reload,
             } => {
-                let (cwd, detected_agent, fallback_title, pane_title, is_working, is_blocked) = {
+                let (
+                    cwd,
+                    detected_agent,
+                    fallback_title,
+                    pane_title,
+                    is_working,
+                    is_blocked,
+                    status_title,
+                    status_msg,
+                ) = {
                     let snaps = self.backend.snapshots();
                     let block = snaps
                         .iter()
@@ -1075,10 +1093,13 @@ impl MobileEngine {
                     let title = ptitle
                         .clone()
                         .unwrap_or_else(|| detected.display_name().to_string());
-                    let top_state = block.and_then(|b| b.top_status()).map(|s| s.state.as_str());
+                    let top = block.and_then(|b| b.top_status());
+                    let top_state = top.map(|s| s.state.as_str());
                     let working = top_state == Some("working");
                     let blocked = top_state == Some("blocked");
-                    (cwd, detected, title, ptitle, working, blocked)
+                    let st_title = top.and_then(|s| s.title.clone());
+                    let st_msg = top.and_then(|s| s.msg.clone());
+                    (cwd, detected, title, ptitle, working, blocked, st_title, st_msg)
                 };
 
                 let (screen_fps, screen_agent, live_tail, live_plain_opt) = self
@@ -1160,7 +1181,11 @@ impl MobileEngine {
                         conv.vt_screen_lines =
                             retty_core::agent_chat::extract_vt_screen_lines(plain, 24);
                         let vt_usage =
-                            retty_core::agent_chat::extract_vt_usage_and_limits(plain, conv.agent);
+                            retty_core::agent_chat::extract_vt_usage_and_limits_for_model(
+                                plain,
+                                conv.agent,
+                                conv.model.as_deref(),
+                            );
                         conv.usage = retty_core::agent_chat::merge_usage(
                             conv.usage.take(),
                             vt_usage,
@@ -1168,32 +1193,56 @@ impl MobileEngine {
                             conv.agent,
                         );
                     }
-                    if conv.agent == retty_core::agent_chat::AgentKind::Agy {
-                        let last_reply_len = conv
-                            .turns
-                            .last()
-                            .and_then(|t| t.final_response.as_ref())
-                            .map(|s| s.len())
-                            .unwrap_or(0);
-                        let activity_sig = format!(
-                            "{}:{}:{}",
-                            conv.session_id,
-                            conv.turns.len(),
-                            last_reply_len
-                        );
-                        retty_core::agent_chat::remote::spawn_agy_usage_probe_if_needed(
-                            &backend,
-                            &cache,
-                            &host_id,
-                            conv.model.as_deref(),
-                            &activity_sig,
-                            is_working,
+                    if is_blocked {
+                        conv.pending_approval = retty_core::agent_chat::extract_pending_approval(
+                            live_plain_opt.as_deref(),
+                            conv.agent,
+                            &conv.turns,
+                            status_title.as_deref(),
+                            status_msg.as_deref(),
                         );
                     }
                     cache.merge_and_cache_quota(&host_id, conv.agent, &mut conv.usage);
                     Ok::<_, anyhow::Error>(conv)
                 })?;
                 return Ok(serde_json::to_string(&snap)?);
+            }
+            MobileCommand::AgentChatProbeUsage {
+                host_id,
+                session_id,
+                block_id,
+                agent_kind,
+                active_model,
+                manual,
+            } => {
+                let kind = agent_kind
+                    .as_deref()
+                    .map(AgentKind::parse_hint)
+                    .filter(|k| *k != AgentKind::Unknown)
+                    .unwrap_or_else(|| {
+                        let meta = self
+                            .backend
+                            .snapshots()
+                            .into_iter()
+                            .find(|h| h.config.id == host_id)
+                            .and_then(|h| h.blocks.get(&block_id).cloned());
+                        detect_pane_agent(meta.as_ref())
+                    });
+                let rx = self.backend.agent_chat_probe_usage_via_slash(
+                    self.transcript_cache.clone(),
+                    host_id,
+                    session_id,
+                    block_id,
+                    kind,
+                    active_model,
+                    manual,
+                );
+                let usage_opt = self
+                    .backend
+                    .rt
+                    .block_on(async move { rx.recv().await })
+                    .map_err(|_| anyhow::anyhow!("usage probe cancelled"))??;
+                return Ok(serde_json::to_string(&usage_opt)?);
             }
             MobileCommand::AgentChatSendPrompt {
                 host_id,
@@ -1242,7 +1291,7 @@ impl MobileEngine {
                     // finish ingesting bracketed paste before receiving Enter (\r).
                     let b = self.backend.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        std::thread::sleep(std::time::Duration::from_millis(150));
                         b.send(HostCommand::WriteBlock {
                             host_id,
                             session_id,

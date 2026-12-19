@@ -30,6 +30,7 @@ targets:
       - path: Retty/Bridge
       - path: Retty/Terminal
       - path: Retty/UI
+      - path: RettyShared
       - path: Retty/Resources/Glyphs
         type: folder
       - path: Retty/Resources/Fonts
@@ -54,6 +55,11 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.zfu.retty.mobile
+            CFBundleURLSchemes:
+              - retty
         NSLocalNetworkUsageDescription: "Retty connects to SSH servers and terminal hosts on your local network."
         UIAppFonts:
           - JetBrainsMono-Regular.ttf
@@ -90,6 +96,8 @@ targets:
           - "-lresolv"
         SUPPORTS_MACCATALYST: NO
     dependencies:
+      - target: RettyWidgets
+        embed: true
       - framework: Frameworks/RettyCore.xcframework
         embed: false
       - sdk: Security.framework
@@ -97,3 +105,40 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: QuartzCore.framework
       - sdk: UIKit.framework
+      - sdk: Network.framework
+      - sdk: UserNotifications.framework
+      - sdk: ActivityKit.framework
+        weak: true
+
+  RettyWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RettyWidgets
+      - path: RettyShared
+    info:
+      path: RettyWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Retty Widgets
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zfu.retty.mobile.widgets
+        DEVELOPMENT_TEAM: SGZE33W2XX
+        CODE_SIGN_STYLE: Automatic
+        PRODUCT_NAME: RettyWidgets
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.2"
+        INFOPLIST_FILE: RettyWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework
+        weak: true
