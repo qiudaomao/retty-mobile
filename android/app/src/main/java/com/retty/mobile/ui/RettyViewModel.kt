@@ -567,6 +567,12 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 if (!isFirstLoad && autoEnabled && curKind != null && prevKind == null) {
                     setAgentChatActive(true, h.id, bid)
                 }
+                if (curKind == null && (isFirstLoad || prevKind != null)) {
+                    if (_ui.value.isAgentChatActive(h.id, bid)) {
+                        setAgentChatActive(false, h.id, bid)
+                    }
+                    TerminalAgentUsageCache.clear(h.id, bid)
+                }
                 if (curKind != null) {
                     knownPaneAgents[k] = curKind
                 } else {

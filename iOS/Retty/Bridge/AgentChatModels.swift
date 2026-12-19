@@ -299,6 +299,7 @@ struct AgentSlashCommand: Identifiable, Equatable {
                 .init(command: "/diff", description: "Show git diff", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/mcp", description: "MCP tools", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/exit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
             ]
         case "agy":
             return [
@@ -312,6 +313,7 @@ struct AgentSlashCommand: Identifiable, Equatable {
                 .init(command: "/usage", description: "Account quota (5h / 7d)", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/credits", description: "AI credits balance", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/exit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
             ]
         default:
             return [
@@ -328,24 +330,27 @@ struct AgentSlashCommand: Identifiable, Equatable {
                 .init(command: "/permissions", description: "Permissions", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/mcp", description: "MCP servers", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/exit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
             ]
         }
     }
 
-    static func classify(_ text: String) -> (isInteractive: Bool, isSessionReset: Bool)? {
+    static func classify(_ text: String) -> (isInteractive: Bool, isSessionReset: Bool, isExit: Bool)? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/"), trimmed.count >= 2 else { return nil }
         let tok = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
         switch tok {
+        case "/exit", "/quit":
+            return (false, false, true)
         case "/clear", "/new", "/reset":
-            return (false, true)
+            return (false, true, false)
         case "/model", "/models", "/resume", "/permissions", "/approvals", "/mcp", "/config",
              "/settings", "/theme", "/status", "/cost", "/context", "/usage", "/credits", "/diff",
              "/compact", "/help", "/memory", "/agents", "/hooks", "/fast", "/effort",
              "/login", "/logout", "/doctor", "/stats":
-            return (true, false)
+            return (true, false, false)
         default:
-            return (false, false)
+            return (false, false, false)
         }
     }
 }

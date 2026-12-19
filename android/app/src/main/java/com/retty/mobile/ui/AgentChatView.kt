@@ -454,6 +454,25 @@ fun AgentChatView(
         val slashInfo = if (staged.isEmpty()) AgentSlashCommand.classify(text) else null
         val isInteractive = slashInfo?.first == true
         val isSessionReset = slashInfo?.second == true
+        val isExit = slashInfo?.third == true
+
+        if (isExit) {
+            inlineVtOpen = false
+            inlineVtCmdLabel = null
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            pendingPrompts.clear()
+            queuedMessages.clear()
+            scope.launch {
+                try {
+                    RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, text)
+                } finally {
+                    isSending = false
+                    onSwitchToTerminal()
+                }
+            }
+            return
+        }
 
         if (isInteractive) {
             inlineVtOpen = true
@@ -3500,7 +3519,7 @@ private fun formatShortModelNameKt(raw: String): String {
     return raw.take(22)
 }
 
-private object TerminalAgentUsageCache {
+internal object TerminalAgentUsageCache {
     private val map = mutableStateMapOf<String, AgentUsageSummary>()
 
     fun get(hostId: String, blockId: String): AgentUsageSummary? = map["$hostId:$blockId"]
@@ -3510,6 +3529,10 @@ private object TerminalAgentUsageCache {
         if (map[key] != usage) {
             map[key] = usage
         }
+    }
+
+    fun clear(hostId: String, blockId: String) {
+        map.remove("$hostId:$blockId")
     }
 }
 

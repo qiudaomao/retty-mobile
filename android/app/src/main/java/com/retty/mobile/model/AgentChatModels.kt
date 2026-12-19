@@ -277,6 +277,7 @@ data class AgentSlashCommand(
                 AgentSlashCommand("/diff", "Show git diff", true, false, false),
                 AgentSlashCommand("/mcp", "MCP tools", true, false, false),
                 AgentSlashCommand("/help", "Help", true, false, false),
+                AgentSlashCommand("/exit", "Exit to terminal", false, false, false),
             )
             "agy" -> listOf(
                 AgentSlashCommand("/compact", "Compact context", true, false, false),
@@ -289,6 +290,7 @@ data class AgentSlashCommand(
                 AgentSlashCommand("/usage", "Account quota (5h / 7d)", true, false, false),
                 AgentSlashCommand("/credits", "AI credits balance", true, false, false),
                 AgentSlashCommand("/help", "Help", true, false, false),
+                AgentSlashCommand("/exit", "Exit to terminal", false, false, false),
             )
             else -> listOf(
                 AgentSlashCommand("/compact", "Compact context", true, false, false),
@@ -304,20 +306,22 @@ data class AgentSlashCommand(
                 AgentSlashCommand("/permissions", "Permissions", true, false, false),
                 AgentSlashCommand("/mcp", "MCP servers", true, false, false),
                 AgentSlashCommand("/help", "Help", true, false, false),
+                AgentSlashCommand("/exit", "Exit to terminal", false, false, false),
             )
         }
 
-        fun classify(text: String): Pair<Boolean, Boolean>? {
+        fun classify(text: String): Triple<Boolean, Boolean, Boolean>? {
             val trimmed = text.trim()
             if (!trimmed.startsWith("/") || trimmed.length < 2) return null
             val tok = trimmed.split(Regex("\\s+")).firstOrNull()?.lowercase() ?: return null
             return when (tok) {
-                "/clear", "/new", "/reset" -> Pair(false, true)
+                "/exit", "/quit" -> Triple(false, false, true)
+                "/clear", "/new", "/reset" -> Triple(false, true, false)
                 "/model", "/models", "/resume", "/permissions", "/approvals", "/mcp", "/config",
                 "/settings", "/theme", "/status", "/cost", "/context", "/usage", "/credits", "/diff",
                 "/compact", "/help", "/memory", "/agents", "/hooks", "/fast", "/effort",
-                "/login", "/logout", "/doctor", "/stats" -> Pair(true, false)
-                else -> Pair(false, false)
+                "/login", "/logout", "/doctor", "/stats" -> Triple(true, false, false)
+                else -> Triple(false, false, false)
             }
         }
     }

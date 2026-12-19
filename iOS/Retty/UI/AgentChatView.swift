@@ -2374,6 +2374,27 @@ struct AgentChatView: View {
         let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
         let isInteractive = slashInfo?.isInteractive == true
         let isSessionReset = slashInfo?.isSessionReset == true
+        let isExit = slashInfo?.isExit == true
+
+        if isExit {
+            inlineVtOpen = false
+            inlineVtCmdLabel = nil
+            composerFocused = false
+            store.pendingPrompts.removeAll()
+            store.queuedMessages.removeAll()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task {
+                try? await RettyBridge.shared.sendAgentChatPrompt(
+                    hostId: pane.hostId,
+                    sessionId: pane.sessionId,
+                    blockId: pane.blockId,
+                    text: text
+                )
+                store.isSending = false
+                onSwitchToTerminal()
+            }
+            return
+        }
 
         if isInteractive {
             withAnimation(.easeInOut(duration: 0.18)) {

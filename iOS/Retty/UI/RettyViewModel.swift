@@ -526,6 +526,12 @@ final class RettyViewModel: ObservableObject {
                 if !isFirstLoad && autoSwitchAgentChat && curKind != nil && prevKind == nil {
                     setAgentChatActive(true, hostId: h.id, blockId: bid)
                 }
+                if curKind == nil && (isFirstLoad || prevKind != nil) {
+                    if isAgentChatActive(hostId: h.id, blockId: bid) {
+                        setAgentChatActive(false, hostId: h.id, blockId: bid)
+                    }
+                    TerminalAgentUsageCache.shared.clear(hostId: h.id, blockId: bid)
+                }
                 if let curKind {
                     knownPaneAgents[k] = curKind
                 } else {
