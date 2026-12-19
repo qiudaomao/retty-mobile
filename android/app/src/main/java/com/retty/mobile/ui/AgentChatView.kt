@@ -283,7 +283,7 @@ fun AgentChatView(
                             .onSuccess { list -> if (list.isNotEmpty()) availableSessions = list }
                     }
                 }
-                if (selectedSessionPath == null) {
+                if (selectedSessionPath == null && snap.sessionPath.isNotEmpty()) {
                     selectedSessionId = snap.sessionId
                     selectedSessionPath = snap.sessionPath
                     selectedAgentKind = snap.agent

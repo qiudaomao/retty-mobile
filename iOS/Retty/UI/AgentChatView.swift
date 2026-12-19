@@ -241,7 +241,7 @@ final class AgentChatStore: ObservableObject {
                     }
                 }
             }
-            if selectedSessionPath == nil {
+            if selectedSessionPath == nil && !snap.sessionPath.isEmpty {
                 selectedSessionId = snap.sessionId
                 selectedSessionPath = snap.sessionPath
                 selectedAgentKind = snap.agent
