@@ -1662,7 +1662,7 @@ private struct TabletPaneCardView: View {
 
                     let chatOn = vm.isAgentChatActive(hostId: host.id, blockId: blockId)
                     let hasAgent = meta?.agentChatKind != nil
-                    if let agentKind = meta?.agentChatKind, !chatOn {
+                    if let agentKind = meta?.agentChatKind {
                         TerminalAgentUsageHeaderPill(
                             hostId: host.id,
                             sessionId: session.sessionId,
@@ -1670,6 +1670,7 @@ private struct TabletPaneCardView: View {
                             agentKind: agentKind,
                             isWorking: isWorking,
                             isActive: true,
+                            pollEnabled: !chatOn,
                             theme: theme
                         )
                         .padding(.trailing, 3)
@@ -1772,6 +1773,7 @@ private struct TabletPaneCardView: View {
                     theme: theme,
                     lang: vm.appLanguage,
                     isActive: focused,
+                    showUsageFooter: false,
                     onSwitchToTerminal: {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             vm.setAgentChatActive(false, hostId: host.id, blockId: blockId)

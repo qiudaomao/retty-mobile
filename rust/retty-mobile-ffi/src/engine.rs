@@ -238,6 +238,10 @@ pub enum MobileCommand {
         block_id: Option<String>,
         agent_hint: Option<String>,
     },
+    AgentChatListFiles {
+        host_id: String,
+        block_id: String,
+    },
     AgentChatSnapshot {
         host_id: String,
         block_id: String,
@@ -1025,6 +1029,27 @@ impl MobileEngine {
                     .await
                 })?;
                 return Ok(serde_json::json!({ "sessions": sessions }).to_string());
+            }
+            MobileCommand::AgentChatListFiles { host_id, block_id } => {
+                let cwd = self
+                    .backend
+                    .snapshots()
+                    .into_iter()
+                    .find(|h| h.config.id == host_id)
+                    .and_then(|h| h.blocks.get(&block_id).and_then(|m| m.pwd.clone()))
+                    .and_then(|raw| retty_core::state::host::normalize_pwd_path(&raw))
+                    .or_else(|| {
+                        self.backend
+                            .terminal_state(&host_id, &block_id)
+                            .and_then(|st| st.pwd())
+                            .and_then(|raw| retty_core::state::host::normalize_pwd_path(&raw))
+                    });
+                let backend = self.backend.clone();
+                let files = self.backend.rt.block_on(async move {
+                    retty_core::agent_chat::list_workspace_files(&backend, &host_id, cwd.as_deref())
+                        .await
+                })?;
+                return Ok(serde_json::json!({ "files": files }).to_string());
             }
             MobileCommand::AgentChatSnapshot {
                 host_id,

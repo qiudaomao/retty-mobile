@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -194,6 +195,7 @@ fun AgentChatView(
     theme: ThemePalette,
     lang: AppLanguage,
     isActive: Boolean,
+    showUsageFooter: Boolean = true,
     onSwitchToTerminal: () -> Unit,
     onOpenImagePath: (String) -> Unit,
     onToast: (String) -> Unit,
@@ -227,6 +229,9 @@ fun AgentChatView(
     var inlineVtOpen by remember(paneKey) { mutableStateOf(false) }
     var inlineVtCmdLabel by remember(paneKey) { mutableStateOf<String?>(null) }
     var uploadStatusText by remember(paneKey) { mutableStateOf<String?>(null) }
+    var workspaceFiles by remember(paneKey) { mutableStateOf<List<String>>(emptyList()) }
+    var workspaceFilesCwd by remember(paneKey) { mutableStateOf<String?>(null) }
+    var workspaceFilesLoading by remember(paneKey) { mutableStateOf(false) }
 
     val pendingAttachments = remember(paneKey) { mutableStateListOf<PendingChatAttachment>() }
     val pendingPrompts = remember(paneKey) { mutableStateListOf<PendingUserPrompt>() }
@@ -1041,6 +1046,93 @@ fun AgentChatView(
             )
         }
 
+        val activeAtSpan = remember(draftText) { parseActiveAtMentionKt(draftText) }
+        val curCwdForFiles = blockMeta?.rawPwd ?: blockMeta?.pwd
+        LaunchedEffect(activeAtSpan != null, curCwdForFiles) {
+            if (activeAtSpan != null && !workspaceFilesLoading &&
+                (workspaceFiles.isEmpty() || workspaceFilesCwd != curCwdForFiles)
+            ) {
+                workspaceFilesLoading = true
+                workspaceFilesCwd = curCwdForFiles
+                RettyNativeBridge.listAgentFiles(pane.hostId, pane.blockId).onSuccess { list ->
+                    if (list.isNotEmpty()) {
+                        workspaceFiles = list
+                        workspaceFilesCwd = curCwdForFiles
+                    }
+                }
+                workspaceFilesLoading = false
+            }
+        }
+        val atMatches = remember(activeAtSpan, workspaceFiles) {
+            val span = activeAtSpan ?: return@remember emptyList()
+            filterAtMentionsKt(workspaceFiles, span.second, 12)
+        }
+        if (atMatches.isNotEmpty() || (activeAtSpan != null && workspaceFilesLoading)) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (atMatches.isEmpty() && workspaceFilesLoading) {
+                    item(key = "at-loading") {
+                        Text(
+                            text = if (lang.resolvedCode == "zh-Hans") "扫描工作区文件…" else "Scanning files…",
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    items(atMatches, key = { it.path }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(rgbColor(theme.paneHeaderBg))
+                                .border(0.7.dp, rgbColor(theme.border), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val span = activeAtSpan ?: return@clickable
+                                    val prefix = draftText.substring(0, span.first)
+                                    val token = if (item.path.any { it.isWhitespace() }) {
+                                        "@\"${item.path}\" "
+                                    } else {
+                                        "@${item.path} "
+                                    }
+                                    draftText = prefix + token
+                                }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = rgbColor(theme.accent),
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = item.name,
+                                color = rgbColor(theme.text),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                            if (item.parent.isNotEmpty()) {
+                                Text(
+                                    text = item.parent,
+                                    color = rgbColor(theme.textFaint),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         val activeAgentKey = snapshot?.agent ?: agentKindHint ?: "claude"
         val slashMatches = remember(draftText, activeAgentKey) {
             val t = draftText.trimStart()
@@ -1596,7 +1688,7 @@ fun AgentChatView(
         }
 
         val usageSummary = snapshot?.usage
-        if (usageSummary != null && !usageSummary.isEmpty) {
+        if (showUsageFooter && usageSummary != null && !usageSummary.isEmpty) {
             val usageCmd = if (activeAgentKey == "codex") "/status" else "/usage"
             AgentUsageFooterStrip(
                 usage = usageSummary,
@@ -3209,31 +3301,36 @@ private fun AgentUsageFooterStrip(
             .padding(horizontal = 16.dp)
             .padding(bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!usage.planLabel.isNullOrBlank()) {
-            Text(
-                text = usage.planLabel,
-                color = rgbColor(theme.accent),
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
-            )
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!usage.planLabel.isNullOrBlank()) {
+                Text(
+                    text = usage.planLabel,
+                    color = rgbColor(theme.accent),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+            if (!usage.model.isNullOrBlank()) {
+                Text(
+                    text = formatShortModelNameKt(usage.model),
+                    color = rgbColor(theme.textDim),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        if (!usage.model.isNullOrBlank()) {
-            Text(
-                text = formatShortModelNameKt(usage.model),
-                color = rgbColor(theme.textDim),
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-        }
-        Spacer(Modifier.weight(1f))
         val ctxPct = usage.contextPercent
         if (ctxPct != null) {
             Row(
@@ -3327,6 +3424,65 @@ private fun formatCompactTokensKt(tokens: Long): String = when {
     else -> tokens.toString()
 }
 
+private data class AtMentionCandidateKt(
+    val path: String,
+    val name: String,
+    val parent: String,
+)
+
+private fun parseActiveAtMentionKt(draft: String): Pair<Int, String>? {
+    var i = draft.length - 1
+    while (i >= 0) {
+        val ch = draft[i]
+        if (ch == '@') {
+            val prevOk = i == 0 || draft[i - 1].isWhitespace() || draft[i - 1] in "([{\"'`"
+            if (!prevOk) return null
+            val q = draft.substring(i + 1)
+            if (q.contains('\n') || q.contains('\r')) return null
+            return i to q
+        }
+        if (ch.isWhitespace()) return null
+        i -= 1
+    }
+    return null
+}
+
+private fun filterAtMentionsKt(
+    files: List<String>,
+    query: String,
+    limit: Int,
+): List<AtMentionCandidateKt> {
+    if (files.isEmpty() || limit <= 0) return emptyList()
+    val q = query.trim().removePrefix("./").lowercase()
+    val scored = mutableListOf<Triple<Int, Int, String>>()
+    for (p in files) {
+        val depth = p.count { it == '/' }
+        if (q.isEmpty()) {
+            scored.add(Triple(0, depth, p))
+            continue
+        }
+        val low = p.lowercase()
+        val nameLow = low.substringAfterLast('/')
+        val score = when {
+            nameLow == q -> 1000
+            nameLow.startsWith(q) -> 850 - nameLow.length.coerceAtMost(80)
+            nameLow.contains(q) -> 650 - nameLow.indexOf(q).coerceAtMost(80) - nameLow.length.coerceAtMost(80)
+            low.contains(q) -> 450 - low.indexOf(q).coerceAtMost(120) - depth.coerceAtMost(20) * 5
+            else -> continue
+        }
+        scored.add(Triple(score, depth, p))
+    }
+    scored.sortWith(compareByDescending<Triple<Int, Int, String>> { it.first }.thenBy { it.second }.thenBy { it.third })
+    return scored.take(limit).map { (_, _, p) ->
+        val slash = p.lastIndexOf('/')
+        if (slash >= 0) {
+            AtMentionCandidateKt(p, p.substring(slash + 1), p.substring(0, slash))
+        } else {
+            AtMentionCandidateKt(p, p, "")
+        }
+    }
+}
+
 private fun formatShortModelNameKt(raw: String): String {
     val low = raw.trim().lowercase()
     if (low.startsWith("claude-")) {
@@ -3342,12 +3498,15 @@ private fun formatShortModelNameKt(raw: String): String {
 }
 
 private object TerminalAgentUsageCache {
-    private val map = java.util.concurrent.ConcurrentHashMap<String, AgentUsageSummary>()
+    private val map = mutableStateMapOf<String, AgentUsageSummary>()
 
     fun get(hostId: String, blockId: String): AgentUsageSummary? = map["$hostId:$blockId"]
 
     fun set(hostId: String, blockId: String, usage: AgentUsageSummary) {
-        map["$hostId:$blockId"] = usage
+        val key = "$hostId:$blockId"
+        if (map[key] != usage) {
+            map[key] = usage
+        }
     }
 }
 
@@ -3471,11 +3630,12 @@ fun TerminalAgentUsageHeaderPill(
     agentKind: String,
     isWorking: Boolean,
     isActive: Boolean,
+    pollEnabled: Boolean = true,
     theme: ThemePalette,
     modifier: Modifier = Modifier,
 ) {
     val paneKey = "$hostId:$blockId"
-    var usage by remember(paneKey) { mutableStateOf(TerminalAgentUsageCache.get(hostId, blockId)) }
+    val usage = TerminalAgentUsageCache.get(hostId, blockId)
     var wasWorking by remember(paneKey) { mutableStateOf(isWorking) }
     val latestIsWorking by rememberUpdatedState(isWorking)
     val scope = rememberCoroutineScope()
@@ -3493,22 +3653,25 @@ fun TerminalAgentUsageHeaderPill(
             val u = snap.usage
             if (u != null && !u.isEmpty) {
                 TerminalAgentUsageCache.set(hostId, blockId, u)
-                if (usage != u) {
-                    usage = u
-                }
             }
         }
     }
 
-    LaunchedEffect(paneKey, agentKind, isActive) {
-        TerminalAgentUsageCache.get(hostId, blockId)?.let { usage = it }
+    LaunchedEffect(paneKey, agentKind, isActive, pollEnabled) {
         if (!isActive) return@LaunchedEffect
+        if (!pollEnabled) {
+            if (TerminalAgentUsageCache.get(hostId, blockId) == null) {
+                pollOnce()
+            }
+            return@LaunchedEffect
+        }
         pollOnce()
         var agyRetryDone = false
         while (true) {
+            val cur = TerminalAgentUsageCache.get(hostId, blockId)
             val needsFastAgyRetry = !agyRetryDone &&
                 agentKind == "agy" &&
-                (usage?.quotaWindows.isNullOrEmpty())
+                (cur?.quotaWindows.isNullOrEmpty())
             val delayMs = when {
                 needsFastAgyRetry -> {
                     agyRetryDone = true
@@ -3522,10 +3685,10 @@ fun TerminalAgentUsageHeaderPill(
         }
     }
 
-    LaunchedEffect(isWorking, isActive) {
+    LaunchedEffect(isWorking, isActive, pollEnabled) {
         val prev = wasWorking
         wasWorking = isWorking
-        if (prev && !isWorking && isActive) {
+        if (prev && !isWorking && isActive && pollEnabled) {
             delay(900L)
             pollOnce()
         }

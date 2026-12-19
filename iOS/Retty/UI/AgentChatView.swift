@@ -349,6 +349,7 @@ struct AgentChatView: View {
     let theme: ThemePalette
     let lang: AppLanguage
     let isActive: Bool
+    var showUsageFooter: Bool = true
     let onSwitchToTerminal: () -> Void
     let onOpenImagePath: (String) -> Void
     let onToast: (String) -> Void
@@ -369,6 +370,9 @@ struct AgentChatView: View {
     @State private var uploadStatusText: String? = nil
     @State private var hasClipboardImage: Bool = false
     @State private var usedPasteboardChangeCount: Int? = nil
+    @State private var workspaceFiles: [String] = []
+    @State private var workspaceFilesCwd: String? = nil
+    @State private var workspaceFilesLoading: Bool = false
 
     private var isWorking: Bool {
         (blockMeta?.statusState ?? pane.statusState) == "working"
@@ -462,6 +466,10 @@ struct AgentChatView: View {
                 queuedMessagesCard
             }
 
+            if !filteredAtMentions.isEmpty || (activeAtMentionSpan != nil && workspaceFilesLoading) {
+                atMentionStrip
+            }
+
             if !filteredSlashCommands.isEmpty {
                 slashCommandStrip
             }
@@ -479,7 +487,7 @@ struct AgentChatView: View {
 
             chatComposerBar
 
-            if let usage = store.snapshot?.usage, !usage.isEmpty {
+            if showUsageFooter, let usage = store.snapshot?.usage, !usage.isEmpty {
                 usageFooterStrip(usage)
             }
         }
@@ -522,6 +530,11 @@ struct AgentChatView: View {
         .onChange(of: store.isSending) { sending in
             if !sending && !isAgentBusy {
                 scheduleQueueAutoFlush()
+            }
+        }
+        .onChange(of: store.draftText) { newDraft in
+            if parseActiveAtMention(newDraft) != nil {
+                loadWorkspaceFilesIfNeeded()
             }
         }
         .onChange(of: isActive) { active in
@@ -1681,6 +1694,176 @@ struct AgentChatView: View {
 
     private var activeAgentKey: String {
         store.snapshot?.agent ?? agentKindHint ?? "claude"
+    }
+
+    private struct AtMentionCandidate: Identifiable {
+        let path: String
+        let name: String
+        let parent: String
+        var id: String { path }
+    }
+
+    private func parseActiveAtMention(_ draft: String) -> (startIndex: String.Index, query: String)? {
+        var idx = draft.endIndex
+        while idx > draft.startIndex {
+            idx = draft.index(before: idx)
+            let ch = draft[idx]
+            if ch == "@" {
+                let prevOk: Bool
+                if idx == draft.startIndex {
+                    prevOk = true
+                } else {
+                    let prev = draft[draft.index(before: idx)]
+                    prevOk = prev.isWhitespace || "([{\"'`".contains(prev)
+                }
+                guard prevOk else { return nil }
+                let afterAt = draft.index(after: idx)
+                let q = String(draft[afterAt...])
+                if q.contains("\n") || q.contains("\r") { return nil }
+                return (idx, q)
+            }
+            if ch.isWhitespace {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private var activeAtMentionSpan: (startIndex: String.Index, query: String)? {
+        parseActiveAtMention(store.draftText)
+    }
+
+    private var filteredAtMentions: [AtMentionCandidate] {
+        guard let span = activeAtMentionSpan, !workspaceFiles.isEmpty else { return [] }
+        let q = span.query.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "./", with: "")
+            .lowercased()
+        var scored: [(Int, Int, String)] = []
+        for path in workspaceFiles {
+            let depth = path.filter { $0 == "/" }.count
+            if q.isEmpty {
+                scored.append((0, depth, path))
+                continue
+            }
+            let low = path.lowercased()
+            let nameLow = low.split(separator: "/").last.map(String.init) ?? low
+            let score: Int
+            if nameLow == q {
+                score = 1000
+            } else if nameLow.hasPrefix(q) {
+                score = 850 - min(nameLow.count, 80)
+            } else if let r = nameLow.range(of: q) {
+                let pos = nameLow.distance(from: nameLow.startIndex, to: r.lowerBound)
+                score = 650 - min(pos, 80) - min(nameLow.count, 80)
+            } else if let r = low.range(of: q) {
+                let pos = low.distance(from: low.startIndex, to: r.lowerBound)
+                score = 450 - min(pos, 120) - min(depth, 20) * 5
+            } else {
+                continue
+            }
+            scored.append((score, depth, path))
+        }
+        scored.sort {
+            if $0.0 != $1.0 { return $0.0 > $1.0 }
+            if $0.1 != $1.1 { return $0.1 < $1.1 }
+            return $0.2 < $1.2
+        }
+        return scored.prefix(12).map { _, _, p in
+            if let slash = p.lastIndex(of: "/") {
+                return AtMentionCandidate(
+                    path: p,
+                    name: String(p[p.index(after: slash)...]),
+                    parent: String(p[..<slash])
+                )
+            }
+            return AtMentionCandidate(path: p, name: p, parent: "")
+        }
+    }
+
+    private func loadWorkspaceFilesIfNeeded() {
+        let curCwd = blockMeta?.rawPwd ?? blockMeta?.pwd
+        guard !workspaceFilesLoading else { return }
+        if !workspaceFiles.isEmpty && workspaceFilesCwd == curCwd {
+            return
+        }
+        workspaceFilesLoading = true
+        workspaceFilesCwd = curCwd
+        let hid = pane.hostId
+        let bid = pane.blockId
+        Task {
+            let files = (try? await RettyBridge.shared.listAgentFiles(hostId: hid, blockId: bid)) ?? []
+            await MainActor.run {
+                workspaceFilesLoading = false
+                if !files.isEmpty {
+                    workspaceFiles = files
+                    workspaceFilesCwd = curCwd
+                }
+            }
+        }
+    }
+
+    private func applyAtMention(_ relPath: String) {
+        guard let span = activeAtMentionSpan else { return }
+        let prefix = String(store.draftText[..<span.startIndex])
+        let token = relPath.contains(where: \.isWhitespace) ? "@\"\(relPath)\" " : "@\(relPath) "
+        store.draftText = prefix + token
+        composerFocused = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    @ViewBuilder
+    private var atMentionStrip: some View {
+        let items = filteredAtMentions
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if items.isEmpty && workspaceFilesLoading {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                        Text(lang.resolvedCode == "zh-Hans" ? "扫描工作区文件…" : "Scanning files…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                } else {
+                    ForEach(items) { item in
+                        Button {
+                            applyAtMention(item.path)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc.text")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Color(rgb: theme.accent))
+                                Text(item.name)
+                                    .font(.custom("JetBrainsMono-Medium", size: 11.5))
+                                    .foregroundStyle(Color(rgb: theme.text))
+                                    .lineLimit(1)
+                                if !item.parent.isEmpty {
+                                    Text(item.parent)
+                                        .font(.custom("JetBrainsMono-Regular", size: 10))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color(rgb: theme.paneHeaderBg))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(Color(rgb: theme.border), lineWidth: 0.7)
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 3)
+        }
     }
 
     private var filteredSlashCommands: [AgentSlashCommand] {
@@ -3298,16 +3481,19 @@ extension Notification.Name {
 // MARK: - Terminal-Mode Agent Usage Bar
 
 @MainActor
-final class TerminalAgentUsageCache {
+final class TerminalAgentUsageCache: ObservableObject {
     static let shared = TerminalAgentUsageCache()
-    private var entries: [String: AgentUsageSummary] = [:]
+    @Published private var entries: [String: AgentUsageSummary] = [:]
 
     func get(hostId: String, blockId: String) -> AgentUsageSummary? {
         entries["\(hostId):\(blockId)"]
     }
 
     func set(_ usage: AgentUsageSummary, hostId: String, blockId: String) {
-        entries["\(hostId):\(blockId)"] = usage
+        let key = "\(hostId):\(blockId)"
+        if entries[key] != usage {
+            entries[key] = usage
+        }
     }
 
     func clear(hostId: String, blockId: String) {
@@ -3324,11 +3510,16 @@ struct TerminalAgentUsageBar: View {
     let agentKind: String
     let isWorking: Bool
     let isActive: Bool
+    var pollEnabled: Bool = true
     let theme: ThemePalette
 
-    @State private var usage: AgentUsageSummary? = nil
+    @ObservedObject private var cache = TerminalAgentUsageCache.shared
     @State private var isRefreshing: Bool = false
     @State private var wasWorking: Bool = false
+
+    private var usage: AgentUsageSummary? {
+        cache.get(hostId: hostId, blockId: blockId)
+    }
 
     private var usageCmd: String {
         agentKind == "codex" ? "/status" : "/usage"
@@ -3425,25 +3616,26 @@ struct TerminalAgentUsageBar: View {
         }
         .onAppear {
             wasWorking = isWorking
-            if usage == nil {
-                usage = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId)
-            }
         }
         .onChange(of: isWorking) { nowWorking in
             let prev = wasWorking
             wasWorking = nowWorking
-            if prev && !nowWorking && isActive {
+            if prev && !nowWorking && isActive && pollEnabled {
                 Task {
                     try? await Task.sleep(nanoseconds: 900_000_000)
                     await pollOnce()
                 }
             }
         }
-        .task(id: "\(hostId):\(blockId):\(agentKind):\(isActive)") {
-            if let cached = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId) {
-                usage = cached
-            }
+        .task(id: "\(hostId):\(blockId):\(agentKind):\(isActive):\(pollEnabled)") {
             guard isActive else { return }
+            if !pollEnabled {
+                // Chat mode drives polling into TerminalAgentUsageCache; do one initial seed if cache is still empty.
+                if usage == nil {
+                    await pollOnce()
+                }
+                return
+            }
             await pollOnce()
             var agyRetryDone = false
             while !Task.isCancelled {
@@ -3477,9 +3669,6 @@ struct TerminalAgentUsageBar: View {
             forceReload: false
         ), let u = snap.usage, !u.isEmpty {
             TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
-            if usage != u {
-                usage = u
-            }
         }
     }
 
@@ -3534,11 +3723,16 @@ struct TerminalAgentUsageHeaderPill: View {
     let agentKind: String
     let isWorking: Bool
     let isActive: Bool
+    var pollEnabled: Bool = true
     let theme: ThemePalette
 
-    @State private var usage: AgentUsageSummary? = nil
+    @ObservedObject private var cache = TerminalAgentUsageCache.shared
     @State private var isRefreshing: Bool = false
     @State private var wasWorking: Bool = false
+
+    private var usage: AgentUsageSummary? {
+        cache.get(hostId: hostId, blockId: blockId)
+    }
 
     private var usageCmd: String {
         agentKind == "codex" ? "/status" : "/usage"
@@ -3636,25 +3830,26 @@ struct TerminalAgentUsageHeaderPill: View {
         }
         .onAppear {
             wasWorking = isWorking
-            if usage == nil {
-                usage = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId)
-            }
         }
         .onChange(of: isWorking) { nowWorking in
             let prev = wasWorking
             wasWorking = nowWorking
-            if prev && !nowWorking && isActive {
+            if prev && !nowWorking && isActive && pollEnabled {
                 Task {
                     try? await Task.sleep(nanoseconds: 900_000_000)
                     await pollOnce()
                 }
             }
         }
-        .task(id: "\(hostId):\(blockId):\(agentKind):\(isActive)") {
-            if let cached = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId) {
-                usage = cached
-            }
+        .task(id: "\(hostId):\(blockId):\(agentKind):\(isActive):\(pollEnabled)") {
             guard isActive else { return }
+            if !pollEnabled {
+                // Chat mode drives polling into TerminalAgentUsageCache; do one initial seed if cache is still empty.
+                if usage == nil {
+                    await pollOnce()
+                }
+                return
+            }
             await pollOnce()
             var agyRetryDone = false
             while !Task.isCancelled {
@@ -3688,9 +3883,6 @@ struct TerminalAgentUsageHeaderPill: View {
             forceReload: false
         ), let u = snap.usage, !u.isEmpty {
             TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
-            if usage != u {
-                usage = u
-            }
         }
     }
 }

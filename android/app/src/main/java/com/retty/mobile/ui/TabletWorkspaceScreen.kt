@@ -1882,7 +1882,7 @@ private fun TabletPaneCard(
                     val chatOn = state.isAgentChatActive(host.id, blockId)
                     val agentKind = meta?.agentChatKind
                     val hasAgent = agentKind != null
-                    if (agentKind != null && !chatOn) {
+                    if (agentKind != null) {
                         TerminalAgentUsageHeaderPill(
                             hostId = host.id,
                             sessionId = session.sessionId,
@@ -1890,6 +1890,7 @@ private fun TabletPaneCard(
                             agentKind = agentKind,
                             isWorking = isWorking,
                             isActive = true,
+                            pollEnabled = !chatOn,
                             theme = theme,
                         )
                         Spacer(Modifier.width(3.dp))
@@ -1940,6 +1941,7 @@ private fun TabletPaneCard(
                     theme = theme,
                     lang = state.appLanguage,
                     isActive = focused,
+                    showUsageFooter = false,
                     onSwitchToTerminal = { viewModel.setAgentChatActive(false, host.id, blockId) },
                     onOpenImagePath = { path ->
                         viewModel.openTerminalLink(

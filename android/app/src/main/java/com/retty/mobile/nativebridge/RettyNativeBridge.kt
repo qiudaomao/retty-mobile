@@ -201,6 +201,22 @@ object RettyNativeBridge {
         }
     }
 
+    suspend fun listAgentFiles(
+        hostId: String,
+        blockId: String,
+    ): Result<List<String>> = runCatching {
+        val payload = JSONObject()
+            .put("type", "agent_chat_list_files")
+            .put("host_id", hostId)
+            .put("block_id", blockId)
+        val valStr = dispatchIo(payload)
+        if (valStr.isBlank()) return@runCatching emptyList()
+        val arr = JSONObject(valStr).optJSONArray("files") ?: return@runCatching emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i).takeIf { it.isNotBlank() }
+        }
+    }
+
     suspend fun fetchAgentChatSnapshot(
         hostId: String,
         blockId: String,

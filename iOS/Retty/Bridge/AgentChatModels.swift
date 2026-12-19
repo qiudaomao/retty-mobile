@@ -477,6 +477,25 @@ extension RettyBridge {
         return res.sessions
     }
 
+    private struct FileListEnvelope: Decodable {
+        let files: [String]
+    }
+
+    func listAgentFiles(
+        hostId: String,
+        blockId: String
+    ) async throws -> [String] {
+        let payload: [String: Any] = [
+            "type": "agent_chat_list_files",
+            "host_id": hostId,
+            "block_id": blockId,
+        ]
+        let jsonStr = try await dispatchAsync(payload)
+        guard let data = jsonStr.data(using: .utf8) else { return [] }
+        let res = try JSONDecoder().decode(FileListEnvelope.self, from: data)
+        return res.files
+    }
+
     func fetchAgentChatSnapshot(
         hostId: String,
         blockId: String,
