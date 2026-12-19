@@ -112,6 +112,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onOpenTerminalLink: ((DetectedTerminalLink) -> Unit)? = null
     var onOpenKittyImage: ((Bitmap, String) -> Unit)? = null
     var onFocusRequested: (() -> Unit)? = null
+    var onInterceptImeRequest: (() -> Unit)? = null
     var onSizeMismatchChanged: ((Boolean, Int, Int) -> Unit)? = null
 
     private var lastTakeoverAtMs: Long = 0L
@@ -254,7 +255,13 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     }
                     return true
                 }
-                requestFocusAndShowIme()
+                val intercept = onInterceptImeRequest
+                if (intercept != null) {
+                    reclaimWidthIfNeeded()
+                    intercept()
+                } else {
+                    requestFocusAndShowIme()
+                }
                 if (fitWidth) {
                     triggerAutoTakeoverOnFocus()
                 }

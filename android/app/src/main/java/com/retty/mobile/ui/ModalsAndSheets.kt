@@ -1115,6 +1115,14 @@ fun SettingsBottomSheet(
                 )
                 SettingsDivider(theme)
                 SettingsToggleRow(
+                    title = L10n.tr("settings.terminal_input_field", lang),
+                    subtitle = L10n.tr("settings.terminal_input_field_sub", lang),
+                    checked = state.terminalInputField,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setTerminalInputField(it) },
+                )
+                SettingsDivider(theme)
+                SettingsToggleRow(
                     title = L10n.tr("settings.fit_width", lang),
                     subtitle = L10n.tr("settings.fit_width_sub", lang),
                     checked = state.fitWidthOnPhone,

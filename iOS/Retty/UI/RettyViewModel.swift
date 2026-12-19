@@ -177,6 +177,14 @@ final class RettyViewModel: ObservableObject {
             UserDefaults.standard.set(autoSwitchAgentChat, forKey: "retty.autoSwitchAgentChat")
         }
     }
+    @Published var terminalInputField: Bool = {
+        UserDefaults.standard.bool(forKey: "retty.terminalInputField")
+    }() {
+        didSet {
+            UserDefaults.standard.set(terminalInputField, forKey: "retty.terminalInputField")
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
     private var seededAgentHosts: Set<String> = []
     private var knownPaneAgents: [String: String] = [:]
     @Published var appLanguage: AppLanguage = L10n.currentLanguage {
@@ -1752,6 +1760,7 @@ final class RettyViewModel: ObservableObject {
             tabletFontSize: tabletFont,
             smoothScrolling: smoothScrolling,
             copyOnSelect: copyOnSelect,
+            terminalInputField: terminalInputField,
             fitWidthOnPhone: fitWidthOnPhone,
             paneIconCutout: paneIconCutout,
             verticalTabs: existingCloud?.verticalTabs ?? verticalTabs,
@@ -1890,6 +1899,9 @@ final class RettyViewModel: ObservableObject {
                 smoothScrolling = cp.smoothScrolling
                 if let cos = cp.copyOnSelect {
                     copyOnSelect = cos
+                }
+                if let tif = cp.terminalInputField {
+                    terminalInputField = tif
                 }
                 fitWidthOnPhone = cp.fitWidthOnPhone
                 paneIconCutout = cp.paneIconCutout

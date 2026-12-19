@@ -222,5 +222,11 @@
 
 "settings.auto_switch_agent_chat" = "채팅 모드 자동 전환";
 "settings.auto_switch_agent_chat_sub" = "패널에서 Claude Code, Codex 또는 Antigravity가 새로 시작되면 자동으로 채팅 UI로 전환";
+"settings.terminal_input_field" = "터미널 입력창";
+"settings.terminal_input_field_sub" = "터미널 하단 입력창에서 텍스트를 작성한 뒤 전송";
+"terminal.input_placeholder" = "명령어 또는 텍스트 입력…";
+"terminal.input_send" = "전송 (Enter 포함)";
+"terminal.input_insert" = "입력만 (Enter 없음)";
+"terminal.input_toggle" = "입력창 전환";
 "chat.tasks_title" = "작업 (%@/%@)";
 "chat.tasks_all_done" = "%@개 작업 모두 완료";

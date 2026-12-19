@@ -285,6 +285,8 @@ struct TabletWorkspaceView: View {
     @State private var keyboardBottomInset: CGFloat = 0
     @State private var trailingSafeArea: CGFloat = 0
     @State private var duoFilterExpanded: Bool = false
+    @State private var draftsByPane: [String: String] = [:]
+    @State private var inputFocusTick: Int = 0
 
     var body: some View {
         let theme = vm.theme
@@ -509,11 +511,52 @@ struct TabletWorkspaceView: View {
                 .padding(.leading, 6)
                 .padding(.trailing, useRightUtilityRail ? 2 : 6)
                 .padding(.bottom, keyboardBottomInset > 0 ? 6 : 8)
+
+                if vm.terminalInputField,
+                   let activePane = session?.orderedPanes.first(where: { $0.blockId == vm.focusedBlockId })
+                    ?? session?.orderedPanes.first(where: { $0.windowId == activeWindow?.windowId })
+                    ?? session?.orderedPanes.first,
+                   !vm.isAgentChatActive(hostId: activePane.hostId, blockId: activePane.blockId) {
+                    let pKey = "\(activePane.hostId):\(activePane.blockId)"
+                    TerminalInputFieldBar(
+                        pane: activePane,
+                        text: Binding(
+                            get: { draftsByPane[pKey] ?? "" },
+                            set: { draftsByPane[pKey] = $0 }
+                        ),
+                        theme: theme,
+                        lang: vm.appLanguage,
+                        ctrlArmed: vm.ctrlArmed,
+                        altArmed: vm.altArmed,
+                        focusRequestTick: inputFocusTick,
+                        onToggleCtrl: { vm.ctrlArmed.toggle() },
+                        onToggleAlt: { vm.altArmed.toggle() },
+                        onConsumeStickyMods: {
+                            vm.ctrlArmed = false
+                            vm.altArmed = false
+                        },
+                        onClearTerminal: {
+                            vm.clearPane(hostId: activePane.hostId, sessionId: activePane.sessionId, blockId: activePane.blockId)
+                        },
+                        onCollapse: { wasFocused in
+                            vm.terminalInputField = false
+                            if wasFocused {
+                                NotificationCenter.default.post(
+                                    name: .rettyTerminalFocusDirectSurface,
+                                    object: pKey
+                                )
+                            }
+                        }
+                    )
+                }
             }
             .padding(.bottom, keyboardBottomInset)
             .ignoresSafeArea(.container, edges: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .background(Color(rgb: theme.workspaceBg))
+            .onReceive(NotificationCenter.default.publisher(for: .rettyTerminalFocusInputField)) { _ in
+                inputFocusTick += 1
+            }
             }
 
             if useRightUtilityRail {
@@ -1844,6 +1887,7 @@ private struct TabletPaneCardView: View {
                     fontSizePt: vm.workspace.fontSize,
                     ctrlArmed: vm.ctrlArmed,
                     altArmed: vm.altArmed,
+                    inputFieldEnabled: vm.terminalInputField,
                     onConsumeStickyMods: {
                         vm.ctrlArmed = false
                         vm.altArmed = false
@@ -1866,8 +1910,23 @@ private struct TabletPaneCardView: View {
                             vm.focusPane(hostId: host.id, sessionId: session.sessionId, windowId: window.windowId, blockId: blockId)
                         }
                     },
+                    onInterceptImeRequest: vm.terminalInputField ? {
+                        NotificationCenter.default.post(name: .rettyTerminalFocusInputField, object: nil)
+                    } : nil,
                     onToggleCtrl: { vm.ctrlArmed.toggle() },
                     onToggleAlt: { vm.altArmed.toggle() },
+                    onToggleInputField: {
+                        let next = !vm.terminalInputField
+                        vm.terminalInputField = next
+                        if next {
+                            NotificationCenter.default.post(name: .rettyTerminalFocusInputField, object: nil)
+                        } else {
+                            NotificationCenter.default.post(
+                                name: .rettyTerminalFocusDirectSurface,
+                                object: "\(host.id):\(blockId)"
+                            )
+                        }
+                    },
                     onClearTerminal: {
                         vm.clearPane(hostId: host.id, sessionId: session.sessionId, blockId: blockId)
                     },

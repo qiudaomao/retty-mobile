@@ -222,5 +222,11 @@
 
 "settings.auto_switch_agent_chat" = "チャットモードへ自動切替";
 "settings.auto_switch_agent_chat_sub" = "ペインで Claude Code・Codex・Antigravity が新規起動したら自動的にチャット UI へ切替";
+"settings.terminal_input_field" = "ターミナル入力欄";
+"settings.terminal_input_field_sub" = "ターミナル下部の入力欄で編集してから送信";
+"terminal.input_placeholder" = "コマンドやテキストを入力…";
+"terminal.input_send" = "送信 (Enter付き)";
+"terminal.input_insert" = "入力のみ (Enterなし)";
+"terminal.input_toggle" = "入力欄を切替";
 "chat.tasks_title" = "タスク (%@/%@)";
 "chat.tasks_all_done" = "全 %@ 件のタスクが完了";

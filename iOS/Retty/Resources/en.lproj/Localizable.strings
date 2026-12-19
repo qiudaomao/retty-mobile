@@ -222,5 +222,11 @@
 
 "settings.auto_switch_agent_chat" = "Auto-switch to Chat Mode";
 "settings.auto_switch_agent_chat_sub" = "Automatically open Chat UI when Claude Code, Codex, or Antigravity starts in a pane";
+"settings.terminal_input_field" = "Terminal Input Field";
+"settings.terminal_input_field_sub" = "Compose text in a bottom input bar before sending to the terminal";
+"terminal.input_placeholder" = "Type command or text…";
+"terminal.input_send" = "Send with Enter";
+"terminal.input_insert" = "Insert without Enter";
+"terminal.input_toggle" = "Toggle Input Field";
 "chat.tasks_title" = "Tasks (%@/%@)";
 "chat.tasks_all_done" = "All %@ tasks completed";

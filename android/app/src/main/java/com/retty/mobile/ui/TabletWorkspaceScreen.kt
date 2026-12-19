@@ -47,12 +47,16 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -377,14 +381,19 @@ fun TabletWorkspaceScreen(
     val rootView = LocalView.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val focusedSurfaceRef = remember { arrayOfNulls<com.retty.mobile.terminal.TerminalSurfaceView>(1) }
+    val draftsByPane = remember { mutableStateMapOf<String, String>() }
+    var inputFocusTick by remember { mutableIntStateOf(0) }
 
     val activePane = remember(session, activeWindow, state.focusedBlockId) {
         session?.orderedPanes?.firstOrNull { it.blockId == state.focusedBlockId }
             ?: session?.orderedPanes?.firstOrNull { it.windowId == activeWindow?.windowId }
             ?: session?.orderedPanes?.firstOrNull()
     }
+    val activePaneChatActive = activePane != null && state.isAgentChatActive(activePane.hostId, activePane.blockId)
     val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(density) > 0
-    val showAccessoryBar = activePane != null && imeVisible
+    val showAccessoryBar = activePane != null && imeVisible && !activePaneChatActive
 
     // Clear stale bounds when switching session or tab
     LaunchedEffect(session?.sessionId, activeWindow?.windowId) {
@@ -392,6 +401,10 @@ fun TabletWorkspaceScreen(
         dragController.tabBounds.clear()
     }
 
+    CompositionLocalProvider(
+        LocalTabletInputFieldRequest provides { inputFocusTick++ },
+        LocalTabletFocusedSurfaceSink provides { v -> focusedSurfaceRef[0] = v },
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -618,6 +631,37 @@ fun TabletWorkspaceScreen(
             }
         }
 
+        if (activePane != null && state.terminalInputField && !activePaneChatActive) {
+            val pKey = "${activePane.hostId}:${activePane.blockId}"
+            TerminalInputFieldBar(
+                paneKey = pKey,
+                value = draftsByPane[pKey].orEmpty(),
+                onValueChange = { draftsByPane[pKey] = it },
+                theme = theme,
+                lang = lang,
+                focusRequestTick = inputFocusTick,
+                onCommit = { text, sendEnter ->
+                    commitTerminalInput(
+                        scope = scope,
+                        hostId = activePane.hostId,
+                        sessionId = activePane.sessionId,
+                        blockId = activePane.blockId,
+                        text = text,
+                        sendEnter = sendEnter,
+                        surface = focusedSurfaceRef[0],
+                    )
+                },
+                onCollapse = {
+                    val wasImeOpen = imeVisible
+                    viewModel.setTerminalInputField(false)
+                    focusManager.clearFocus()
+                    if (wasImeOpen) {
+                        focusedSurfaceRef[0]?.requestFocusAndShowIme()
+                    }
+                },
+            )
+        }
+
         if (showAccessoryBar && activePane != null) {
             TerminalAccessoryBar(
                 hostId = activePane.hostId,
@@ -628,6 +672,18 @@ fun TabletWorkspaceScreen(
                 ctrlArmed = state.ctrlArmed,
                 altArmed = state.altArmed,
                 selectionActive = state.selectionActive,
+                inputFieldEnabled = state.terminalInputField,
+                onToggleInputField = {
+                    val next = !state.terminalInputField
+                    viewModel.setTerminalInputField(next)
+                    if (next) {
+                        focusedSurfaceRef[0]?.clearFocus()
+                        inputFocusTick++
+                    } else {
+                        focusManager.clearFocus()
+                        focusedSurfaceRef[0]?.requestFocusAndShowIme()
+                    }
+                },
                 onToggleCtrl = { viewModel.toggleCtrlArmed() },
                 onToggleAlt = { viewModel.toggleAltArmed() },
                 onSendKey = { keyName, mods ->
@@ -762,7 +818,12 @@ fun TabletWorkspaceScreen(
             }
         }
     }
+    }
 }
+
+private val LocalTabletInputFieldRequest = compositionLocalOf<(() -> Unit)?> { null }
+private val LocalTabletFocusedSurfaceSink =
+    compositionLocalOf<((com.retty.mobile.terminal.TerminalSurfaceView) -> Unit)?> { null }
 
 @Composable
 private fun TabletTabBar(
@@ -1997,6 +2058,8 @@ private fun TabletPaneCard(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
+                val inputReq = LocalTabletInputFieldRequest.current
+                val surfaceSink = LocalTabletFocusedSurfaceSink.current
                 LiveTerminalSurface(
                     pane = paneRef,
                     isActive = focused,
@@ -2035,6 +2098,14 @@ private fun TabletPaneCard(
                     onFocusRequested = {
                         if (!focused) {
                             viewModel.focusPane(host.id, session.sessionId, window.windowId, blockId)
+                        }
+                    },
+                    onInterceptImeRequest = if (state.terminalInputField) {
+                        { inputReq?.invoke() }
+                    } else null,
+                    onViewReady = { v ->
+                        if (focused) {
+                            surfaceSink?.invoke(v)
                         }
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth(),

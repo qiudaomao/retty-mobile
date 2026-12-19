@@ -12,6 +12,8 @@ struct PhonePanePagerView: View {
 
     @State private var currentBlockId: String = ""
     @State private var keyboardBottomInset: CGFloat = 0
+    @State private var draftsByPane: [String: String] = [:]
+    @State private var inputFocusTick: Int = 0
 
     private var host: HostState? {
         vm.workspace.hosts.first { $0.id == hostId } ?? vm.activeHost
@@ -163,6 +165,7 @@ struct PhonePanePagerView: View {
                                                 fontSizePt: vm.workspace.fontSize,
                                                 ctrlArmed: vm.ctrlArmed,
                                                 altArmed: vm.altArmed,
+                                                inputFieldEnabled: vm.terminalInputField,
                                                 onConsumeStickyMods: {
                                                     vm.ctrlArmed = false
                                                     vm.altArmed = false
@@ -176,8 +179,23 @@ struct PhonePanePagerView: View {
                                                 },
                                                 onFontSizeChanged: { vm.setFontSize($0) },
                                                 onFocusRequested: nil,
+                                                onInterceptImeRequest: vm.terminalInputField ? {
+                                                    inputFocusTick += 1
+                                                } : nil,
                                                 onToggleCtrl: { vm.ctrlArmed.toggle() },
                                                 onToggleAlt: { vm.altArmed.toggle() },
+                                                onToggleInputField: {
+                                                    let next = !vm.terminalInputField
+                                                    vm.terminalInputField = next
+                                                    if next {
+                                                        inputFocusTick += 1
+                                                    } else {
+                                                        NotificationCenter.default.post(
+                                                            name: .rettyTerminalFocusDirectSurface,
+                                                            object: "\(pane.hostId):\(pane.blockId)"
+                                                        )
+                                                    }
+                                                },
                                                 onClearTerminal: {
                                                     vm.clearPane(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
                                                 },
@@ -267,6 +285,43 @@ struct PhonePanePagerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+
+            // Optional bottom terminal input field (buffered compose before committing to terminal)
+            if let cp = currentPane,
+               vm.terminalInputField,
+               !vm.isAgentChatActive(hostId: cp.hostId, blockId: cp.blockId) {
+                let pKey = "\(cp.hostId):\(cp.blockId)"
+                TerminalInputFieldBar(
+                    pane: cp,
+                    text: Binding(
+                        get: { draftsByPane[pKey] ?? "" },
+                        set: { draftsByPane[pKey] = $0 }
+                    ),
+                    theme: theme,
+                    lang: lang,
+                    ctrlArmed: vm.ctrlArmed,
+                    altArmed: vm.altArmed,
+                    focusRequestTick: inputFocusTick,
+                    onToggleCtrl: { vm.ctrlArmed.toggle() },
+                    onToggleAlt: { vm.altArmed.toggle() },
+                    onConsumeStickyMods: {
+                        vm.ctrlArmed = false
+                        vm.altArmed = false
+                    },
+                    onClearTerminal: {
+                        vm.clearPane(hostId: cp.hostId, sessionId: cp.sessionId, blockId: cp.blockId)
+                    },
+                    onCollapse: { wasFocused in
+                        vm.terminalInputField = false
+                        if wasFocused {
+                            NotificationCenter.default.post(
+                                name: .rettyTerminalFocusDirectSurface,
+                                object: pKey
+                            )
+                        }
+                    }
+                )
+            }
 
             // Visual Tab/Pane Mini-Layout Indicator Strip (always rides flush above keyboard or at screen bottom)
             if let host, let session, !session.windows.isEmpty {
@@ -1049,5 +1104,300 @@ private struct EdgeSwipeBackCoordinator: UIViewRepresentable {
             }
             return nil
         }
+    }
+}
+
+// MARK: - Bottom Terminal Input Field Bar (Optional Buffered Compose Mode)
+
+struct TerminalInputFieldBar: View {
+    let pane: OrderedPaneRef
+    @Binding var text: String
+    let theme: ThemePalette
+    let lang: AppLanguage
+    let ctrlArmed: Bool
+    let altArmed: Bool
+    let focusRequestTick: Int
+    let onToggleCtrl: () -> Void
+    let onToggleAlt: () -> Void
+    let onConsumeStickyMods: () -> Void
+    let onClearTerminal: () -> Void
+    let onCollapse: (_ wasFocused: Bool) -> Void
+
+    @FocusState private var inputFocused: Bool
+
+    private func commit(sendEnter: Bool) {
+        let payload = text
+        if !payload.isEmpty {
+            text = ""
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if !payload.isEmpty {
+            if payload.contains("\n") {
+                RettyBridge.shared.sendPaste(
+                    hostId: pane.hostId,
+                    sessionId: pane.sessionId,
+                    blockId: pane.blockId,
+                    text: payload
+                )
+            } else {
+                RettyBridge.shared.sendText(
+                    hostId: pane.hostId,
+                    sessionId: pane.sessionId,
+                    blockId: pane.blockId,
+                    text: payload
+                )
+            }
+        }
+        if sendEnter {
+            if payload.contains("\n") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) {
+                    RettyBridge.shared.sendKey(
+                        hostId: pane.hostId,
+                        sessionId: pane.sessionId,
+                        blockId: pane.blockId,
+                        keyName: "enter",
+                        mods: 0
+                    )
+                }
+            } else {
+                RettyBridge.shared.sendKey(
+                    hostId: pane.hostId,
+                    sessionId: pane.sessionId,
+                    blockId: pane.blockId,
+                    keyName: "enter",
+                    mods: 0
+                )
+            }
+        }
+    }
+
+    private func sendKey(_ keyName: String, mods: UInt16 = 0) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        var effective = mods
+        if ctrlArmed { effective |= 2 }
+        if altArmed { effective |= 4 }
+        RettyBridge.shared.sendKey(
+            hostId: pane.hostId,
+            sessionId: pane.sessionId,
+            blockId: pane.blockId,
+            keyName: keyName,
+            mods: effective
+        )
+        if mods == 0 && (ctrlArmed || altArmed) {
+            onConsumeStickyMods()
+        }
+    }
+
+    var body: some View {
+        let dividerColor = theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+        let pillBg = theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
+        let pillBorder = theme.dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)
+        let hasText = !text.isEmpty
+
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(dividerColor)
+                .frame(height: 0.5)
+
+            HStack(alignment: .bottom, spacing: 6) {
+                // Switch back to direct terminal input
+                Button {
+                    let wasFocused = inputFocused
+                    inputFocused = false
+                    onCollapse(wasFocused)
+                } label: {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle()
+                                .fill(pillBg)
+                                .overlay(Circle().stroke(pillBorder, lineWidth: 0.5))
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("terminal.input_toggle", lang: lang))
+
+                // Buffered multi-line input field
+                TextField(
+                    L10n.tr("terminal.input_placeholder", lang: lang),
+                    text: $text,
+                    axis: .vertical
+                )
+                .font(.system(size: 14.5))
+                .foregroundStyle(Color(rgb: theme.text))
+                .lineLimit(1...4)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(false)
+                .focused($inputFocused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 17, style: .continuous)
+                        .fill(pillBg)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                                .stroke(pillBorder, lineWidth: 0.6)
+                        )
+                )
+
+                // Insert text without Enter (when text is non-empty)
+                if hasText {
+                    Button {
+                        commit(sendEnter: false)
+                    } label: {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .frame(width: 34, height: 34)
+                            .background(
+                                Circle()
+                                    .fill(pillBg)
+                                    .overlay(Circle().stroke(pillBorder, lineWidth: 0.5))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("terminal.input_insert", lang: lang))
+                }
+
+                // Send text + Enter (or bare Enter when empty)
+                Button {
+                    commit(sendEnter: true)
+                } label: {
+                    Image(systemName: "return")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(hasText ? .white : Color(rgb: theme.textDim))
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle()
+                                .fill(hasText ? Color(rgb: theme.accent) : pillBg)
+                                .overlay(
+                                    Circle()
+                                        .stroke(hasText ? Color.clear : pillBorder, lineWidth: 0.5)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("terminal.input_send", lang: lang))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color(rgb: theme.paneBg))
+
+            // Compact quick-key strip while the input field has keyboard focus
+            if inputFocused {
+                Rectangle()
+                    .fill(dividerColor)
+                    .frame(height: 0.5)
+
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            quickKeyChip("⎋") { sendKey("escape") }
+                            quickKeyChip("⇥") { sendKey("tab") }
+                            quickKeyChip("⌃", active: ctrlArmed) { onToggleCtrl() }
+                            quickKeyChip("⌥", active: altArmed) { onToggleAlt() }
+                            quickKeyChip("↑") { sendKey("up") }
+                            quickKeyChip("↓") { sendKey("down") }
+                            quickKeyChip("←") { sendKey("left") }
+                            quickKeyChip("→") { sendKey("right") }
+                            quickKeyChip("^C") { sendKey("c", mods: 2) }
+                            quickKeyChip("^D") { sendKey("d", mods: 2) }
+                            quickSymbolChip("doc.on.clipboard") {
+                                if let s = UIPasteboard.general.string, !s.isEmpty {
+                                    text += s
+                                }
+                            }
+                            quickSymbolChip("eraser") { onClearTerminal() }
+                            quickKeyChip("/") { text += "/" }
+                            quickKeyChip("-") { text += "-" }
+                            quickKeyChip("|") { text += "|" }
+                        }
+                    }
+
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(width: 0.75, height: 20)
+
+                    // Active Input Field toggle chip (tap to return to direct terminal input)
+                    Button {
+                        inputFocused = false
+                        onCollapse(true)
+                    } label: {
+                        Image(systemName: "character.textbox")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 30)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color(rgb: theme.accent))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("terminal.input_toggle", lang: lang))
+
+                    Button {
+                        inputFocused = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .frame(width: 36, height: 30)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color(rgb: theme.sidebarHover))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(rgb: theme.sidebarBg))
+            }
+        }
+        .onChange(of: focusRequestTick) { tick in
+            if tick > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                    inputFocused = true
+                }
+            }
+        }
+        .onAppear {
+            if focusRequestTick > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                    inputFocused = true
+                }
+            }
+        }
+    }
+
+    private func quickKeyChip(_ label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundStyle(active ? .white : Color(rgb: theme.text))
+                .padding(.horizontal, 9)
+                .frame(minWidth: 32, minHeight: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(active ? Color(rgb: theme.accent) : Color(rgb: theme.sidebarHover))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickSymbolChip(_ systemName: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(Color(rgb: theme.text))
+                .frame(width: 34, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color(rgb: theme.sidebarHover))
+                )
+        }
+        .buttonStyle(.plain)
     }
 }

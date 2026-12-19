@@ -96,6 +96,7 @@ data class UiState(
     val smoothScrolling: Boolean = true,
     val copyOnSelect: Boolean = true,
     val autoSwitchAgentChat: Boolean = false,
+    val terminalInputField: Boolean = false,
     val fitWidthOnPhone: Boolean = true,
     val paneIconCutout: Boolean = true,
     val verticalTabs: Boolean = false,
@@ -301,6 +302,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             smoothScrolling = prefs.getBoolean(KEY_SMOOTH_SCROLL, true),
             copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
             autoSwitchAgentChat = prefs.getBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, false),
+            terminalInputField = prefs.getBoolean(KEY_TERMINAL_INPUT_FIELD, false),
             fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
             paneIconCutout = prefs.getBoolean(KEY_PANE_CUTOUT, true),
             verticalTabs = readVerticalTabsPref(),
@@ -548,6 +550,15 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoSwitchAgentChat(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, enabled).apply()
         _ui.update { it.copy(autoSwitchAgentChat = enabled) }
+    }
+
+    fun setTerminalInputField(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_TERMINAL_INPUT_FIELD, enabled).apply()
+        _ui.update { it.copy(terminalInputField = enabled) }
+    }
+
+    fun toggleTerminalInputField() {
+        setTerminalInputField(!_ui.value.terminalInputField)
     }
 
     private val seededAgentHosts = mutableSetOf<String>()
@@ -1856,6 +1867,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_SMOOTH_SCROLL = "smooth_scrolling"
         private const val KEY_COPY_ON_SELECT = "copy_on_select"
         private const val KEY_AUTO_SWITCH_AGENT_CHAT = "auto_switch_agent_chat"
+        private const val KEY_TERMINAL_INPUT_FIELD = "terminal_input_field"
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"
         private const val KEY_PANE_CUTOUT = "pane_icon_cutout"
         private const val KEY_VERTICAL_TABS = "vertical_tabs"

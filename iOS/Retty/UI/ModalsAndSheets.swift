@@ -797,6 +797,19 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    Toggle(isOn: $vm.terminalInputField) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.terminal_input_field", lang: lang))
+                                Text(L10n.tr("settings.terminal_input_field_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "character.textbox", color: .orange)
+                        }
+                    }
+
                     Toggle(isOn: $vm.fitWidthOnPhone) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {

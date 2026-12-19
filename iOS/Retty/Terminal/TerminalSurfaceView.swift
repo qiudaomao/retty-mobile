@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 
 extension Notification.Name {
     static let rettyKeyboardAccessoryFrameChanged = Notification.Name("RettyKeyboardAccessoryFrameChanged")
+    static let rettyTerminalFocusDirectSurface = Notification.Name("RettyTerminalFocusDirectSurface")
+    static let rettyTerminalFocusInputField = Notification.Name("RettyTerminalFocusInputField")
 }
 
 /// Custom `UIInputView` tracking its live screen-space top edge so views riding above the keyboard
@@ -120,6 +122,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     }
     var ctrlArmed: Bool = false { didSet { updateAccessoryModButtons() } }
     var altArmed: Bool = false { didSet { updateAccessoryModButtons() } }
+    var inputFieldEnabled: Bool = false { didSet { updateAccessoryModButtons() } }
 
     var onConsumeStickyMods: (() -> Void)?
     var onSelectionModeChanged: ((Bool) -> Void)?
@@ -130,8 +133,10 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     var onOpenTerminalLink: ((DetectedTerminalLink) -> Void)?
     var onOpenKittyImage: ((UIImage, String) -> Void)?
     var onFocusRequested: (() -> Void)?
+    var onInterceptImeRequest: (() -> Void)?
     var onToggleCtrl: (() -> Void)?
     var onToggleAlt: (() -> Void)?
+    var onToggleInputField: (() -> Void)?
     var onSizeMismatchChanged: ((Bool, Int, Int) -> Void)?
 
     private var lastTakeoverAt: Date?
@@ -187,6 +192,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     // Accessory bar modifier buttons
     private weak var ctrlButton: UIButton?
     private weak var altButton: UIButton?
+    private weak var inputFieldButton: UIButton?
 
     // MARK: - UITextInput backing state for CJK IME + Hold-Spacebar Trackpad cursor
     var markedTextStyle: [NSAttributedString.Key: Any]?
@@ -304,6 +310,12 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             self,
             selector: #selector(handleWillEnterForeground),
             name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleFocusDirectSurface(_:)),
+            name: .rettyTerminalFocusDirectSurface,
             object: nil
         )
 
@@ -744,6 +756,18 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         trackpadHaptics.selectionChanged()
     }
 
+    @objc private func handleFocusDirectSurface(_ note: Notification) {
+        guard let target = note.object as? String,
+              target == "\(hostId):\(blockId)",
+              isActivePane,
+              window != nil
+        else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isActivePane, self.window != nil else { return }
+            _ = self.becomeFirstResponder()
+        }
+    }
+
     @objc private func handleTap(_ gr: UITapGestureRecognizer) {
         stopFling()
         onFocusRequested?()
@@ -772,7 +796,9 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             return
         }
 
-        if !isFirstResponder {
+        if let intercept = onInterceptImeRequest {
+            intercept()
+        } else if !isFirstResponder {
             becomeFirstResponder()
         }
         if fitWidth {
@@ -1386,7 +1412,18 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         divider.translatesAutoresizingMaskIntoConstraints = false
         bar.addSubview(divider)
 
-        // Pinned right-side Hide Keyboard button
+        // Pinned right-side Quick Toggle (Input Field) + Hide Keyboard button
+        let inputBtn = makeSymbolButton(
+            systemName: "character.textbox",
+            pointSize: 15,
+            minWidth: 38
+        ) { [weak self] in
+            self?.onToggleInputField?()
+        }
+        inputBtn.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(inputBtn)
+        inputFieldButton = inputBtn
+
         let dismissBtn = makeSymbolButton(
             systemName: "keyboard.chevron.compact.down",
             pointSize: 15,
@@ -1403,7 +1440,12 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             dismissBtn.heightAnchor.constraint(equalToConstant: 34),
             dismissBtn.widthAnchor.constraint(equalToConstant: 42),
 
-            divider.trailingAnchor.constraint(equalTo: dismissBtn.leadingAnchor, constant: -6),
+            inputBtn.trailingAnchor.constraint(equalTo: dismissBtn.leadingAnchor, constant: -5),
+            inputBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            inputBtn.heightAnchor.constraint(equalToConstant: 34),
+            inputBtn.widthAnchor.constraint(equalToConstant: 38),
+
+            divider.trailingAnchor.constraint(equalTo: inputBtn.leadingAnchor, constant: -6),
             divider.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             divider.widthAnchor.constraint(equalToConstant: 0.5),
             divider.heightAnchor.constraint(equalToConstant: 22),
@@ -1514,6 +1556,8 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         ctrlButton?.tintColor = ctrlArmed ? .white : .label
         altButton?.backgroundColor = altArmed ? UIColor.systemBlue : UIColor.secondarySystemFill
         altButton?.tintColor = altArmed ? .white : .label
+        inputFieldButton?.backgroundColor = inputFieldEnabled ? UIColor.systemBlue : UIColor.secondarySystemFill
+        inputFieldButton?.tintColor = inputFieldEnabled ? .white : .label
     }
 
     private func sendNamedKey(_ name: String, mods: UInt16) {
@@ -2181,14 +2225,17 @@ struct LiveTerminalView: View {
     let fontSizePt: Float
     let ctrlArmed: Bool
     let altArmed: Bool
+    var inputFieldEnabled: Bool = false
     let onConsumeStickyMods: () -> Void
     let onSelectionModeChanged: (Bool) -> Void
     var onTextCopied: ((String) -> Void)? = nil
     var onToastMessage: ((String) -> Void)? = nil
     let onFontSizeChanged: (Float) -> Void
     let onFocusRequested: (() -> Void)?
+    var onInterceptImeRequest: (() -> Void)? = nil
     let onToggleCtrl: () -> Void
     let onToggleAlt: () -> Void
+    var onToggleInputField: (() -> Void)? = nil
     let onClearTerminal: () -> Void
     var onOpenTerminalLink: ((DetectedTerminalLink) -> Void)? = nil
     var onOpenKittyImage: ((UIImage, String) -> Void)? = nil
@@ -2213,14 +2260,17 @@ struct LiveTerminalView: View {
                 fontSizePt: fontSizePt,
                 ctrlArmed: ctrlArmed,
                 altArmed: altArmed,
+                inputFieldEnabled: inputFieldEnabled,
                 onConsumeStickyMods: onConsumeStickyMods,
                 onSelectionModeChanged: onSelectionModeChanged,
                 onTextCopied: onTextCopied,
                 onToastMessage: onToastMessage,
                 onFontSizeChanged: onFontSizeChanged,
                 onFocusRequested: onFocusRequested,
+                onInterceptImeRequest: onInterceptImeRequest,
                 onToggleCtrl: onToggleCtrl,
                 onToggleAlt: onToggleAlt,
+                onToggleInputField: onToggleInputField,
                 onClearTerminal: onClearTerminal,
                 onOpenTerminalLink: onOpenTerminalLink,
                 onOpenKittyImage: onOpenKittyImage,
@@ -2309,14 +2359,17 @@ private struct LiveTerminalUIViewRepresentable: UIViewRepresentable {
     let fontSizePt: Float
     let ctrlArmed: Bool
     let altArmed: Bool
+    let inputFieldEnabled: Bool
     let onConsumeStickyMods: () -> Void
     let onSelectionModeChanged: (Bool) -> Void
     let onTextCopied: ((String) -> Void)?
     let onToastMessage: ((String) -> Void)?
     let onFontSizeChanged: (Float) -> Void
     let onFocusRequested: (() -> Void)?
+    let onInterceptImeRequest: (() -> Void)?
     let onToggleCtrl: () -> Void
     let onToggleAlt: () -> Void
+    let onToggleInputField: (() -> Void)?
     let onClearTerminal: () -> Void
     let onOpenTerminalLink: ((DetectedTerminalLink) -> Void)?
     let onOpenKittyImage: ((UIImage, String) -> Void)?
@@ -2342,14 +2395,17 @@ private struct LiveTerminalUIViewRepresentable: UIViewRepresentable {
         v.keyboardVisible = keyboardVisible
         v.ctrlArmed = ctrlArmed
         v.altArmed = altArmed
+        v.inputFieldEnabled = inputFieldEnabled
         v.onConsumeStickyMods = onConsumeStickyMods
         v.onSelectionModeChanged = onSelectionModeChanged
         v.onTextCopied = onTextCopied
         v.onToastMessage = onToastMessage
         v.onFontSizeChanged = onFontSizeChanged
         v.onFocusRequested = onFocusRequested
+        v.onInterceptImeRequest = onInterceptImeRequest
         v.onToggleCtrl = onToggleCtrl
         v.onToggleAlt = onToggleAlt
+        v.onToggleInputField = onToggleInputField
         v.onClearTerminal = onClearTerminal
         v.onOpenTerminalLink = onOpenTerminalLink
         v.onOpenKittyImage = onOpenKittyImage

@@ -34,9 +34,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -96,6 +96,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,6 +106,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -600,40 +603,87 @@ fun AgentChatView(
         }
     }
 
-    val listState = rememberLazyListState()
-    val isNearBottom by remember {
+    val listState = remember(paneKey, selectedSessionPath) { LazyListState() }
+    val totalItemsCount by remember(listState) {
+        derivedStateOf { listState.layoutInfo.totalItemsCount }
+    }
+    val isNearBottom by remember(listState) {
         derivedStateOf {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
             if (total == 0) true
-            else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= total - 2
+            else {
+                val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+                lastVisible.index >= total - 1 ||
+                    (lastVisible.index == total - 2 &&
+                        (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 120)
+            }
+        }
+    }
+    var didInitialScroll by remember(paneKey, selectedSessionPath) { mutableStateOf(false) }
+    var pinnedToBottom by remember(paneKey, selectedSessionPath) { mutableStateOf(true) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to isNearBottom }
+            .collect { (scrolling, nearBottom) ->
+                if (!didInitialScroll) return@collect
+                if (nearBottom) {
+                    pinnedToBottom = true
+                } else if (scrolling) {
+                    pinnedToBottom = false
+                }
+            }
+    }
+
+    // Always jump to the bottom (latest message) when entering chat mode or switching sessions
+    LaunchedEffect(listState, totalItemsCount) {
+        if (!didInitialScroll && totalItemsCount > 0) {
+            runCatching { listState.scrollToItem(totalItemsCount - 1) }
+            // Wait a frame so newly-composed bottom turns finish measuring, then snap cleanly to the sentinel
+            withFrameNanos {}
+            val settledCount = listState.layoutInfo.totalItemsCount
+            if (settledCount > 0 && !listState.isScrollInProgress) {
+                runCatching { listState.scrollToItem(settledCount - 1) }
+            }
+            didInitialScroll = true
+            pinnedToBottom = true
         }
     }
 
-    val viewportHeightPx by remember { derivedStateOf { listState.layoutInfo.viewportSize.height } }
-    var prevViewportHeightPx by remember(paneKey) { mutableStateOf(0) }
+    val viewportHeightPx by remember(listState) { derivedStateOf { listState.layoutInfo.viewportSize.height } }
+    var prevViewportHeightPx by remember(paneKey, selectedSessionPath) { mutableStateOf(0) }
 
-    LaunchedEffect(viewportHeightPx) {
+    LaunchedEffect(listState, viewportHeightPx) {
         val prevH = prevViewportHeightPx
         if (viewportHeightPx > 0) prevViewportHeightPx = viewportHeightPx
         if (prevH > 0 && viewportHeightPx > 0) {
             val delta = prevH - viewportHeightPx
             if (kotlin.math.abs(delta) > 2) {
-                runCatching { listState.dispatchRawDelta(delta.toFloat()) }
+                if (pinnedToBottom && totalItemsCount > 0) {
+                    runCatching { listState.scrollToItem(totalItemsCount - 1) }
+                } else {
+                    runCatching { listState.dispatchRawDelta(delta.toFloat()) }
+                }
             }
         }
     }
 
-    val liveSignature = remember(snapshot, pendingPrompts.size) {
+    val liveSignature = remember(snapshot, pendingPrompts.size, isWorking) {
         val s = snapshot
         val last = s?.turns?.lastOrNull()
-        "${s?.turns?.size ?: 0}:${last?.timeline?.size ?: 0}:${last?.finalResponse?.length ?: 0}:${s?.liveTailLines?.lastOrNull() ?: ""}:${pendingPrompts.size}"
+        "${s?.turns?.size ?: 0}:${last?.timeline?.size ?: 0}:${last?.finalResponse?.length ?: 0}:${s?.liveTailLines?.lastOrNull() ?: ""}:${pendingPrompts.size}:$isWorking"
     }
 
-    LaunchedEffect(liveSignature) {
+    LaunchedEffect(listState, liveSignature) {
+        if (!didInitialScroll) return@LaunchedEffect
         val count = listState.layoutInfo.totalItemsCount
-        if (count > 0 && (isNearBottom || pendingPrompts.isNotEmpty())) {
-            runCatching { listState.scrollToItem(count - 1, Int.MAX_VALUE) }
+        if (count > 0 && (pinnedToBottom || pendingPrompts.isNotEmpty())) {
+            if (pendingPrompts.isNotEmpty()) pinnedToBottom = true
+            withFrameNanos {}
+            val latest = listState.layoutInfo.totalItemsCount
+            if (latest > 0) {
+                runCatching { listState.scrollToItem(latest - 1) }
+            }
         }
     }
 
@@ -841,9 +891,11 @@ fun AgentChatView(
                 snap != null -> {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = if (didInitialScroll) 1f else 0f },
                     ) {
                         items(snap.turns, key = { it.id }) { turn ->
                             AgentTurnItem(
@@ -993,9 +1045,12 @@ fun AgentChatView(
                                 }
                             }
                         }
+                        item(key = "agent_chat_bottom") {
+                            Spacer(Modifier.height(1.dp))
+                        }
                     }
 
-                    if (!isNearBottom) {
+                    if (didInitialScroll && !isNearBottom) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -1006,6 +1061,7 @@ fun AgentChatView(
                                 .background(rgbColor(theme.paneHeaderBg))
                                 .border(0.8.dp, rgbColor(theme.border), CircleShape)
                                 .clickable {
+                                    pinnedToBottom = true
                                     val count = listState.layoutInfo.totalItemsCount
                                     if (count > 0) {
                                         scope.launch { listState.animateScrollToItem(count - 1) }

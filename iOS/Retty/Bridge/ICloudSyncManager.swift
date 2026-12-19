@@ -24,6 +24,7 @@ struct SyncedPreferences: Codable, Equatable {
     let tabletFontSize: Float?
     let smoothScrolling: Bool
     let copyOnSelect: Bool?
+    let terminalInputField: Bool?
     let fitWidthOnPhone: Bool
     let paneIconCutout: Bool
     let verticalTabs: Bool?

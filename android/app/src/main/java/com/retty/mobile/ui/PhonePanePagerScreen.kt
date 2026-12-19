@@ -43,6 +43,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
@@ -52,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +68,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -124,7 +130,10 @@ fun PhonePanePagerScreen(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val activeSurfaceRef = remember { arrayOfNulls<TerminalSurfaceView>(1) }
+    val draftsByPane = remember { mutableStateMapOf<String, String>() }
+    var inputFocusTick by remember { mutableIntStateOf(0) }
 
     BackHandler {
         if (state.searchOpen) {
@@ -439,6 +448,9 @@ fun PhonePanePagerScreen(
                                 onOpenKittyImage = { bmp, title ->
                                     viewModel.openKittyImage(bmp, title)
                                 },
+                                onInterceptImeRequest = if (state.terminalInputField) {
+                                    { inputFocusTick++ }
+                                } else null,
                                 onViewReady = { v ->
                                     if (active) activeSurfaceRef[0] = v
                                 },
@@ -487,6 +499,41 @@ fun PhonePanePagerScreen(
             }
         }
 
+        val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val currentChatActive = currentPane != null && state.isAgentChatActive(currentPane.hostId, currentPane.blockId)
+
+        // Optional bottom terminal input field (buffered compose before committing to terminal)
+        if (currentPane != null && state.terminalInputField && !currentChatActive) {
+            val pKey = "${currentPane.hostId}:${currentPane.blockId}"
+            TerminalInputFieldBar(
+                paneKey = pKey,
+                value = draftsByPane[pKey].orEmpty(),
+                onValueChange = { draftsByPane[pKey] = it },
+                theme = theme,
+                lang = lang,
+                focusRequestTick = inputFocusTick,
+                onCommit = { text, sendEnter ->
+                    commitTerminalInput(
+                        scope = scope,
+                        hostId = currentPane.hostId,
+                        sessionId = currentPane.sessionId,
+                        blockId = currentPane.blockId,
+                        text = text,
+                        sendEnter = sendEnter,
+                        surface = activeSurfaceRef[0],
+                    )
+                },
+                onCollapse = {
+                    val wasImeOpen = imeVisible
+                    viewModel.setTerminalInputField(false)
+                    focusManager.clearFocus()
+                    if (wasImeOpen) {
+                        activeSurfaceRef[0]?.requestFocusAndShowIme()
+                    }
+                },
+            )
+        }
+
         // Bottom Visual Wireframe Session Layout Indicator Bar ([ ] [][] [ ])
         if (host != null && session != null && panes.isNotEmpty()) {
             SessionLayoutIndicatorBar(
@@ -504,8 +551,6 @@ fun PhonePanePagerScreen(
         }
 
         // Modernized Symbol Keyboard Accessory Bar (terminal mode only; Agent Chat has its own composer + hide keyboard button)
-        val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        val currentChatActive = currentPane != null && state.isAgentChatActive(currentPane.hostId, currentPane.blockId)
         if (currentPane != null && imeVisible && !currentChatActive) {
             TerminalAccessoryBar(
                 hostId = currentPane.hostId,
@@ -516,6 +561,18 @@ fun PhonePanePagerScreen(
                 ctrlArmed = state.ctrlArmed,
                 altArmed = state.altArmed,
                 selectionActive = state.selectionActive,
+                inputFieldEnabled = state.terminalInputField,
+                onToggleInputField = {
+                    val next = !state.terminalInputField
+                    viewModel.setTerminalInputField(next)
+                    if (next) {
+                        activeSurfaceRef[0]?.clearFocus()
+                        inputFocusTick++
+                    } else {
+                        focusManager.clearFocus()
+                        activeSurfaceRef[0]?.requestFocusAndShowIme()
+                    }
+                },
                 onToggleCtrl = { viewModel.toggleCtrlArmed() },
                 onToggleAlt = { viewModel.toggleAltArmed() },
                 onSendKey = { keyName, mods ->
@@ -921,6 +978,7 @@ fun LiveTerminalSurface(
     onOpenTerminalLink: ((DetectedTerminalLink) -> Unit)? = null,
     onOpenKittyImage: ((Bitmap, String) -> Unit)? = null,
     onFocusRequested: (() -> Unit)? = null,
+    onInterceptImeRequest: (() -> Unit)? = null,
     onViewReady: ((TerminalSurfaceView) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -972,6 +1030,7 @@ fun LiveTerminalSurface(
                 v.onOpenTerminalLink = onOpenTerminalLink
                 v.onOpenKittyImage = onOpenKittyImage
                 v.onFocusRequested = onFocusRequested
+                v.onInterceptImeRequest = onInterceptImeRequest
                 v.onSizeMismatchChanged = { shown, cols, rows ->
                     mismatchShown = shown
                     mismatchCols = cols
@@ -1054,6 +1113,8 @@ internal fun TerminalAccessoryBar(
     ctrlArmed: Boolean,
     altArmed: Boolean,
     selectionActive: Boolean,
+    inputFieldEnabled: Boolean = false,
+    onToggleInputField: (() -> Unit)? = null,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit,
     onSendKey: (String, Int) -> Unit,
@@ -1123,7 +1184,7 @@ internal fun TerminalAccessoryBar(
 
         Spacer(Modifier.width(6.dp))
 
-        // Subtle separator + Pinned-right Hide Keyboard button
+        // Subtle separator + Pinned-right Quick Toggle (Input Field) & Hide Keyboard button
         Box(
             modifier = Modifier
                 .width(0.75.dp)
@@ -1131,8 +1192,195 @@ internal fun TerminalAccessoryBar(
                 .background(dividerColor),
         )
         Spacer(Modifier.width(6.dp))
+        if (onToggleInputField != null) {
+            AccessoryIconChip(
+                theme = theme,
+                active = inputFieldEnabled,
+                onClick = onToggleInputField,
+            ) { tint ->
+                Icon(
+                    imageVector = Icons.Rounded.EditNote,
+                    contentDescription = L10n.tr("terminal.input_toggle", lang),
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(5.dp))
+        }
         AccessoryIconChip(theme = theme, onClick = onHideKeyboard) { tint ->
             RettyIcons.KeyboardHide(tint = tint, size = 16.dp)
+        }
+    }
+}
+
+internal fun commitTerminalInput(
+    scope: kotlinx.coroutines.CoroutineScope,
+    hostId: String,
+    sessionId: String,
+    blockId: String,
+    text: String,
+    sendEnter: Boolean,
+    surface: TerminalSurfaceView? = null,
+) {
+    surface?.ensureSizeOwnershipOnInput()
+    if (text.isNotEmpty()) {
+        if (text.contains('\n')) {
+            RettyNativeBridge.nativeSendPaste(hostId, sessionId, blockId, text)
+        } else {
+            RettyNativeBridge.nativeSendText(hostId, sessionId, blockId, text)
+        }
+    }
+    if (sendEnter) {
+        if (text.contains('\n')) {
+            scope.launch {
+                delay(35L)
+                RettyNativeBridge.nativeSendKey(hostId, sessionId, blockId, "enter", 0, "")
+            }
+        } else {
+            RettyNativeBridge.nativeSendKey(hostId, sessionId, blockId, "enter", 0, "")
+        }
+    }
+}
+
+@Composable
+internal fun TerminalInputFieldBar(
+    paneKey: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    focusRequestTick: Int,
+    onCommit: (text: String, sendEnter: Boolean) -> Unit,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dividerColor = if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+    val pillBg = if (theme.dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)
+    val pillBorder = if (theme.dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
+
+    LaunchedEffect(focusRequestTick) {
+        if (focusRequestTick > 0) {
+            delay(20L)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(rgbColor(theme.paneBg))
+            .border(0.5.dp, dividerColor)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Collapse back to direct terminal input
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(pillBg)
+                .border(0.5.dp, pillBorder, CircleShape)
+                .clickable(onClick = onCollapse),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Terminal,
+                contentDescription = L10n.tr("terminal.input_toggle", lang),
+                tint = rgbColor(theme.textDim),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+
+        // Buffered text field
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(17.dp))
+                .background(pillBg)
+                .border(0.6.dp, pillBorder, RoundedCornerShape(17.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                textStyle = TextStyle(
+                    color = rgbColor(theme.text),
+                    fontSize = 14.sp,
+                ),
+                cursorBrush = SolidColor(rgbColor(theme.accent)),
+                maxLines = 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) {
+                        Text(
+                            text = L10n.tr("terminal.input_placeholder", lang),
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                },
+            )
+        }
+
+        // Optional secondary button: Insert text without Enter
+        if (value.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .border(0.5.dp, pillBorder, CircleShape)
+                    .clickable {
+                        val txt = value
+                        onValueChange("")
+                        onCommit(txt, false)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = L10n.tr("terminal.input_insert", lang),
+                    tint = rgbColor(theme.text),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        // Primary button: Commit text + Enter (or bare Enter when empty)
+        val hasText = value.isNotEmpty()
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (hasText) rgbColor(theme.accent) else pillBg)
+                .border(
+                    width = if (hasText) 0.dp else 0.5.dp,
+                    color = if (hasText) Color.Transparent else pillBorder,
+                    shape = CircleShape,
+                )
+                .clickable {
+                    val txt = value
+                    if (txt.isNotEmpty()) onValueChange("")
+                    onCommit(txt, true)
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                contentDescription = L10n.tr("terminal.input_send", lang),
+                tint = if (hasText) Color.White else rgbColor(theme.textDim),
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
@@ -1261,20 +1509,23 @@ private fun AccessoryTextChip(
 @Composable
 private fun AccessoryIconChip(
     theme: ThemePalette,
+    active: Boolean = false,
     onClick: () -> Unit,
     icon: @Composable (tint: Color) -> Unit,
 ) {
+    val bg = if (active) rgbColor(theme.accent) else rgbColor(theme.sidebarHover)
+    val fg = if (active) Color.White else rgbColor(theme.text)
     val rim = if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
     Box(
         modifier = Modifier
             .height(34.dp)
             .width(38.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(rgbColor(theme.sidebarHover))
+            .background(bg)
             .border(0.5.dp, rim, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        icon(rgbColor(theme.text))
+        icon(fg)
     }
 }
