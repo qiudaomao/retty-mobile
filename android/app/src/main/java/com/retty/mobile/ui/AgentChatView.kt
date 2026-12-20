@@ -255,6 +255,9 @@ fun AgentChatView(
             "claude" -> "Claude Code"
             "codex" -> "Codex"
             "agy" -> "Antigravity"
+            "opencode" -> "OpenCode"
+            "omp" -> "Oh My Pi"
+            "pi" -> "Pi"
             else -> L10n.tr("chat.agent_fallback", lang)
         }
     }
@@ -496,7 +499,9 @@ fun AgentChatView(
         if (prevBusy && !isAgentBusy && isActive && latestActiveAgentKey == "agy") {
             val initiatedHere = sentPromptThisTurn
             sentPromptThisTurn = false
-            delay(if (initiatedHere) 1_100L else 3_200L)
+            // Only auto-probe from the exact Retty client that initiated this turn in Chat Mode.
+            if (!initiatedHere) return@LaunchedEffect
+            delay(1_200L)
             if (!latestIsBusyForUsage &&
                 !latestIsSendingForUsage &&
                 queuedMessages.isEmpty() &&
@@ -1925,13 +1930,44 @@ fun AgentChatView(
         }
 
         val usageSummary = snapshot?.usage
-        if (showUsageFooter && usageSummary != null && !usageSummary.isEmpty) {
-            val usageCmd = if (activeAgentKey == "codex") "/status" else "/usage"
+        if (showUsageFooter) {
+            val usageCmd = when (activeAgentKey) {
+                "codex" -> "/status"
+                "opencode" -> "/sessions"
+                "omp", "pi" -> "/session"
+                else -> "/usage"
+            }
+            val modelCmd = if (activeAgentKey == "opencode") "/models" else "/model"
+            fun openInteractiveSlash(cmd: String) {
+                inlineVtOpen = true
+                inlineVtCmdLabel = cmd
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                burstUntilMs = System.currentTimeMillis() + 20_000L
+                scope.launch {
+                    RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, cmd)
+                }
+            }
             AgentUsageFooterStrip(
                 usage = usageSummary,
+                fallbackModel = snapshot?.model,
+                agentKey = activeAgentKey,
                 usageCmdHint = usageCmd,
                 theme = theme,
-                onTap = {
+                lang = lang,
+                onTapModel = { openInteractiveSlash(modelCmd) },
+                onTapModeCycle = {
+                    burstUntilMs = System.currentTimeMillis() + 5_000L
+                    sendQuickInput(if (activeAgentKey == "opencode") "tab" else "shift_tab")
+                },
+                onSelectEffort = { lvl ->
+                    burstUntilMs = System.currentTimeMillis() + 5_000L
+                    scope.launch {
+                        RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, "/effort $lvl")
+                    }
+                },
+                onOpenEffortPicker = { openInteractiveSlash("/effort") },
+                onTapUsage = {
                     if (!isAgentBusy) {
                         scope.launch {
                             RettyNativeBridge.probeAgentChatUsage(
@@ -1939,7 +1975,7 @@ fun AgentChatView(
                                 sessionId = pane.sessionId,
                                 blockId = pane.blockId,
                                 agentKind = activeAgentKey.ifEmpty { agentKindHint },
-                                activeModel = snapshot?.model ?: usageSummary.model,
+                                activeModel = snapshot?.model ?: usageSummary?.model,
                                 manual = true,
                             )
                             performRefresh(forceReload = true, initial = false)
@@ -3250,6 +3286,7 @@ private fun AgentInlineVtCard(
             Triple("←", "left", false),
             Triple("→", "right", false),
             Triple("Tab", "tab", false),
+            Triple("⇧Tab", "shift_tab", false),
             Triple("Space", "space", false),
             Triple("⏎", "enter", true),
             Triple("Esc", "esc", false),
@@ -3540,98 +3577,237 @@ private fun AgentQueuedMessagesCard(
 
 @Composable
 private fun AgentUsageFooterStrip(
-    usage: AgentUsageSummary,
+    usage: AgentUsageSummary?,
+    fallbackModel: String?,
+    agentKey: String,
     usageCmdHint: String,
     theme: ThemePalette,
-    onTap: () -> Unit,
+    lang: AppLanguage,
+    onTapModel: () -> Unit,
+    onTapModeCycle: () -> Unit,
+    onSelectEffort: (String) -> Unit,
+    onOpenEffortPicker: () -> Unit,
+    onTapUsage: () -> Unit,
 ) {
+    val isZh = lang.resolvedCode == "zh-Hans"
+    val modelText = (usage?.model ?: fallbackModel)?.let { formatShortModelNameKt(it) }
+    val thinkingText = usage?.thinkingLevel
+    val modeText = usage?.modeLabel
+    val hasUsageMetrics = usage != null && (
+        !usage.planLabel.isNullOrBlank() ||
+            usage.contextPercent != null ||
+            usage.contextTokens > 0L ||
+            usage.quotaWindows.isNotEmpty()
+        )
+    var effortMenuExpanded by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onTap() }
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 14.dp)
             .padding(bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            if (!usage.planLabel.isNullOrBlank()) {
+            if (!modeText.isNullOrBlank()) {
                 Text(
-                    text = usage.planLabel,
-                    color = rgbColor(theme.accent),
+                    text = modeText,
+                    color = rgbColor(theme.blocked),
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                        .clip(RoundedCornerShape(4.5.dp))
+                        .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                        .clickable { onTapModeCycle() }
+                        .padding(horizontal = 5.5.dp, vertical = 2.dp),
                 )
             }
-            if (!usage.model.isNullOrBlank()) {
+
+            // Model selector pill -> opens inline `/model` picker
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f))
+                    .clickable { onTapModel() }
+                    .padding(horizontal = 5.5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
-                    text = formatShortModelNameKt(usage.model),
+                    text = modelText ?: if (isZh) "模型" else "Model",
                     color = rgbColor(theme.textDim),
                     fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-        val ctxPct = usage.contextPercent
-        if (ctxPct != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                UsageMiniProgressBar(percent = ctxPct, widthDp = 30f, theme = theme)
-                Text(
-                    text = if (usage.contextTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(usage.contextTokens)})" else "ctx $ctxPct%",
-                    color = rgbColor(theme.textDim),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.5.sp,
-                    maxLines = 1,
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = rgbColor(theme.textFaint),
+                    modifier = Modifier.size(12.dp),
                 )
             }
-        } else if (usage.contextTokens > 0L) {
-            Text(
-                text = "${formatCompactTokensKt(usage.contextTokens)} tok",
-                color = rgbColor(theme.textDim),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
-                maxLines = 1,
-            )
-        }
-        usage.quotaWindows.take(2).forEach { qw ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-            ) {
-                UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 24f, theme = theme)
+
+            // Thinking / Effort pill
+            Box {
                 Text(
-                    text = "${qw.label} ${qw.usedPercent}%",
-                    color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.5.sp,
+                    text = "✦ ${thinkingText ?: if (isZh) "思考" else "Think"}",
+                    color = if (thinkingText != null) rgbColor(theme.accent) else rgbColor(theme.textFaint),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(
+                            if (thinkingText != null) {
+                                rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.18f else 0.12f)
+                            } else if (theme.dark) {
+                                Color.White.copy(alpha = 0.06f)
+                            } else {
+                                Color.Black.copy(alpha = 0.05f)
+                            },
+                        )
+                        .clickable {
+                            when (agentKey) {
+                                "pi", "omp" -> onTapModeCycle()
+                                "claude" -> effortMenuExpanded = true
+                                else -> onTapModel()
+                            }
+                        }
+                        .padding(horizontal = 5.5.dp, vertical = 2.dp),
                 )
+                DropdownMenu(
+                    expanded = effortMenuExpanded,
+                    onDismissRequest = { effortMenuExpanded = false },
+                    modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
+                ) {
+                    listOf(
+                        "low" to if (isZh) "低 (Low)" else "Low",
+                        "medium" to if (isZh) "中 (Medium)" else "Medium",
+                        "high" to if (isZh) "高 (High)" else "High",
+                        "max" to if (isZh) "最高 (Max)" else "Max",
+                    ).forEach { (arg, lbl) ->
+                        DropdownMenuItem(
+                            text = { Text(lbl, color = rgbColor(theme.text), fontSize = 13.sp) },
+                            onClick = {
+                                effortMenuExpanded = false
+                                onSelectEffort(arg)
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = rgbColor(theme.borderSubtle))
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (isZh) "切换模式 (⇧Tab)" else "Cycle Mode (⇧Tab)",
+                                color = rgbColor(theme.textDim),
+                                fontSize = 12.5.sp,
+                            )
+                        },
+                        onClick = {
+                            effortMenuExpanded = false
+                            onTapModeCycle()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (isZh) "打开 /effort 选择器…" else "Open /effort picker…",
+                                color = rgbColor(theme.textDim),
+                                fontSize = 12.5.sp,
+                            )
+                        },
+                        onClick = {
+                            effortMenuExpanded = false
+                            onOpenEffortPicker()
+                        },
+                    )
+                }
             }
         }
-        if (usage.quotaWindows.isEmpty()) {
-            Text(
-                text = usageCmdHint,
-                color = rgbColor(theme.textFaint),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
+
+        // Separate Usage / Quota tap target
+        if (usage != null && hasUsageMetrics) {
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
-            )
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable { onTapUsage() }
+                    .padding(horizontal = 3.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!usage.planLabel.isNullOrBlank()) {
+                    Text(
+                        text = usage.planLabel,
+                        color = rgbColor(theme.accent),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                val ctxPct = usage.contextPercent
+                if (ctxPct != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        UsageMiniProgressBar(percent = ctxPct, widthDp = 28f, theme = theme)
+                        Text(
+                            text = if (usage.contextTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(usage.contextTokens)})" else "ctx $ctxPct%",
+                            color = rgbColor(theme.textDim),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+                } else if (usage.contextTokens > 0L) {
+                    Text(
+                        text = "${formatCompactTokensKt(usage.contextTokens)} tok",
+                        color = rgbColor(theme.textDim),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                    )
+                }
+                usage.quotaWindows.take(2).forEach { qw ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                    ) {
+                        UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 22f, theme = theme)
+                        Text(
+                            text = "${qw.label} ${qw.usedPercent}%",
+                            color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (usage.quotaWindows.isEmpty()) {
+                    Text(
+                        text = usageCmdHint,
+                        color = rgbColor(theme.textFaint),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -3785,7 +3961,11 @@ fun TerminalAgentUsageBar(
     var wasWorking by remember(paneKey) { mutableStateOf(isWorking) }
     val latestIsWorking by rememberUpdatedState(isWorking)
     val scope = rememberCoroutineScope()
-    val usageCmd = if (agentKind == "codex") "/status" else "/usage"
+    val usageCmd = when (agentKind) {
+        "codex" -> "/status"
+        "omp", "pi" -> "/session"
+        else -> "/usage"
+    }
 
     suspend fun pollOnce() {
         RettyNativeBridge.fetchAgentChatSnapshot(
@@ -3840,9 +4020,42 @@ fun TerminalAgentUsageBar(
             Box(modifier = Modifier.padding(top = 5.dp)) {
                 AgentUsageFooterStrip(
                     usage = currentUsage,
+                    fallbackModel = currentUsage.model,
+                    agentKey = agentKind,
                     usageCmdHint = usageCmd,
                     theme = theme,
-                    onTap = {
+                    lang = AppLanguage.SYSTEM,
+                    onTapModel = {
+                        scope.launch {
+                            RettyNativeBridge.sendAgentChatPrompt(
+                                hostId,
+                                sessionId,
+                                blockId,
+                                if (agentKind == "opencode") "/models" else "/model",
+                            )
+                        }
+                    },
+                    onTapModeCycle = {
+                        scope.launch {
+                            RettyNativeBridge.sendAgentQuickInput(
+                                hostId,
+                                sessionId,
+                                blockId,
+                                if (agentKind == "opencode") "tab" else "shift_tab",
+                            )
+                        }
+                    },
+                    onSelectEffort = { lvl ->
+                        scope.launch {
+                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, "/effort $lvl")
+                        }
+                    },
+                    onOpenEffortPicker = {
+                        scope.launch {
+                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, "/effort")
+                        }
+                    },
+                    onTapUsage = {
                         if (!latestIsWorking) {
                             scope.launch {
                                 RettyNativeBridge.probeAgentChatUsage(
@@ -3884,7 +4097,11 @@ fun TerminalAgentUsageHeaderPill(
     var wasWorking by remember(paneKey) { mutableStateOf(isWorking) }
     val latestIsWorking by rememberUpdatedState(isWorking)
     val scope = rememberCoroutineScope()
-    val usageCmd = if (agentKind == "codex") "/status" else "/usage"
+    val usageCmd = when (agentKind) {
+        "codex" -> "/status"
+        "omp", "pi" -> "/session"
+        else -> "/usage"
+    }
 
     suspend fun pollOnce() {
         RettyNativeBridge.fetchAgentChatSnapshot(

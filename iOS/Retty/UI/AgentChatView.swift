@@ -193,10 +193,12 @@ final class AgentChatStore: ObservableObject {
         guard agentKey == "agy", queuedMessages.isEmpty, pendingPrompts.isEmpty, !isSending else {
             return
         }
-        cancelPostTurnUsageProbe()
         let initiatedHere = sentPromptThisTurn
         sentPromptThisTurn = false
-        let delayNs: UInt64 = initiatedHere ? 1_100_000_000 : 3_200_000_000
+        // Only auto-probe from the exact Retty client that initiated this turn in Chat Mode.
+        guard initiatedHere else { return }
+        cancelPostTurnUsageProbe()
+        let delayNs: UInt64 = 1_200_000_000
         postTurnUsageTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard let self, !Task.isCancelled else { return }
@@ -533,6 +535,9 @@ struct AgentChatView: View {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
         case "agy": return "Antigravity"
+        case "opencode": return "OpenCode"
+        case "omp": return "Oh My Pi"
+        case "pi": return "Pi"
         default: return L10n.tr("chat.agent_fallback", lang: lang)
         }
     }
@@ -622,8 +627,8 @@ struct AgentChatView: View {
 
             chatComposerBar
 
-            if showUsageFooter, let usage = store.snapshot?.usage, !usage.isEmpty {
-                usageFooterStrip(usage)
+            if showUsageFooter {
+                usageFooterStrip(store.snapshot?.usage)
             }
         }
         .background(Color(rgb: theme.paneBg))
@@ -2255,6 +2260,7 @@ struct AgentChatView: View {
                     inlineVtKey("←", seq: "left", accent: false)
                     inlineVtKey("→", seq: "right", accent: false)
                     inlineVtKey("Tab", seq: "tab", accent: false)
+                    inlineVtKey("⇧Tab", seq: "shift_tab", accent: false)
                     inlineVtKey("Space", seq: "space", accent: false)
                     inlineVtKey("⏎", seq: "enter", accent: true)
                     inlineVtKey("Esc", seq: "esc", accent: false)
@@ -2298,81 +2304,211 @@ struct AgentChatView: View {
     }
 
     @ViewBuilder
-    private func usageFooterStrip(_ usage: AgentUsageSummary) -> some View {
-        let usageCmd = activeAgentKey == "codex" ? "/status" : "/usage"
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            guard !isAgentBusy else { return }
-            Task {
-                await store.probeUsageViaSlash(
-                    hostId: pane.hostId,
-                    sessionId: pane.sessionId,
-                    blockId: pane.blockId,
-                    agentKey: activeAgentKey,
-                    agentHint: agentKindHint,
-                    manual: true
-                )
-            }
-        } label: {
-            HStack(spacing: 7) {
-                if let plan = usage.planLabel {
-                    Text(plan)
+    private func usageFooterStrip(_ usage: AgentUsageSummary?) -> some View {
+        let usageCmd = activeAgentKey == "codex" ? "/status" : (activeAgentKey == "opencode" ? "/sessions" : (activeAgentKey == "omp" || activeAgentKey == "pi" ? "/session" : "/usage"))
+        let modelCmd = activeAgentKey == "opencode" ? "/models" : "/model"
+        let isZh = lang.resolvedCode == "zh-Hans"
+        let modelText = (usage?.model ?? store.snapshot?.model).map { formatShortModel($0) }
+        let thinkingText = usage?.thinkingLevel
+        let modeText = usage?.modeLabel
+        let hasUsageMetrics = usage.map {
+            $0.planLabel != nil || $0.contextPercent != nil || $0.contextTokens > 0 || !$0.quotaWindows.isEmpty
+        } ?? false
+
+        HStack(spacing: 6) {
+            // Mode pill (when present, e.g. Plan / Accept Edits / Bypass)
+            if let mode = modeText {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    sendQuickInput(activeAgentKey == "opencode" ? "tab" : "shift_tab")
+                    store.triggerBurstPolling(seconds: 4)
+                } label: {
+                    Text(mode)
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color(rgb: theme.accent))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
+                        .foregroundStyle(Color(rgb: theme.blocked))
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 2)
                         .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(Color(rgb: theme.blocked).opacity(theme.dark ? 0.22 : 0.14))
                         )
                 }
-                if let model = usage.model {
-                    Text(formatShortModel(model))
-                        .font(.system(size: 10.5))
+                .buttonStyle(.plain)
+            }
+
+            // Model selector pill -> opens inline `/model` picker
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                openInteractiveSlash(modelCmd)
+            } label: {
+                HStack(spacing: 3) {
+                    Text(modelText ?? (isZh ? "模型" : "Model"))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Color(rgb: theme.textDim))
                         .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if let ctxPct = usage.contextPercent {
-                    HStack(spacing: 4) {
-                        usageMiniBar(percent: ctxPct, width: 32)
-                        Text(usage.contextTokens > 0
-                             ? "ctx \(ctxPct)% (\(formatCompactTokens(usage.contextTokens)))"
-                             : "ctx \(ctxPct)%")
-                            .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                            .foregroundStyle(Color(rgb: theme.textDim))
-                            .lineLimit(1)
-                    }
-                } else if usage.contextTokens > 0 {
-                    Text("\(formatCompactTokens(usage.contextTokens)) tok")
-                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                        .foregroundStyle(Color(rgb: theme.textDim))
-                }
-                ForEach(usage.quotaWindows.prefix(2)) { qw in
-                    HStack(spacing: 3.5) {
-                        usageMiniBar(percent: qw.usedPercent, width: 24)
-                        Text("\(qw.label) \(qw.usedPercent)%")
-                            .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                            .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
-                            .lineLimit(1)
-                    }
-                }
-                if usage.quotaWindows.isEmpty {
-                    Text(usageCmd)
-                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(Color(rgb: theme.textFaint))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                        )
                 }
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
+                )
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 6)
+            .buttonStyle(.plain)
+
+            // Thinking / Effort level pill
+            if activeAgentKey == "claude" {
+                Menu {
+                    Button(isZh ? "低 (Low)" : "Low") { sendDirectEffort("low") }
+                    Button(isZh ? "中 (Medium)" : "Medium") { sendDirectEffort("medium") }
+                    Button(isZh ? "高 (High)" : "High") { sendDirectEffort("high") }
+                    Button(isZh ? "最高 (Max)" : "Max") { sendDirectEffort("max") }
+                    Divider()
+                    Button(isZh ? "切换模式 (⇧Tab)" : "Cycle Mode (⇧Tab)") {
+                        sendQuickInput("shift_tab")
+                        store.triggerBurstPolling(seconds: 4)
+                    }
+                    Button(isZh ? "打开 /effort 选择器…" : "Open /effort picker…") {
+                        openInteractiveSlash("/effort")
+                    }
+                } label: {
+                    thinkingPillLabel(thinkingText, isZh: isZh)
+                }
+            } else {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if activeAgentKey == "pi" || activeAgentKey == "omp" {
+                        sendQuickInput("shift_tab")
+                        store.triggerBurstPolling(seconds: 4)
+                    } else {
+                        openInteractiveSlash(modelCmd)
+                    }
+                } label: {
+                    thinkingPillLabel(thinkingText, isZh: isZh)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer(minLength: 4)
+
+            // Separate Usage / Quota tap target
+            if let usage, hasUsageMetrics {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    guard !isAgentBusy else { return }
+                    Task {
+                        await store.probeUsageViaSlash(
+                            hostId: pane.hostId,
+                            sessionId: pane.sessionId,
+                            blockId: pane.blockId,
+                            agentKey: activeAgentKey,
+                            agentHint: agentKindHint,
+                            manual: true
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if let plan = usage.planLabel {
+                            Text(plan)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                                )
+                        }
+                        if let ctxPct = usage.contextPercent {
+                            HStack(spacing: 4) {
+                                usageMiniBar(percent: ctxPct, width: 28)
+                                Text(usage.contextTokens > 0
+                                     ? "ctx \(ctxPct)% (\(formatCompactTokens(usage.contextTokens)))"
+                                     : "ctx \(ctxPct)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                            }
+                        } else if usage.contextTokens > 0 {
+                            Text("\(formatCompactTokens(usage.contextTokens)) tok")
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                        }
+                        ForEach(usage.quotaWindows.prefix(2)) { qw in
+                            HStack(spacing: 3.5) {
+                                usageMiniBar(percent: qw.usedPercent, width: 22)
+                                Text("\(qw.label) \(qw.usedPercent)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                            }
+                        }
+                        if usage.quotaWindows.isEmpty {
+                            Text(usageCmd)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                )
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private func thinkingPillLabel(_ level: String?, isZh: Bool) -> some View {
+        Text("✦ \(level ?? (isZh ? "思考" : "Think"))")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(level != nil ? Color(rgb: theme.accent) : Color(rgb: theme.textFaint))
+            .lineLimit(1)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(level != nil
+                          ? Color(rgb: theme.accent).opacity(theme.dark ? 0.18 : 0.12)
+                          : (theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)))
+            )
+    }
+
+    private func openInteractiveSlash(_ cmd: String) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            inlineVtOpen = true
+            inlineVtCmdLabel = cmd
+        }
+        composerFocused = false
+        store.triggerBurstPolling(seconds: 20)
+        Task {
+            try? await RettyBridge.shared.sendAgentChatPrompt(
+                hostId: pane.hostId,
+                sessionId: pane.sessionId,
+                blockId: pane.blockId,
+                text: cmd
+            )
+        }
+    }
+
+    private func sendDirectEffort(_ level: String) {
+        store.triggerBurstPolling(seconds: 5)
+        Task {
+            try? await RettyBridge.shared.sendAgentChatPrompt(
+                hostId: pane.hostId,
+                sessionId: pane.sessionId,
+                blockId: pane.blockId,
+                text: "/effort \(level)"
+            )
+        }
     }
 
     @ViewBuilder
@@ -3816,7 +3952,7 @@ struct TerminalAgentUsageBar: View {
     }
 
     private var usageCmd: String {
-        agentKind == "codex" ? "/status" : "/usage"
+        agentKind == "codex" ? "/status" : (agentKind == "omp" || agentKind == "pi" ? "/session" : "/usage")
     }
 
     var body: some View {
@@ -4020,7 +4156,7 @@ struct TerminalAgentUsageHeaderPill: View {
     }
 
     private var usageCmd: String {
-        agentKind == "codex" ? "/status" : "/usage"
+        agentKind == "codex" ? "/status" : (agentKind == "omp" || agentKind == "pi" ? "/session" : "/usage")
     }
 
     var body: some View {

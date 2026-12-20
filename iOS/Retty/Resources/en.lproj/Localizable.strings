@@ -40,6 +40,9 @@
 "host_form.host" = "Host";
 "host_form.name_optional" = "Name (optional)";
 "host_form.url_placeholder" = "ssh://user@host or https://host:7297";
+"host_form.duplicate_title" = "Host Already Exists";
+"host_form.duplicate_message" = "A host with the same protocol and address already exists (%@). Add anyway?";
+"host_form.add_anyway" = "Add Anyway";
 "host_form.ssh_auth" = "SSH Authentication";
 "host_form.proxy_jump" = "ProxyJump (optional, e.g. user@bastion:22)";
 "host_form.jump_hops" = "SSH Jump Hops (multi-hop)";
@@ -221,7 +224,7 @@
 "chat.quick_no" = "No";
 
 "settings.auto_switch_agent_chat" = "Auto-switch to Chat Mode";
-"settings.auto_switch_agent_chat_sub" = "Automatically open Chat UI when Claude Code, Codex, or Antigravity starts in a pane";
+"settings.auto_switch_agent_chat_sub" = "Automatically open Chat UI when Claude Code, Codex, Antigravity, OpenCode, OMP, or Pi starts in a pane";
 "settings.terminal_input_field" = "Terminal Input Field";
 "settings.terminal_input_field_sub" = "Compose text in a bottom input bar before sending to the terminal";
 "terminal.input_placeholder" = "Type command or text…";

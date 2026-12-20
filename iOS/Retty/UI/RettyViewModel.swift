@@ -606,7 +606,6 @@ final class RettyViewModel: ObservableObject {
                     let isDoneOrErrorTransition = prevState == "working" && (curState == "done" || curState == "error")
                     if isBlockedTransition || isDoneOrErrorTransition {
                         let isFocusedVisible = !isInBackground
-                            && selectedHostId == h.id
                             && focusedBlockId == bid
                             && (!isCompactFormFactor || !compactNavPath.isEmpty)
                         if !isFocusedVisible, let located = locatePane(in: h, blockId: bid) {
@@ -615,6 +614,9 @@ final class RettyViewModel: ObservableObject {
                                 case "claude": return "Claude Code"
                                 case "codex": return "Codex"
                                 case "agy": return "Antigravity"
+                                case "opencode": return "OpenCode"
+                                case "omp": return "Oh My Pi"
+                                case "pi": return "Pi"
                                 default: return meta.program.isEmpty ? "Agent" : meta.program
                                 }
                             }()
@@ -1023,6 +1025,30 @@ final class RettyViewModel: ObservableObject {
         }
     }
 
+    func findDuplicateHost(
+        editingId: String?,
+        url: String,
+        backend: String,
+        jumpHops: [String]
+    ) -> HostState? {
+        let joinedJump = jumpHops
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: ",")
+        let targetKey = SyncedHostRecord.makeKey(
+            url: url,
+            backend: backend,
+            jumpHost: joinedJump.isEmpty ? nil : joinedJump
+        )
+        return workspace.hosts.first { host in
+            guard host.id != editingId else { return false }
+            let hostJump = host.jumpHops.isEmpty
+                ? host.jumpHost
+                : host.jumpHops.map(\.host).joined(separator: ",")
+            return SyncedHostRecord.makeKey(url: host.url, backend: host.backend, jumpHost: hostJump) == targetKey
+        }
+    }
+
     func saveHost(
         editingId: String?,
         label: String,
@@ -1032,11 +1058,15 @@ final class RettyViewModel: ObservableObject {
         sshPassword: String?,
         sshPrivateKeyPem: String,
         sshKeyPassphrase: String,
-        copyKeyToHostAndTrustOnSave: Bool = false
+        copyKeyToHostAndTrustOnSave: Bool = false,
+        allowDuplicate: Bool = false
     ) {
         let cleanPem = sshPrivateKeyPem.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canonUrl = SyncedHostRecord.canonicalUrl(cleanUrl, backend: backend)
+        let effectiveSyncUrl = canonUrl.isEmpty ? cleanUrl : canonUrl
+
         let cleanHops: [[String: Any]] = jumpHops.compactMap { hop in
             let h = hop.host.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !h.isEmpty else { return nil }
@@ -1057,6 +1087,7 @@ final class RettyViewModel: ObservableObject {
             "url": cleanUrl,
             "backend": backend,
             "jump_hops": cleanHops,
+            "allow_duplicate": allowDuplicate,
         ]
         if let editingId { payload["host_id"] = editingId }
         if !joinedJump.isEmpty { payload["jump_host"] = joinedJump }
@@ -1084,7 +1115,7 @@ final class RettyViewModel: ObservableObject {
             if !cleanPem.isEmpty {
                 KeychainStore.shared.saveKey(
                     hostId: hid,
-                    url: cleanUrl,
+                    url: effectiveSyncUrl,
                     pem: cleanPem,
                     passphrase: sshKeyPassphrase,
                     syncToICloud: iCloudSyncEnabled
@@ -1095,30 +1126,38 @@ final class RettyViewModel: ObservableObject {
             }
         }
         if let pw = sshPassword, !pw.isEmpty {
-            KeychainStore.shared.savePassword(url: cleanUrl, password: pw, syncToICloud: iCloudSyncEnabled)
+            KeychainStore.shared.savePassword(url: effectiveSyncUrl, password: pw, syncToICloud: iCloudSyncEnabled)
         }
         for hop in jumpHops {
             let h = hop.host.trimmingCharacters(in: .whitespacesAndNewlines)
             if !h.isEmpty, !hop.password.isEmpty {
-                KeychainStore.shared.saveJumpPassword(url: cleanUrl, hopHost: h, password: hop.password, syncToICloud: iCloudSyncEnabled)
+                KeychainStore.shared.saveJumpPassword(url: effectiveSyncUrl, hopHost: h, password: hop.password, syncToICloud: iCloudSyncEnabled)
             }
         }
 
+        let newHostKey = SyncedHostRecord.makeKey(
+            url: effectiveSyncUrl,
+            backend: backend,
+            jumpHost: joinedJump.isEmpty ? nil : joinedJump
+        )
+        ICloudSyncManager.shared.clearLocalHostDeletion(key: newHostKey)
         if iCloudSyncEnabled && !isApplyingCloudSync {
-            if let prevHost,
-               SyncedHostRecord.makeKey(url: prevHost.url, backend: prevHost.backend) != SyncedHostRecord.makeKey(url: cleanUrl, backend: backend) {
-                ICloudSyncManager.shared.upsertCloudHost(
-                    label: prevHost.label,
-                    url: prevHost.url,
-                    backend: prevHost.backend,
-                    jumpHost: prevHost.jumpHost,
-                    jumpHops: prevHost.jumpHops.map(\.host),
-                    deleted: true
-                )
+            if let prevHost {
+                let prevJump = prevHost.jumpHops.isEmpty ? prevHost.jumpHost : prevHost.jumpHops.map(\.host).joined(separator: ",")
+                if SyncedHostRecord.makeKey(url: prevHost.url, backend: prevHost.backend, jumpHost: prevJump) != newHostKey {
+                    ICloudSyncManager.shared.upsertCloudHost(
+                        label: prevHost.label,
+                        url: prevHost.url,
+                        backend: prevHost.backend,
+                        jumpHost: prevHost.jumpHost,
+                        jumpHops: prevHost.jumpHops.map(\.host),
+                        deleted: true
+                    )
+                }
             }
             ICloudSyncManager.shared.upsertCloudHost(
-                label: cleanLabel.isEmpty ? cleanUrl : cleanLabel,
-                url: cleanUrl,
+                label: cleanLabel.isEmpty ? effectiveSyncUrl : cleanLabel,
+                url: effectiveSyncUrl,
                 backend: backend,
                 jumpHost: joinedJump.isEmpty ? nil : joinedJump,
                 jumpHops: hopHostList,
@@ -1157,18 +1196,44 @@ final class RettyViewModel: ObservableObject {
 
     func removeHost(_ hostId: String) {
         let removedHost = workspace.hosts.first { $0.id == hostId }
-        KeychainStore.shared.deleteKey(hostId: hostId, url: removedHost?.url)
+        let removedJump = removedHost.flatMap { $0.jumpHops.isEmpty ? $0.jumpHost : $0.jumpHops.map(\.host).joined(separator: ",") }
+        let removedKey = removedHost.map { SyncedHostRecord.makeKey(url: $0.url, backend: $0.backend, jumpHost: removedJump) }
+        let hasOtherCopyWithSameKey = removedKey.map { rk in
+            workspace.hosts.contains { h in
+                guard h.id != hostId else { return false }
+                let hj = h.jumpHops.isEmpty ? h.jumpHost : h.jumpHops.map(\.host).joined(separator: ",")
+                return SyncedHostRecord.makeKey(url: h.url, backend: h.backend, jumpHost: hj) == rk
+            }
+        } ?? false
+
+        KeychainStore.shared.deleteKey(hostId: hostId, url: hasOtherCopyWithSameKey ? nil : removedHost?.url)
         hydratedHosts.remove(hostId)
+        if editingHost?.id == hostId {
+            editingHost = nil
+            hostDialogOpen = false
+        }
+        if selectedHostId == hostId {
+            selectedHostId = nil
+            selectedSessionId = nil
+            selectedWindowId = nil
+            focusedBlockId = nil
+        }
+        compactNavPath.removeAll { $0.hostId == hostId }
         _ = RettyBridge.shared.dispatch(["type": "remove_host", "host_id": hostId])
-        if let removedHost, iCloudSyncEnabled && !isApplyingCloudSync {
-            ICloudSyncManager.shared.upsertCloudHost(
-                label: removedHost.label,
-                url: removedHost.url,
-                backend: removedHost.backend,
-                jumpHost: removedHost.jumpHost,
-                deleted: true
-            )
-            lastICloudSync = Date()
+
+        if let removedHost, let removedKey, !hasOtherCopyWithSameKey {
+            ICloudSyncManager.shared.recordLocalHostDeletion(key: removedKey)
+            if iCloudSyncEnabled && !isApplyingCloudSync {
+                ICloudSyncManager.shared.upsertCloudHost(
+                    label: removedHost.label,
+                    url: removedHost.url,
+                    backend: removedHost.backend,
+                    jumpHost: removedHost.jumpHost,
+                    jumpHops: removedHost.jumpHops.map(\.host),
+                    deleted: true
+                )
+                lastICloudSync = Date()
+            }
         }
         refreshWorkspace()
     }
@@ -1966,6 +2031,9 @@ final class RettyViewModel: ObservableObject {
         isApplyingCloudSync = true
         defer { isApplyingCloudSync = false }
 
+        // Always pull fresh workspace state first so `localByKey` never lags behind a recent
+        // add_host / remove_host dispatch.
+        refreshWorkspace()
         _ = ICloudSyncManager.shared.synchronize()
 
         // 1. Merge Hosts
@@ -1973,8 +2041,11 @@ final class RettyViewModel: ObservableObject {
         var cloudMutated = false
         var localByKey: [String: HostState] = [:]
         for h in workspace.hosts {
-            let k = SyncedHostRecord.makeKey(url: h.url, backend: h.backend)
-            localByKey[k] = h
+            let hj = h.jumpHops.isEmpty ? h.jumpHost : h.jumpHops.map(\.host).joined(separator: ",")
+            let k = SyncedHostRecord.makeKey(url: h.url, backend: h.backend, jumpHost: hj)
+            if localByKey[k] == nil {
+                localByKey[k] = h
+            }
         }
 
         // Push any local hosts that don't yet exist in iCloud
@@ -2007,6 +2078,7 @@ final class RettyViewModel: ObservableObject {
         var workspaceChanged = false
         for rec in cloudHosts.values {
             let localTs = ICloudSyncManager.shared.localHostTimestamp(for: rec.key)
+            let localDeletedTs = ICloudSyncManager.shared.localHostDeletionTimestamp(for: rec.key)
             let existing = localByKey[rec.key]
             let recHopHosts: [String] = {
                 if let h = rec.jumpHops, !h.isEmpty { return h }
@@ -2026,7 +2098,7 @@ final class RettyViewModel: ObservableObject {
             if rec.deleted {
                 if let existing, rec.updatedAt > localTs {
                     _ = RettyBridge.shared.dispatch(["type": "remove_host", "host_id": existing.id])
-                    ICloudSyncManager.shared.recordLocalHostChange(key: rec.key, at: rec.updatedAt)
+                    ICloudSyncManager.shared.recordLocalHostDeletion(key: rec.key, at: rec.updatedAt)
                     workspaceChanged = true
                 }
             } else if let existing {
@@ -2045,6 +2117,24 @@ final class RettyViewModel: ObservableObject {
                     workspaceChanged = true
                 }
             } else {
+                // Never resurrect a host that was deleted locally more recently than this cloud record;
+                // instead re-assert our tombstone so stale cloud copies from other devices stay deleted.
+                if localDeletedTs >= rec.updatedAt || localTs >= rec.updatedAt {
+                    let tombstoneTs = max(now, max(localDeletedTs, localTs))
+                    cloudHosts[rec.key] = SyncedHostRecord(
+                        key: rec.key,
+                        label: rec.label,
+                        url: rec.url,
+                        backend: rec.backend,
+                        jumpHost: rec.jumpHost,
+                        jumpHops: rec.jumpHops,
+                        updatedAt: tombstoneTs,
+                        deleted: true
+                    )
+                    ICloudSyncManager.shared.recordLocalHostDeletion(key: rec.key, at: tombstoneTs)
+                    cloudMutated = true
+                    continue
+                }
                 var payload: [String: Any] = [
                     "type": "add_host",
                     "label": rec.label,
@@ -2064,8 +2154,12 @@ final class RettyViewModel: ObservableObject {
                 }
                 _ = RettyBridge.shared.dispatch(payload)
                 ICloudSyncManager.shared.recordLocalHostChange(key: rec.key, at: rec.updatedAt)
+                ICloudSyncManager.shared.clearLocalHostDeletion(key: rec.key)
                 workspaceChanged = true
             }
+        }
+        if cloudMutated {
+            ICloudSyncManager.shared.saveCloudHosts(cloudHosts)
         }
 
         // 2. Merge Preferences (phone_* and tablet_* fontSize & verticalTabs remain independent across iPhone & iPad)

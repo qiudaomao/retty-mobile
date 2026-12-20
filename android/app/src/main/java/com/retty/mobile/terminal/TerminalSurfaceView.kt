@@ -100,6 +100,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     keyboardPanOffsetY = 0f
                     invalidate()
                 }
+                scheduleResize(immediate = false)
             }
         }
     var ctrlArmed: Boolean = false
@@ -538,8 +539,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
             return
         }
         val (desiredCols, desiredRows) = desired
-        val expectedRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else desiredRows
-        val show = f.cols != desiredCols || (!keyboardVisible && f.rows != expectedRows)
+        val show = f.cols != desiredCols || f.rows != desiredRows
         if (show != lastMismatchShown || f.cols != lastMismatchCols || f.rows != lastMismatchRows) {
             lastMismatchShown = show
             lastMismatchCols = f.cols
@@ -551,16 +551,15 @@ class TerminalSurfaceView(context: Context) : View(context) {
     fun takeOverSize() {
         if (hostId.isEmpty() || sessionId.isEmpty() || blockId.isEmpty()) return
         val (cols, rows) = desiredGridSize() ?: return
-        val targetRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else rows
         lastSentCols = cols
-        lastSentRows = targetRows
+        lastSentRows = rows
         lastTakeoverAtMs = System.currentTimeMillis()
         RettyNativeBridge.nativeResizeTerminal(
             hostId = hostId,
             sessionId = sessionId,
             blockId = blockId,
             cols = cols,
-            rows = targetRows,
+            rows = rows,
             cellW = cellWidth.roundToInt().coerceAtLeast(4),
             cellH = cellHeight.roundToInt().coerceAtLeast(8),
             takeOver = true,
@@ -575,10 +574,9 @@ class TerminalSurfaceView(context: Context) : View(context) {
         val desired = if (fitWidth) desiredGridSize() else null
         if (f != null && f.statusCode == 1 && desired != null) {
             val (cols, rows) = desired
-            val expectedRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else rows
-            val dimsDiffer = f.cols != cols || (!keyboardVisible && f.rows != expectedRows)
+            val dimsDiffer = f.cols != cols || f.rows != rows
             if (dimsDiffer) {
-                if (!(recentlyTakenOver && lastSentCols == cols && lastSentRows == expectedRows)) {
+                if (!(recentlyTakenOver && lastSentCols == cols && lastSentRows == rows)) {
                     takeOverSize()
                 }
                 return
@@ -731,7 +729,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     private fun scheduleResize(immediate: Boolean) {
         handler.removeCallbacks(resizeRunnable)
-        handler.postDelayed(resizeRunnable, if (immediate) 0L else 80L)
+        handler.postDelayed(resizeRunnable, if (immediate) 0L else 100L)
     }
 
     private fun performResizeIfNeeded() {
@@ -755,23 +753,16 @@ class TerminalSurfaceView(context: Context) : View(context) {
         val usableH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
         val cols = floor(usableW / cellWidth).toInt().coerceIn(24, 400)
         val rows = floor(usableH / cellHeight).toInt().coerceIn(4, 200)
-        val remoteColsMatch = frame?.let { it.cols == cols } ?: (lastSentCols == cols)
-        // Skip height-only PTY resize while the soft keyboard is up and remote width ALREADY matches,
-        // preventing full-screen TUI/shell clear+redraw flashes on keyboard open/close.
-        if (keyboardVisible && remoteColsMatch && lastSentCols == cols && lastSentRows > 0) {
-            return
-        }
-        val targetRows = if (keyboardVisible && lastSentRows > 0) lastSentRows else rows
-        val frameMatches = frame?.let { it.cols == cols && it.rows == targetRows } ?: false
-        if (cols == lastSentCols && targetRows == lastSentRows && frameMatches) return
+        val frameMatches = frame?.let { it.cols == cols && it.rows == rows } ?: false
+        if (cols == lastSentCols && rows == lastSentRows && frameMatches) return
         lastSentCols = cols
-        lastSentRows = targetRows
+        lastSentRows = rows
         RettyNativeBridge.nativeResizeTerminal(
             hostId = hostId,
             sessionId = sessionId,
             blockId = blockId,
             cols = cols,
-            rows = targetRows,
+            rows = rows,
             cellW = cellWidth.roundToInt().coerceAtLeast(4),
             cellH = cellHeight.roundToInt().coerceAtLeast(8),
             takeOver = false,

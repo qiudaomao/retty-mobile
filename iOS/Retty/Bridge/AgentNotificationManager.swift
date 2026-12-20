@@ -10,6 +10,9 @@ final class AgentNotificationManager: NSObject, UNUserNotificationCenterDelegate
 
     private var didInstallDelegate = false
     private var didRequestOnce = false
+    private let dedupeLock = NSLock()
+    private var recentDispatches: [String: Date] = [:]
+    private let dedupeWindowSeconds: TimeInterval = 15.0
 
     private override init() {
         super.init()
@@ -46,6 +49,23 @@ final class AgentNotificationManager: NSObject, UNUserNotificationCenterDelegate
         lang: AppLanguage
     ) {
         installDelegate()
+
+        // Deduplicate notifications across multiple host entries pointing to the same physical
+        // Rex/herdr server (e.g., ssh://mbp + https://mbp.ts.net share the exact same blockId).
+        let dedupeKey = "\(blockId)|\(state)|\(statusMsg ?? "")"
+        let now = Date()
+        let shouldPost: Bool = {
+            dedupeLock.lock()
+            defer { dedupeLock.unlock() }
+            recentDispatches = recentDispatches.filter { now.timeIntervalSince($0.value) < dedupeWindowSeconds }
+            if let last = recentDispatches[dedupeKey], now.timeIntervalSince(last) < dedupeWindowSeconds {
+                return false
+            }
+            recentDispatches[dedupeKey] = now
+            return true
+        }()
+        guard shouldPost else { return }
+
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             let allowed = settings.authorizationStatus == .authorized
@@ -75,7 +95,7 @@ final class AgentNotificationManager: NSObject, UNUserNotificationCenterDelegate
                 content.subtitle = ""
             }
             content.sound = .default
-            content.threadIdentifier = "retty-agent-\(hostId)-\(sessionId)"
+            content.threadIdentifier = "retty-agent-\(sessionId)"
             content.userInfo = [
                 "host_id": hostId,
                 "session_id": sessionId,
@@ -86,21 +106,21 @@ final class AgentNotificationManager: NSObject, UNUserNotificationCenterDelegate
                 content.interruptionLevel = (state == "blocked") ? .timeSensitive : .active
             }
 
-            let id = Self.identifier(hostId: hostId, blockId: blockId)
+            let id = Self.identifier(blockId: blockId)
             let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
             center.add(req, withCompletionHandler: nil)
         }
     }
 
     func clearForPane(hostId: String, blockId: String) {
-        let id = Self.identifier(hostId: hostId, blockId: blockId)
+        let ids = [Self.identifier(blockId: blockId), "retty-agent-\(hostId)-\(blockId)"]
         let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: [id])
-        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+        center.removePendingNotificationRequests(withIdentifiers: ids)
     }
 
-    private static func identifier(hostId: String, blockId: String) -> String {
-        "retty-agent-\(hostId)-\(blockId)"
+    private static func identifier(blockId: String) -> String {
+        "retty-agent-\(blockId)"
     }
 
     // MARK: - UNUserNotificationCenterDelegate

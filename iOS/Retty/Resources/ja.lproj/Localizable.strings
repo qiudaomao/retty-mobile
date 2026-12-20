@@ -40,6 +40,9 @@
 "host_form.host" = "ホスト";
 "host_form.name_optional" = "名前（任意）";
 "host_form.url_placeholder" = "ssh://user@host または https://host:7297";
+"host_form.duplicate_title" = "ホストは既に存在します";
+"host_form.duplicate_message" = "同じプロトコルとアドレスのホスト（%@）が既に存在します。このまま追加しますか？";
+"host_form.add_anyway" = "このまま追加";
 "host_form.ssh_auth" = "SSH 認証";
 "host_form.proxy_jump" = "ProxyJump（任意、例: user@bastion:22）";
 "host_form.jump_hops" = "SSH ジャンプホスト（マルチホップ）";
@@ -221,7 +224,7 @@
 "chat.quick_no" = "いいえ";
 
 "settings.auto_switch_agent_chat" = "チャットモードへ自動切替";
-"settings.auto_switch_agent_chat_sub" = "ペインで Claude Code・Codex・Antigravity が新規起動したら自動的にチャット UI へ切替";
+"settings.auto_switch_agent_chat_sub" = "ペインで Claude Code・Codex・Antigravity・OMP・Pi が新規起動したら自動的にチャット UI へ切替";
 "settings.terminal_input_field" = "ターミナル入力欄";
 "settings.terminal_input_field_sub" = "ターミナル下部の入力欄で編集してから送信";
 "terminal.input_placeholder" = "コマンドやテキストを入力…";

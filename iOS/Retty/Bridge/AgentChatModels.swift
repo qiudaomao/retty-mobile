@@ -25,6 +25,9 @@ struct AgentSessionCandidate: Codable, Identifiable, Equatable {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
         case "agy": return "Antigravity"
+        case "opencode": return "OpenCode"
+        case "omp": return "Oh My Pi"
+        case "pi": return "Pi"
         default: return "Agent"
         }
     }
@@ -34,6 +37,8 @@ struct AgentSessionCandidate: Codable, Identifiable, Equatable {
         case "claude": return "claude"
         case "codex": return "codex"
         case "agy": return "antigravity"
+        case "opencode": return "opencode"
+        case "omp", "pi": return "pi"
         default: return "terminal"
         }
     }
@@ -235,6 +240,8 @@ struct AgentQuotaWindow: Codable, Equatable, Identifiable {
 
 struct AgentUsageSummary: Codable, Equatable {
     let model: String?
+    let thinkingLevel: String?
+    let modeLabel: String?
     let planLabel: String?
     let contextTokens: UInt64
     let contextWindow: UInt64?
@@ -246,6 +253,8 @@ struct AgentUsageSummary: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case model
+        case thinkingLevel = "thinking_level"
+        case modeLabel = "mode_label"
         case planLabel = "plan_label"
         case contextTokens = "context_tokens"
         case contextWindow = "context_window"
@@ -259,6 +268,8 @@ struct AgentUsageSummary: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         model = try? c.decodeIfPresent(String.self, forKey: .model)
+        thinkingLevel = try? c.decodeIfPresent(String.self, forKey: .thinkingLevel)
+        modeLabel = try? c.decodeIfPresent(String.self, forKey: .modeLabel)
         planLabel = try? c.decodeIfPresent(String.self, forKey: .planLabel)
         contextTokens = (try? c.decode(UInt64.self, forKey: .contextTokens)) ?? 0
         contextWindow = try? c.decodeIfPresent(UInt64.self, forKey: .contextWindow)
@@ -270,7 +281,8 @@ struct AgentUsageSummary: Codable, Equatable {
     }
 
     var isEmpty: Bool {
-        model == nil && planLabel == nil && contextTokens == 0 && contextPercent == nil
+        model == nil && thinkingLevel == nil && modeLabel == nil && planLabel == nil
+            && contextTokens == 0 && contextPercent == nil
             && totalInputTokens == 0 && totalOutputTokens == 0 && costLabel == nil && quotaWindows.isEmpty
     }
 }
@@ -315,6 +327,48 @@ struct AgentSlashCommand: Identifiable, Equatable {
                 .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/exit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
             ]
+        case "opencode":
+            return [
+                .init(command: "/models", description: "Switch model & variant", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/sessions", description: "Browse sessions", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/new", description: "New session", isInteractive: false, isSessionReset: true, takesArgs: false),
+                .init(command: "/compact", description: "Compact context", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/undo", description: "Undo last turn", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/redo", description: "Redo last turn", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/thinking", description: "Toggle reasoning", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/share", description: "Share session", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/exit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
+            ]
+        case "omp":
+            return [
+                .init(command: "/model", description: "Switch model", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/compact", description: "Compact context", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/tree", description: "Session branch tree", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/fork", description: "Fork session", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/new", description: "New session", isInteractive: false, isSessionReset: true, takesArgs: false),
+                .init(command: "/resume", description: "Resume session", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/plan", description: "Plan mode", isInteractive: false, isSessionReset: false, takesArgs: true),
+                .init(command: "/thinking", description: "Thinking level", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/session", description: "Session info", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/settings", description: "OMP settings", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/mcp", description: "MCP servers", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/quit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
+            ]
+        case "pi":
+            return [
+                .init(command: "/model", description: "Switch model", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/compact", description: "Compact context", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/tree", description: "Session tree", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/fork", description: "Fork session", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/new", description: "New session", isInteractive: false, isSessionReset: true, takesArgs: false),
+                .init(command: "/resume", description: "Resume session", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/session", description: "Session stats", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/settings", description: "Pi settings", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/name", description: "Rename session", isInteractive: true, isSessionReset: false, takesArgs: true),
+                .init(command: "/reload", description: "Reload extensions", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/quit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
+            ]
         default:
             return [
                 .init(command: "/compact", description: "Compact context", isInteractive: true, isSessionReset: false, takesArgs: false),
@@ -347,7 +401,9 @@ struct AgentSlashCommand: Identifiable, Equatable {
         case "/model", "/models", "/resume", "/permissions", "/approvals", "/mcp", "/config",
              "/settings", "/theme", "/status", "/cost", "/context", "/usage", "/credits", "/diff",
              "/compact", "/help", "/memory", "/agents", "/hooks", "/fast", "/effort",
-             "/login", "/logout", "/doctor", "/stats":
+             "/login", "/logout", "/doctor", "/stats", "/tree", "/fork", "/session",
+             "/thinking", "/reload", "/hotkeys", "/name", "/export", "/copy", "/share",
+             "/sessions", "/undo", "/redo", "/summarize":
             return (true, false, false)
         default:
             return (false, false, false)
@@ -440,6 +496,9 @@ struct AgentConversationSnapshot: Codable, Equatable {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
         case "agy": return "Antigravity"
+        case "opencode": return "OpenCode"
+        case "omp": return "Oh My Pi"
+        case "pi": return "Pi"
         default: return "Agent"
         }
     }
@@ -449,6 +508,8 @@ struct AgentConversationSnapshot: Codable, Equatable {
         case "claude": return "claude"
         case "codex": return "codex"
         case "agy": return "antigravity"
+        case "opencode": return "opencode"
+        case "omp", "pi": return "pi"
         default: return "terminal"
         }
     }

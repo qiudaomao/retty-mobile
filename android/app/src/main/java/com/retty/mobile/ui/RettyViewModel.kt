@@ -637,6 +637,9 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                                     "claude" -> "Claude Code"
                                     "codex" -> "Codex"
                                     "agy" -> "Antigravity"
+                                    "opencode" -> "OpenCode"
+                                    "omp" -> "Oh My Pi"
+                                    "pi" -> "Pi"
                                     else -> meta.program.ifBlank { "Agent" }
                                 }
                                 AgentNotificationManager.postAgentNotification(
@@ -1207,6 +1210,41 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun canonicalHostDedupeKey(rawUrl: String, backend: String, jumpHost: String?): String {
+        val canonBackend = if (backend.equals("herdr", true) || backend.equals("herdr-core", true)) "herdr-core" else "rex"
+        val trimmed = rawUrl.trim()
+        val low = trimmed.lowercase()
+        val withScheme = when {
+            low.startsWith("ssh://") -> "ssh://" + trimmed.drop(6).trimEnd('/').lowercase()
+            low.startsWith("wss://") -> "https://" + trimmed.drop(6).trimEnd('/').lowercase()
+            low.startsWith("ws://") -> "http://" + trimmed.drop(5).trimEnd('/').lowercase()
+            low.contains("://") -> trimmed.trimEnd('/').lowercase()
+            canonBackend == "herdr-core" -> "ssh://" + trimmed.trimEnd('/').lowercase()
+            else -> "https://" + trimmed.trimEnd('/').lowercase()
+        }
+        val cleanJump = (jumpHost ?: "")
+            .split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .joinToString(",")
+        return if (cleanJump.isEmpty()) "$canonBackend|$withScheme" else "$canonBackend|$withScheme|jump:$cleanJump"
+    }
+
+    fun findDuplicateHost(
+        editingId: String?,
+        url: String,
+        backend: String,
+        jumpHops: List<JumpHopDraftInput>,
+    ): HostState? {
+        val joinedJump = jumpHops.map { it.host.trim() }.filter { it.isNotEmpty() }.joinToString(",")
+        val targetKey = canonicalHostDedupeKey(url, backend, joinedJump.takeIf { it.isNotEmpty() })
+        return _ui.value.workspace.hosts.firstOrNull { host ->
+            if (host.id == editingId) return@firstOrNull false
+            val hostJump = if (host.jumpHops.isNotEmpty()) host.jumpHops.joinToString(",") { it.host } else host.jumpHost
+            canonicalHostDedupeKey(host.url, host.backend, hostJump) == targetKey
+        }
+    }
+
     fun saveHost(
         editingId: String?,
         label: String,
@@ -1217,6 +1255,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         sshPrivateKeyPem: String?,
         sshKeyPassphrase: String?,
         copyKeyToHostAndTrustOnSave: Boolean = false,
+        allowDuplicate: Boolean = false,
     ) {
         val cleanHops = jumpHops
             .map { JumpHopDraftInput(it.host.trim(), it.password) }
@@ -1240,6 +1279,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             .put("ssh_password", sshPassword?.takeIf { it.isNotEmpty() })
             .put("ssh_private_key", sshPrivateKeyPem?.takeIf { it.isNotBlank() })
             .put("ssh_key_passphrase", sshKeyPassphrase?.takeIf { it.isNotEmpty() })
+            .put("allow_duplicate", allowDuplicate)
         if (editingId != null) {
             obj.put("host_id", editingId)
             resetHostErrorGrace(listOf(editingId))

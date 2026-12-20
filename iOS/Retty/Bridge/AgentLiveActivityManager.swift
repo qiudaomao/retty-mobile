@@ -79,6 +79,9 @@ final class AgentLiveActivityManager {
                 case "claude": agentName = "Claude Code"
                 case "codex": agentName = "Codex"
                 case "agy": agentName = "Antigravity"
+                case "opencode": agentName = "OpenCode"
+                case "omp": agentName = "Oh My Pi"
+                case "pi": agentName = "Pi"
                 default: agentName = meta.program.isEmpty ? "Agent" : meta.program
                 }
 

@@ -52,6 +52,8 @@ pub enum MobileCommand {
         ssh_password: Option<String>,
         ssh_private_key: Option<String>,
         ssh_key_passphrase: Option<String>,
+        #[serde(default)]
+        allow_duplicate: bool,
     },
     UpdateHost {
         host_id: String,
@@ -64,6 +66,8 @@ pub enum MobileCommand {
         ssh_password: Option<String>,
         ssh_private_key: Option<String>,
         ssh_key_passphrase: Option<String>,
+        #[serde(default)]
+        allow_duplicate: bool,
     },
     RemoveHost {
         host_id: String,
@@ -314,8 +318,16 @@ impl MobileEngine {
                         c
                     });
 
-                // Strip any accidental `local://` hosts on mobile builds
+                // Strip any accidental `local://` hosts and deduplicate same-protocol same-address
+                // hosts on mobile builds (persisting cleaned config immediately if duplicates existed).
+                let before_len = cfg.hosts.len();
                 cfg.hosts.retain(|h| !h.url.starts_with("local://"));
+                let deduped = cfg.deduplicate_hosts();
+                if deduped || cfg.hosts.len() != before_len {
+                    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+                        let _ = fs::write(&config_path, json);
+                    }
+                }
 
                 let theme = Theme::resolve(
                     &cfg.appearance,
@@ -325,11 +337,14 @@ impl MobileEngine {
                 );
                 let backend = Backend::start(cfg.clone(), theme.terminal_spec());
 
+                let quota_cache_path = dir.join("quota_cache.json");
                 Arc::new(Self {
                     backend,
                     config: Mutex::new(cfg),
                     config_path,
-                    transcript_cache: Arc::new(TranscriptTailCache::new()),
+                    transcript_cache: Arc::new(TranscriptTailCache::with_storage_path(Some(
+                        quota_cache_path,
+                    ))),
                 })
             })
             .clone()
@@ -405,6 +420,7 @@ impl MobileEngine {
                 ssh_password,
                 ssh_private_key,
                 ssh_key_passphrase,
+                allow_duplicate,
             } => {
                 let mut host = HostConfig::new_full(label, url, parse_backend(&backend), jump_host);
                 if let Some(raw_hops) = jump_hops {
@@ -418,6 +434,30 @@ impl MobileEngine {
                     host.jump_host = host.effective_jump_host_string();
                 }
                 host.ssh_password = ssh_password.filter(|p| !p.is_empty());
+                host.allow_duplicate = allow_duplicate;
+                let new_key = host.dedupe_key();
+                // Prevent automatic duplicate hosts with the exact same protocol, address/port,
+                // and jump chain unless the user explicitly confirmed "Add Anyway".
+                if !allow_duplicate {
+                    let existing_id: Option<String> = self.config.lock().ok().and_then(|cfg| {
+                        cfg.hosts
+                            .iter()
+                            .find(|h| h.dedupe_key() == new_key)
+                            .map(|h| h.id.clone())
+                    });
+                    if let Some(existing_id) = existing_id {
+                        if let Some(pem) = ssh_private_key.filter(|p| !p.trim().is_empty()) {
+                            retty_core::ssh::set_host_private_key(
+                                &host.transport_url(),
+                                Some(HostSshKey {
+                                    private_key_pem: pem,
+                                    passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
+                                }),
+                            );
+                        }
+                        return Ok(existing_id);
+                    }
+                }
                 let host_id = host.id.clone();
                 if let Some(pem) = ssh_private_key.filter(|p| !p.trim().is_empty()) {
                     retty_core::ssh::set_host_private_key(
@@ -433,6 +473,7 @@ impl MobileEngine {
                     self.save_config(&cfg);
                 }
                 retty_core::ssh::set_host_auth(&host);
+                self.backend.add_host_snapshot_now(host.clone());
                 self.backend.send(HostCommand::AddHost { config: host });
                 return Ok(host_id);
             }
@@ -446,6 +487,7 @@ impl MobileEngine {
                 ssh_password,
                 ssh_private_key,
                 ssh_key_passphrase,
+                allow_duplicate,
             } => {
                 let (prev_pw, prev_hops): (Option<String>, Vec<JumpHopConfig>) = self
                     .config
@@ -501,8 +543,23 @@ impl MobileEngine {
                     };
                     retty_core::ssh::set_host_private_key(&updated.transport_url(), key);
                 }
+                updated.allow_duplicate = allow_duplicate;
+                let updated_key = updated.dedupe_key();
                 if let Ok(mut cfg) = self.config.lock() {
+                    if !allow_duplicate
+                        && cfg
+                            .hosts
+                            .iter()
+                            .any(|h| h.id != host_id && h.dedupe_key() == updated_key)
+                    {
+                        return Err(anyhow!(
+                            "A host with the same protocol and address already exists"
+                        ));
+                    }
                     if let Some(slot) = cfg.hosts.iter_mut().find(|h| h.id == host_id) {
+                        if slot.allow_duplicate {
+                            updated.allow_duplicate = true;
+                        }
                         *slot = updated.clone();
                     }
                     self.save_config(&cfg);
@@ -515,6 +572,8 @@ impl MobileEngine {
                     cfg.hosts.retain(|h| h.id != host_id);
                     self.save_config(&cfg);
                 }
+                self.transcript_cache.clear_for_host(&host_id);
+                self.backend.remove_host_snapshot_now(&host_id);
                 self.backend.send(HostCommand::RemoveHost { host_id });
             }
             MobileCommand::Reconnect { host_id } => {

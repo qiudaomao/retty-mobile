@@ -26,6 +26,7 @@ struct HostConfigSheet: View {
     @State private var copyKeyFeedback: String? = nil
     @State private var copyKeySucceeded: Bool = false
     @State private var publicKeyCopiedBadge: Bool = false
+    @State private var duplicateHostName: String? = nil
 
     private var isHttp: Bool {
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -282,6 +283,15 @@ struct HostConfigSheet: View {
                         let hopInputs = jumpHops
                             .map { (host: $0.host.trimmingCharacters(in: .whitespacesAndNewlines), password: $0.password) }
                             .filter { !$0.host.isEmpty }
+                        if let dup = vm.findDuplicateHost(
+                            editingId: editing?.id,
+                            url: url,
+                            backend: backend,
+                            jumpHops: hopInputs.map(\.host)
+                        ) {
+                            duplicateHostName = dup.label
+                            return
+                        }
                         vm.saveHost(
                             editingId: editing?.id,
                             label: label,
@@ -297,6 +307,38 @@ struct HostConfigSheet: View {
                     }
                     .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).count <= 4)
                 }
+            }
+            .alert(
+                L10n.tr("host_form.duplicate_title", lang: lang),
+                isPresented: Binding(
+                    get: { duplicateHostName != nil },
+                    set: { if !$0 { duplicateHostName = nil } }
+                )
+            ) {
+                Button(L10n.tr("common.cancel", lang: lang), role: .cancel) {
+                    duplicateHostName = nil
+                }
+                Button(L10n.tr("host_form.add_anyway", lang: lang)) {
+                    duplicateHostName = nil
+                    let hopInputs = jumpHops
+                        .map { (host: $0.host.trimmingCharacters(in: .whitespacesAndNewlines), password: $0.password) }
+                        .filter { !$0.host.isEmpty }
+                    vm.saveHost(
+                        editingId: editing?.id,
+                        label: label,
+                        url: url,
+                        backend: backend,
+                        jumpHops: hopInputs,
+                        sshPassword: sshPassword.isEmpty ? nil : sshPassword,
+                        sshPrivateKeyPem: sshPrivateKey,
+                        sshKeyPassphrase: sshKeyPassphrase,
+                        copyKeyToHostAndTrustOnSave: copyKeyToHostOnSave,
+                        allowDuplicate: true
+                    )
+                    dismiss()
+                }
+            } message: {
+                Text(L10n.fmt("host_form.duplicate_message", lang: lang, duplicateHostName ?? ""))
             }
             .onAppear {
                 if let editing {

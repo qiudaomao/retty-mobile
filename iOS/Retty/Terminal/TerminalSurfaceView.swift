@@ -114,9 +114,12 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     var copyOnSelect: Bool = true
     var keyboardVisible: Bool = false {
         didSet {
-            if !keyboardVisible && keyboardPanOffsetY != 0 {
-                keyboardPanOffsetY = 0
-                setNeedsDisplay()
+            if oldValue != keyboardVisible {
+                if !keyboardVisible && keyboardPanOffsetY != 0 {
+                    keyboardPanOffsetY = 0
+                    setNeedsDisplay()
+                }
+                scheduleResize(immediate: false)
             }
         }
     }
@@ -563,9 +566,8 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             }
             return
         }
-        let expectedRows = (keyboardVisible && lastSentRows > 0) ? Int(lastSentRows) : Int(desiredRows)
         let colsDiff = f.cols != Int(desiredCols)
-        let rowsDiff = !keyboardVisible && f.rows != expectedRows
+        let rowsDiff = f.rows != Int(desiredRows)
         let show = colsDiff || rowsDiff
         let next = (show, f.cols, f.rows)
         if next != lastReportedMismatch {
@@ -578,9 +580,8 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     func takeOverSize() {
         guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
         guard let (cols, rows) = desiredGridSize() else { return }
-        let targetRows: UInt16 = (keyboardVisible && lastSentRows > 0) ? lastSentRows : rows
         lastSentCols = cols
-        lastSentRows = targetRows
+        lastSentRows = rows
         lastTakeoverAt = Date()
         let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
         RettyBridge.shared.resizeTerminal(
@@ -588,7 +589,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             sessionId: sessionId,
             blockId: blockId,
             cols: cols,
-            rows: targetRows,
+            rows: rows,
             cellW: UInt32(max((cellWidth * scale).rounded(), 4)),
             cellH: UInt32(max((cellHeight * scale).rounded(), 8)),
             takeOver: true
@@ -600,10 +601,9 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         guard !hostId.isEmpty, !sessionId.isEmpty, !blockId.isEmpty else { return }
         let recentlyTakenOver = lastTakeoverAt.map { Date().timeIntervalSince($0) < 0.25 } ?? false
         if fitWidth, let (cols, rows) = desiredGridSize(), let f = frameData, f.statusCode == 1 {
-            let expectedRows = (keyboardVisible && lastSentRows > 0) ? Int(lastSentRows) : Int(rows)
-            let dimsDiffer = f.cols != Int(cols) || (!keyboardVisible && f.rows != expectedRows)
+            let dimsDiffer = f.cols != Int(cols) || f.rows != Int(rows)
             if dimsDiffer {
-                if !(recentlyTakenOver && lastSentCols == cols && lastSentRows == UInt16(expectedRows)) {
+                if !(recentlyTakenOver && lastSentCols == cols && lastSentRows == rows) {
                     takeOverSize()
                 }
                 return
@@ -624,7 +624,7 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         if immediate {
             DispatchQueue.main.async(execute: item)
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: item)
         }
     }
 
@@ -646,25 +646,17 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             return
         }
         guard let (cols, rows) = desiredGridSize() else { return }
-        let remoteColsMatch = frameData.map { $0.cols == Int(cols) } ?? (lastSentCols == cols)
-        // When the soft keyboard pops up and the remote PTY's width ALREADY matches our viewport,
-        // skip sending a height-only SIGWINCH resize so shells/TUIs don't clear & redraw with a flash.
-        // If remote width drifted (e.g. resized by Desktop), reclaim full width while preserving full-height rows.
-        if keyboardVisible && remoteColsMatch && lastSentCols == cols && lastSentRows > 0 {
-            return
-        }
-        let targetRows: UInt16 = (keyboardVisible && lastSentRows > 0) ? lastSentRows : rows
-        let frameMatches = frameData.map { $0.cols == Int(cols) && $0.rows == Int(targetRows) } ?? false
-        if cols == lastSentCols && targetRows == lastSentRows && frameMatches { return }
+        let frameMatches = frameData.map { $0.cols == Int(cols) && $0.rows == Int(rows) } ?? false
+        if cols == lastSentCols && rows == lastSentRows && frameMatches { return }
         lastSentCols = cols
-        lastSentRows = targetRows
+        lastSentRows = rows
         let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
         RettyBridge.shared.resizeTerminal(
             hostId: hostId,
             sessionId: sessionId,
             blockId: blockId,
             cols: cols,
-            rows: targetRows,
+            rows: rows,
             cellW: UInt32(max((cellWidth * scale).rounded(), 4)),
             cellH: UInt32(max((cellHeight * scale).rounded(), 8)),
             takeOver: false

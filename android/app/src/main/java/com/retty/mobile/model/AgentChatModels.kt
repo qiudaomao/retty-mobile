@@ -18,6 +18,9 @@ data class AgentSessionCandidate(
             "claude" -> "Claude Code"
             "codex" -> "Codex"
             "agy" -> "Antigravity"
+            "opencode" -> "OpenCode"
+            "omp" -> "Oh My Pi"
+            "pi" -> "Pi"
             else -> "Agent"
         }
 
@@ -26,6 +29,8 @@ data class AgentSessionCandidate(
             "claude" -> "claude"
             "codex" -> "codex"
             "agy" -> "antigravity"
+            "opencode" -> "opencode"
+            "omp", "pi" -> "pi"
             else -> "terminal"
         }
 
@@ -228,6 +233,8 @@ data class AgentQuotaWindow(
 
 data class AgentUsageSummary(
     val model: String?,
+    val thinkingLevel: String?,
+    val modeLabel: String?,
     val planLabel: String?,
     val contextTokens: Long,
     val contextWindow: Long?,
@@ -238,12 +245,15 @@ data class AgentUsageSummary(
     val quotaWindows: List<AgentQuotaWindow>,
 ) {
     val isEmpty: Boolean
-        get() = model == null && planLabel == null && contextTokens == 0L && contextPercent == null &&
+        get() = model == null && thinkingLevel == null && modeLabel == null && planLabel == null &&
+            contextTokens == 0L && contextPercent == null &&
             totalInputTokens == 0L && totalOutputTokens == 0L && costLabel == null && quotaWindows.isEmpty()
 
     companion object {
         fun fromJson(o: JSONObject): AgentUsageSummary = AgentUsageSummary(
             model = o.optStringOrNull("model"),
+            thinkingLevel = o.optStringOrNull("thinking_level"),
+            modeLabel = o.optStringOrNull("mode_label"),
             planLabel = o.optStringOrNull("plan_label"),
             contextTokens = o.optLong("context_tokens", 0L),
             contextWindow = if (o.has("context_window") && !o.isNull("context_window")) o.optLong("context_window") else null,
@@ -292,6 +302,45 @@ data class AgentSlashCommand(
                 AgentSlashCommand("/help", "Help", true, false, false),
                 AgentSlashCommand("/exit", "Exit to terminal", false, false, false),
             )
+            "opencode" -> listOf(
+                AgentSlashCommand("/models", "Switch model & variant", true, false, false),
+                AgentSlashCommand("/sessions", "Browse sessions", true, false, false),
+                AgentSlashCommand("/new", "New session", false, true, false),
+                AgentSlashCommand("/compact", "Compact context", true, false, false),
+                AgentSlashCommand("/undo", "Undo last turn", true, false, false),
+                AgentSlashCommand("/redo", "Redo last turn", true, false, false),
+                AgentSlashCommand("/thinking", "Toggle reasoning", true, false, false),
+                AgentSlashCommand("/share", "Share session", true, false, false),
+                AgentSlashCommand("/help", "Help", true, false, false),
+                AgentSlashCommand("/exit", "Exit to terminal", false, false, false),
+            )
+            "omp" -> listOf(
+                AgentSlashCommand("/model", "Switch model", true, false, false),
+                AgentSlashCommand("/compact", "Compact context", true, false, false),
+                AgentSlashCommand("/tree", "Session branch tree", true, false, false),
+                AgentSlashCommand("/fork", "Fork session", true, false, false),
+                AgentSlashCommand("/new", "New session", false, true, false),
+                AgentSlashCommand("/resume", "Resume session", true, false, false),
+                AgentSlashCommand("/plan", "Plan mode", false, false, true),
+                AgentSlashCommand("/thinking", "Thinking level", true, false, false),
+                AgentSlashCommand("/session", "Session info", true, false, false),
+                AgentSlashCommand("/settings", "OMP settings", true, false, false),
+                AgentSlashCommand("/mcp", "MCP servers", true, false, false),
+                AgentSlashCommand("/quit", "Exit to terminal", false, false, false),
+            )
+            "pi" -> listOf(
+                AgentSlashCommand("/model", "Switch model", true, false, false),
+                AgentSlashCommand("/compact", "Compact context", true, false, false),
+                AgentSlashCommand("/tree", "Session tree", true, false, false),
+                AgentSlashCommand("/fork", "Fork session", true, false, false),
+                AgentSlashCommand("/new", "New session", false, true, false),
+                AgentSlashCommand("/resume", "Resume session", true, false, false),
+                AgentSlashCommand("/session", "Session stats", true, false, false),
+                AgentSlashCommand("/settings", "Pi settings", true, false, false),
+                AgentSlashCommand("/name", "Rename session", true, false, true),
+                AgentSlashCommand("/reload", "Reload extensions", true, false, false),
+                AgentSlashCommand("/quit", "Exit to terminal", false, false, false),
+            )
             else -> listOf(
                 AgentSlashCommand("/compact", "Compact context", true, false, false),
                 AgentSlashCommand("/model", "Switch model", true, false, false),
@@ -320,7 +369,9 @@ data class AgentSlashCommand(
                 "/model", "/models", "/resume", "/permissions", "/approvals", "/mcp", "/config",
                 "/settings", "/theme", "/status", "/cost", "/context", "/usage", "/credits", "/diff",
                 "/compact", "/help", "/memory", "/agents", "/hooks", "/fast", "/effort",
-                "/login", "/logout", "/doctor", "/stats" -> Triple(true, false, false)
+                "/login", "/logout", "/doctor", "/stats", "/tree", "/fork", "/session",
+                "/thinking", "/reload", "/hotkeys", "/name", "/export", "/copy", "/share",
+                "/sessions", "/undo", "/redo", "/summarize" -> Triple(true, false, false)
                 else -> Triple(false, false, false)
             }
         }
@@ -384,6 +435,9 @@ data class AgentConversationSnapshot(
             "claude" -> "Claude Code"
             "codex" -> "Codex"
             "agy" -> "Antigravity"
+            "opencode" -> "OpenCode"
+            "omp" -> "Oh My Pi"
+            "pi" -> "Pi"
             else -> "Agent"
         }
 
@@ -392,6 +446,8 @@ data class AgentConversationSnapshot(
             "claude" -> "claude"
             "codex" -> "codex"
             "agy" -> "antigravity"
+            "opencode" -> "opencode"
+            "omp", "pi" -> "pi"
             else -> "terminal"
         }
 

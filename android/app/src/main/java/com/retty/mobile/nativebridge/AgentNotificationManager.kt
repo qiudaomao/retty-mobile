@@ -26,6 +26,9 @@ object AgentNotificationManager {
     const val EXTRA_WINDOW_ID = "retty_notify_window_id"
     const val EXTRA_BLOCK_ID = "retty_notify_block_id"
 
+    private const val DEDUPE_WINDOW_MS = 15_000L
+    private val recentDispatches = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun hasPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ContextCompat.checkSelfPermission(
@@ -63,6 +66,13 @@ object AgentNotificationManager {
         lang: AppLanguage,
     ) {
         if (!hasPermission(context)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val dedupeKey = "$blockId|$state|${statusMsg.orEmpty()}"
+        recentDispatches.entries.removeIf { now - it.value >= DEDUPE_WINDOW_MS }
+        val prevTs = recentDispatches.putIfAbsent(dedupeKey, now)
+        if (prevTs != null && now - prevTs < DEDUPE_WINDOW_MS) return
+        recentDispatches[dedupeKey] = now
+
         ensureChannel(context, lang)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
@@ -85,7 +95,7 @@ object AgentNotificationManager {
             primaryLine
         }
 
-        val notifId = notificationId(hostId, blockId)
+        val notifId = notificationId(blockId)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_HOST_ID, hostId)
@@ -118,9 +128,10 @@ object AgentNotificationManager {
 
     fun cancelForPane(context: Context, hostId: String, blockId: String) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        runCatching { nm.cancel(notificationId(hostId, blockId)) }
+        runCatching { nm.cancel(notificationId(blockId)) }
+        runCatching { nm.cancel(("retty-agent:$hostId:$blockId").hashCode()) }
     }
 
-    private fun notificationId(hostId: String, blockId: String): Int =
-        ("retty-agent:$hostId:$blockId").hashCode()
+    private fun notificationId(blockId: String): Int =
+        ("retty-agent:$blockId").hashCode()
 }

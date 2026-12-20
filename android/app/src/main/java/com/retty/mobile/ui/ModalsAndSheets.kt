@@ -137,6 +137,7 @@ fun HostConfigDialog(
     var copyKeyFeedback by remember(editing) { mutableStateOf<String?>(null) }
     var copyKeySucceeded by remember(editing) { mutableStateOf(false) }
     var copiedPubBadge by remember(editing) { mutableStateOf(false) }
+    var duplicateHostName by remember(editing) { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
 
     AlertDialog(
@@ -525,17 +526,23 @@ fun HostConfigDialog(
             Button(
                 enabled = url.trim().length > 4,
                 onClick = {
-                    viewModel.saveHost(
-                        editingId = editing?.id,
-                        label = label,
-                        url = url,
-                        backend = backend,
-                        jumpHops = jumpHops.map { JumpHopDraftInput(it.host, it.password) },
-                        sshPassword = sshPassword.takeIf { it.isNotEmpty() },
-                        sshPrivateKeyPem = sshPrivateKey,
-                        sshKeyPassphrase = sshKeyPassphrase,
-                        copyKeyToHostAndTrustOnSave = copyKeyToHostOnSave,
-                    )
+                    val hopInputs = jumpHops.map { JumpHopDraftInput(it.host, it.password) }
+                    val dup = viewModel.findDuplicateHost(editing?.id, url, backend, hopInputs)
+                    if (dup != null) {
+                        duplicateHostName = dup.label
+                    } else {
+                        viewModel.saveHost(
+                            editingId = editing?.id,
+                            label = label,
+                            url = url,
+                            backend = backend,
+                            jumpHops = hopInputs,
+                            sshPassword = sshPassword.takeIf { it.isNotEmpty() },
+                            sshPrivateKeyPem = sshPrivateKey,
+                            sshKeyPassphrase = sshKeyPassphrase,
+                            copyKeyToHostAndTrustOnSave = copyKeyToHostOnSave,
+                        )
+                    }
                 },
             ) {
                 Text(L10n.tr("common.save", lang))
@@ -545,6 +552,40 @@ fun HostConfigDialog(
             TextButton(onClick = onDismiss) { Text(L10n.tr("common.cancel", lang)) }
         },
     )
+
+    duplicateHostName?.let { dupLabel ->
+        AlertDialog(
+            onDismissRequest = { duplicateHostName = null },
+            title = { Text(L10n.tr("host_form.duplicate_title", lang)) },
+            text = { Text(L10n.fmt("host_form.duplicate_message", lang, dupLabel)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        duplicateHostName = null
+                        viewModel.saveHost(
+                            editingId = editing?.id,
+                            label = label,
+                            url = url,
+                            backend = backend,
+                            jumpHops = jumpHops.map { JumpHopDraftInput(it.host, it.password) },
+                            sshPassword = sshPassword.takeIf { it.isNotEmpty() },
+                            sshPrivateKeyPem = sshPrivateKey,
+                            sshKeyPassphrase = sshKeyPassphrase,
+                            copyKeyToHostAndTrustOnSave = copyKeyToHostOnSave,
+                            allowDuplicate = true,
+                        )
+                    },
+                ) {
+                    Text(L10n.tr("host_form.add_anyway", lang))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { duplicateHostName = null }) {
+                    Text(L10n.tr("common.cancel", lang))
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

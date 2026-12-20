@@ -40,6 +40,9 @@
 "host_form.host" = "主机";
 "host_form.name_optional" = "名称（可选）";
 "host_form.url_placeholder" = "ssh://user@host 或 https://host:7297";
+"host_form.duplicate_title" = "主机已存在";
+"host_form.duplicate_message" = "已存在相同协议与地址的主机（%@），仍然添加吗？";
+"host_form.add_anyway" = "仍然添加";
 "host_form.ssh_auth" = "SSH 身份验证";
 "host_form.proxy_jump" = "跳板机 ProxyJump（可选，如 user@bastion:22）";
 "host_form.jump_hops" = "SSH 跳板机（支持多级与逐级密码）";
@@ -221,7 +224,7 @@
 "chat.quick_no" = "拒绝";
 
 "settings.auto_switch_agent_chat" = "自动切换为 Agent 对话模式";
-"settings.auto_switch_agent_chat_sub" = "检测到窗格内新启动 Claude Code、Codex 或 Antigravity 时自动切换为对话视图";
+"settings.auto_switch_agent_chat_sub" = "检测到窗格内新启动 Claude Code、Codex、Antigravity、OpenCode、OMP 或 Pi 时自动切换为对话视图";
 "settings.terminal_input_field" = "终端输入框";
 "settings.terminal_input_field_sub" = "在终端底部的输入框中编辑文本后再发送到终端";
 "terminal.input_placeholder" = "输入命令或文本…";

@@ -40,6 +40,9 @@
 "host_form.host" = "호스트";
 "host_form.name_optional" = "이름 (선택 사항)";
 "host_form.url_placeholder" = "ssh://user@host 또는 https://host:7297";
+"host_form.duplicate_title" = "호스트가 이미 존재합니다";
+"host_form.duplicate_message" = "동일한 프로토콜과 주소의 호스트(%@)가 이미 있습니다. 그래도 추가할까요?";
+"host_form.add_anyway" = "그래도 추가";
 "host_form.ssh_auth" = "SSH 인증";
 "host_form.proxy_jump" = "ProxyJump (선택 사항, 예: user@bastion:22)";
 "host_form.jump_hops" = "SSH 점프 호스트 (멀티 홉)";
@@ -221,7 +224,7 @@
 "chat.quick_no" = "아니요";
 
 "settings.auto_switch_agent_chat" = "채팅 모드 자동 전환";
-"settings.auto_switch_agent_chat_sub" = "패널에서 Claude Code, Codex 또는 Antigravity가 새로 시작되면 자동으로 채팅 UI로 전환";
+"settings.auto_switch_agent_chat_sub" = "패널에서 Claude Code, Codex, Antigravity, OMP 또는 Pi가 새로 시작되면 자동으로 채팅 UI로 전환";
 "settings.terminal_input_field" = "터미널 입력창";
 "settings.terminal_input_field_sub" = "터미널 하단 입력창에서 텍스트를 작성한 뒤 전송";
 "terminal.input_placeholder" = "명령어 또는 텍스트 입력…";
