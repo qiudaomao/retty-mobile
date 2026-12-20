@@ -29,6 +29,15 @@ data class ReleaseUpdate(
     val sha256AssetBrowserUrl: String?,
 )
 
+data class ReleaseHistoryEntry(
+    val version: String,
+    val tagName: String,
+    val releaseName: String,
+    val notes: String,
+    val publishedAt: String,
+    val htmlUrl: String,
+)
+
 sealed class UpdateCheckOutcome {
     data class UpToDate(val current: String, val latest: String) : UpdateCheckOutcome()
     data class Available(val update: ReleaseUpdate) : UpdateCheckOutcome()
@@ -446,5 +455,164 @@ object ApkUpdater {
             }
             return conn
         }
+    }
+
+    /**
+     * Fetch recent published GitHub releases for the in-app Recent Updates sheet.
+     */
+    fun fetchRecentReleases(
+        repo: String,
+        token: String?,
+        limit: Int = 12,
+    ): List<ReleaseHistoryEntry> {
+        val cleanRepo = repo.trim().trim('/')
+        if (!cleanRepo.contains('/')) {
+            error("Invalid GitHub repository: $cleanRepo (expected owner/repo)")
+        }
+        val perPage = limit.coerceIn(1, 30)
+        val url = "https://api.github.com/repos/$cleanRepo/releases?per_page=$perPage"
+        val conn = openFollowingRedirects(url, token, accept = "application/vnd.github+json")
+        try {
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                .orEmpty()
+            if (code == 404) error("No published GitHub releases found for $cleanRepo")
+            if (code == 401 || code == 403) error("GitHub API rejected credentials ($code)")
+            if (code !in 200..299) error("GitHub API returned HTTP $code")
+            val arr = JSONArray(body)
+            val out = mutableListOf<ReleaseHistoryEntry>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optBoolean("draft", false)) continue
+                val tag = obj.optString("tag_name", "").trim()
+                if (tag.isEmpty()) continue
+                val ver = tag.trimStart('v', 'V')
+                val relName = obj.optString("name", "").trim().ifEmpty { tag }
+                val notes = obj.optString("body", "").trim()
+                val published = obj.optString("published_at", "").substringBefore("T")
+                val htmlUrl = obj.optString("html_url", "")
+                out.add(
+                    ReleaseHistoryEntry(
+                        version = ver,
+                        tagName = tag,
+                        releaseName = relName,
+                        notes = notes,
+                        publishedAt = published,
+                        htmlUrl = htmlUrl,
+                    ),
+                )
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Extract the matching language section (`en-US` first half, `zh-CN` second half) from
+     * bilingual GitHub release notes.
+     *
+     * Supported splitters:
+     * 1. Explicit HTML comment marker `<!-- lang:zh-CN -->` (or `<!-- lang:zh -->` / `<!-- zh-CN -->`),
+     *    optionally terminated by `<!-- lang:end -->` to strip shared footer metadata.
+     * 2. Fallback Markdown horizontal rule (`---`, `***`, `___`) when the first half is English
+     *    and the second half contains Chinese text.
+     */
+    fun selectLocalizedReleaseNotes(raw: String, isZh: Boolean): String {
+        val normalized = raw.replace("\r\n", "\n")
+        val body = stripAfterEndMarker(normalized)
+
+        splitByZhMarker(body)?.let { (enRaw, zhRaw) ->
+            val en = cleanReleaseSection(enRaw)
+            val zh = cleanReleaseSection(zhRaw)
+            if (en.isNotEmpty() && zh.isNotEmpty()) {
+                return if (isZh) zh else en
+            }
+        }
+
+        splitByHrHeuristic(body)?.let { (enRaw, zhRaw) ->
+            val en = cleanReleaseSection(enRaw)
+            val zh = cleanReleaseSection(zhRaw)
+            if (en.isNotEmpty() && zh.isNotEmpty()) {
+                return if (isZh) zh else en
+            }
+        }
+
+        return cleanReleaseSection(body)
+    }
+
+    private fun stripAfterEndMarker(s: String): String {
+        val lines = s.split("\n")
+        val cutIdx = lines.indexOfFirst {
+            val t = it.trim().lowercase()
+            t == "<!-- lang:end -->" || t == "<!-- lang:common -->"
+        }
+        return if (cutIdx >= 0) lines.take(cutIdx).joinToString("\n") else s
+    }
+
+    private fun splitByZhMarker(s: String): Pair<String, String>? {
+        val lines = s.split("\n")
+        val idx = lines.indexOfFirst {
+            val t = it.trim().lowercase()
+            t == "<!-- lang:zh-cn -->" ||
+                t == "<!-- lang:zh -->" ||
+                t == "<!-- zh-cn -->" ||
+                t == "<!-- lang:zh-hans -->"
+        }
+        if (idx < 0) return null
+        return lines.take(idx).joinToString("\n") to lines.drop(idx + 1).joinToString("\n")
+    }
+
+    private fun isHrLine(line: String): Boolean {
+        val t = line.trim()
+        return t.length >= 3 && (t.all { it == '-' } || t.all { it == '*' } || t.all { it == '_' })
+    }
+
+    private fun countCjk(s: String): Int = s.count { ch ->
+        val cp = ch.code
+        (cp in 0x4E00..0x9FFF) || (cp in 0x3400..0x4DBF)
+    }
+
+    private fun splitByHrHeuristic(s: String): Pair<String, String>? {
+        val lines = s.split("\n")
+        for (i in lines.indices) {
+            if (isHrLine(lines[i])) {
+                val before = lines.take(i).joinToString("\n")
+                val after = lines.drop(i + 1).joinToString("\n")
+                if (countCjk(before) < 4 && countCjk(after) >= 6) {
+                    return before to after
+                }
+            }
+        }
+        return null
+    }
+
+    private fun cleanReleaseSection(s: String): String {
+        val lines = s.split("\n").toMutableList()
+        while (lines.isNotEmpty()) {
+            val t = lines.first().trim()
+            val low = t.lowercase()
+            if (t.isEmpty() ||
+                isHrLine(t) ||
+                low == "<!-- lang:en-us -->" ||
+                low == "<!-- lang:en -->" ||
+                low == "<!-- en-us -->"
+            ) {
+                lines.removeAt(0)
+            } else {
+                break
+            }
+        }
+        while (lines.isNotEmpty()) {
+            val t = lines.last().trim()
+            if (t.isEmpty() || isHrLine(t)) {
+                lines.removeAt(lines.lastIndex)
+            } else {
+                break
+            }
+        }
+        return lines.joinToString("\n")
     }
 }

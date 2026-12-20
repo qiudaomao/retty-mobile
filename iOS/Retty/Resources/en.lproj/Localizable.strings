@@ -238,3 +238,9 @@
 "network.reconnecting_toast" = "Network changed · Reconnecting…";
 "chat.tasks_title" = "Tasks (%@/%@)";
 "chat.tasks_all_done" = "All %@ tasks completed";
+
+"update.recent_updates" = "Recent Updates";
+"update.recent_updates_sub" = "View release history & changelog";
+"update.loading_releases" = "Loading recent releases…";
+"update.badge_latest" = "Latest";
+"common.refresh" = "Refresh";

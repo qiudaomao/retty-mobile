@@ -238,3 +238,9 @@
 "network.reconnecting_toast" = "网络已切换 · 正在重连…";
 "chat.tasks_title" = "任务清单 (%@/%@)";
 "chat.tasks_all_done" = "全部 %@ 项任务已完成";
+
+"update.recent_updates" = "最近更新";
+"update.recent_updates_sub" = "查看版本历史与更新日志";
+"update.loading_releases" = "正在加载更新日志…";
+"update.badge_latest" = "最新";
+"common.refresh" = "刷新";

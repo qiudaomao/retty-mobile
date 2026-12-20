@@ -31,6 +31,7 @@ import com.retty.mobile.nativebridge.NetworkMonitor
 import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.security.SshKeyStore
 import com.retty.mobile.update.ApkUpdater
+import com.retty.mobile.update.ReleaseHistoryEntry
 import com.retty.mobile.update.ReleaseUpdate
 import com.retty.mobile.update.UpdateCheckOutcome
 import com.retty.mobile.update.UpdateStatus
@@ -129,6 +130,10 @@ data class UiState(
     val hasUpdateToken: Boolean = false,
     val updateStatus: UpdateStatus = UpdateStatus.Idle,
     val showUpdateDialog: Boolean = false,
+    val showRecentUpdatesSheet: Boolean = false,
+    val recentUpdatesLoading: Boolean = false,
+    val recentUpdatesError: String? = null,
+    val recentUpdates: List<ReleaseHistoryEntry> = emptyList(),
     val toastMessage: String? = null,
     val agentChatPaneKeys: Set<String> = emptySet(),
 ) {
@@ -1541,6 +1546,43 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissUpdateDialog() {
         _ui.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun openRecentUpdates() {
+        _ui.update { it.copy(showRecentUpdatesSheet = true) }
+        if (_ui.value.recentUpdates.isEmpty() && !_ui.value.recentUpdatesLoading) {
+            refreshRecentUpdates()
+        }
+    }
+
+    fun dismissRecentUpdates() {
+        _ui.update { it.copy(showRecentUpdatesSheet = false) }
+    }
+
+    fun refreshRecentUpdates() {
+        if (_ui.value.recentUpdatesLoading) return
+        val repo = _ui.value.updateRepo
+        val token = keyStore.getUpdateToken()
+        _ui.update { it.copy(recentUpdatesLoading = true, recentUpdatesError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val list = ApkUpdater.fetchRecentReleases(repo, token, limit = 12)
+                _ui.update {
+                    it.copy(
+                        recentUpdatesLoading = false,
+                        recentUpdates = list,
+                        recentUpdatesError = null,
+                    )
+                }
+            } catch (e: Throwable) {
+                _ui.update {
+                    it.copy(
+                        recentUpdatesLoading = false,
+                        recentUpdatesError = e.message ?: "Failed to load releases",
+                    )
+                }
+            }
+        }
     }
 
     fun skipUpdateVersion(version: String) {

@@ -82,6 +82,7 @@ import com.retty.mobile.BuildConfig
 import com.retty.mobile.model.HostState
 import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.update.ApkUpdater
 import com.retty.mobile.update.UpdateStatus
 import kotlinx.coroutines.delay
 
@@ -1446,6 +1447,29 @@ fun SettingsBottomSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable { viewModel.openRecentUpdates() }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = L10n.tr("update.recent_updates", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            text = L10n.tr("update.recent_updates_sub", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    RettyIcons.ChevronRight(tint = rgbColor(theme.textFaint), size = 14.dp)
+                }
+                SettingsDivider(theme)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2085,7 +2109,13 @@ fun UpdateAvailableDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (update.notes.isNotBlank()) {
+                val localizedNotes = remember(update.notes, lang.resolvedCode) {
+                    ApkUpdater.selectLocalizedReleaseNotes(
+                        update.notes,
+                        isZh = lang.resolvedCode == "zh-Hans",
+                    )
+                }
+                if (localizedNotes.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2096,7 +2126,7 @@ fun UpdateAvailableDialog(
                             .padding(10.dp),
                     ) {
                         Text(
-                            text = update.notes,
+                            text = localizedNotes,
                             color = rgbColor(theme.text),
                             fontSize = 12.5.sp,
                             lineHeight = 18.sp,
@@ -2185,4 +2215,198 @@ fun UpdateAvailableDialog(
             }
         },
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RecentUpdatesSheet(
+    state: UiState,
+    viewModel: RettyViewModel,
+    onDismiss: () -> Unit,
+) {
+    val theme = state.theme
+    val lang = state.appLanguage
+    val isZh = lang.resolvedCode == "zh-Hans"
+    val context = LocalContext.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = rgbColor(theme.sidebarBg),
+        contentColor = rgbColor(theme.text),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = L10n.tr("update.recent_updates", lang),
+                        color = rgbColor(theme.text),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "v${state.appVersion}",
+                        color = rgbColor(theme.textDim),
+                        fontSize = 11.5.sp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(rgbColor(theme.sidebarHover))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                TextButton(
+                    onClick = { viewModel.refreshRecentUpdates() },
+                    enabled = !state.recentUpdatesLoading,
+                ) {
+                    Text(
+                        text = if (state.recentUpdatesLoading) "…" else L10n.tr("common.refresh", lang),
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+
+            if (state.recentUpdatesLoading && state.recentUpdates.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = L10n.tr("update.loading_releases", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            } else if (state.recentUpdatesError != null && state.recentUpdates.isEmpty()) {
+                Text(
+                    text = state.recentUpdatesError,
+                    color = rgbColor(theme.error),
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    state.recentUpdates.forEachIndexed { idx, entry ->
+                        val isCurrent = entry.version == state.appVersion
+                        val isNewer = ApkUpdater.isNewerVersion(state.appVersion, entry.version)
+                        val localized = remember(entry.notes, isZh) {
+                            ApkUpdater.selectLocalizedReleaseNotes(entry.notes, isZh = isZh)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rgbColor(theme.paneBg))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isCurrent) rgbColor(theme.accent) else rgbColor(theme.borderSubtle),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = entry.tagName,
+                                        color = rgbColor(theme.text),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (isCurrent) {
+                                        Text(
+                                            text = L10n.tr("update.badge_current", lang),
+                                            color = rgbColor(theme.accent),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(rgbColor(theme.accent).copy(alpha = 0.16f))
+                                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                                        )
+                                    } else if (idx == 0 && isNewer) {
+                                        Text(
+                                            text = L10n.tr("update.badge_latest", lang),
+                                            color = rgbColor(theme.online),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(rgbColor(theme.online).copy(alpha = 0.16f))
+                                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    if (entry.publishedAt.isNotBlank()) {
+                                        Text(
+                                            text = entry.publishedAt,
+                                            color = rgbColor(theme.textFaint),
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                }
+                                if (entry.htmlUrl.isNotBlank()) {
+                                    Text(
+                                        text = "GitHub ↗",
+                                        color = rgbColor(theme.accent),
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        android.content.Intent(
+                                                            android.content.Intent.ACTION_VIEW,
+                                                            android.net.Uri.parse(entry.htmlUrl),
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            if (localized.isNotBlank()) {
+                                Text(
+                                    text = localized,
+                                    color = rgbColor(theme.textDim),
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -54,6 +54,7 @@ import com.retty.mobile.ui.SessionPanesBottomSheet
 import com.retty.mobile.ui.SettingsBottomSheet
 import com.retty.mobile.ui.SidebarPane
 import com.retty.mobile.ui.TabletWorkspaceScreen
+import com.retty.mobile.ui.RecentUpdatesSheet
 import com.retty.mobile.ui.UpdateAvailableDialog
 import com.retty.mobile.ui.WaitingAgentsSheet
 
@@ -331,6 +332,14 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
                 state = state,
                 viewModel = viewModel,
                 onDismiss = { viewModel.dismissUpdateDialog() },
+            )
+        }
+
+        if (state.showRecentUpdatesSheet) {
+            RecentUpdatesSheet(
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { viewModel.dismissRecentUpdates() },
             )
         }
     }

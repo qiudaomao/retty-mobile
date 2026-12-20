@@ -932,6 +932,20 @@ struct SettingsSheet: View {
                         Text("0.1.6")
                             .foregroundStyle(.secondary)
                     }
+                    NavigationLink {
+                        RecentUpdatesView(theme: theme, lang: lang)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "sparkles.rectangle.stack", color: .indigo)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("update.recent_updates", lang: lang))
+                                    .foregroundStyle(.primary)
+                                Text(L10n.tr("update.recent_updates_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     HStack {
                         Text(L10n.tr("settings.terminal_engine", lang: lang))
                         Spacer()
@@ -955,6 +969,134 @@ struct SettingsSheet: View {
             .onAppear {
                 fontSlider = Double(ws.fontSize)
             }
+        }
+    }
+}
+
+private struct RecentUpdatesView: View {
+    let theme: ThemePalette
+    let lang: AppLanguage
+
+    @State private var entries: [ReleaseHistoryEntry] = []
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String? = nil
+
+    private var isZh: Bool { lang.resolvedCode == "zh-Hans" }
+
+    var body: some View {
+        Group {
+            if isLoading && entries.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text(L10n.tr("update.loading_releases", lang: lang))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, entries.isEmpty {
+                VStack(spacing: 12) {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Button(L10n.tr("common.refresh", lang: lang)) {
+                        Task { await loadReleases() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
+                            let localized = ReleaseNotesService.selectLocalizedReleaseNotes(
+                                entry.notes,
+                                isZh: isZh
+                            )
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 6) {
+                                    Text(entry.tagName)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(Color(rgb: theme.text))
+                                    if idx == 0 {
+                                        Text(L10n.tr("update.badge_latest", lang: lang))
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(Color(rgb: theme.online))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(
+                                                Capsule().fill(Color(rgb: theme.online).opacity(0.16))
+                                            )
+                                    }
+                                    if !entry.publishedAt.isEmpty {
+                                        Text(entry.publishedAt)
+                                            .font(.caption2)
+                                            .foregroundStyle(Color(rgb: theme.textFaint))
+                                    }
+                                    Spacer()
+                                    if let url = URL(string: entry.htmlUrl), !entry.htmlUrl.isEmpty {
+                                        Link("GitHub ↗", destination: url)
+                                            .font(.caption)
+                                    }
+                                }
+                                if !localized.isEmpty {
+                                    Text(localized)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(Color(rgb: theme.textDim))
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .padding(14)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color(rgb: theme.paneBg))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(Color(rgb: theme.borderSubtle), lineWidth: 1)
+                                    )
+                            )
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+        }
+        .background(Color(rgb: theme.sidebarBg).ignoresSafeArea())
+        .navigationTitle(L10n.tr("update.recent_updates", lang: lang))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await loadReleases() }
+                } label: {
+                    if isLoading {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(isLoading)
+            }
+        }
+        .task {
+            if entries.isEmpty {
+                await loadReleases()
+            }
+        }
+    }
+
+    @MainActor
+    private func loadReleases() async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            entries = try await ReleaseNotesService.fetchRecentReleases()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }
