@@ -282,6 +282,48 @@ struct AgentUsageSummary: Codable, Equatable {
         quotaWindows = (try? c.decode([AgentQuotaWindow].self, forKey: .quotaWindows)) ?? []
     }
 
+    init(
+        model: String?,
+        thinkingLevel: String?,
+        modeLabel: String?,
+        planLabel: String?,
+        contextTokens: UInt64,
+        contextWindow: UInt64?,
+        contextPercent: Int?,
+        totalInputTokens: UInt64,
+        totalOutputTokens: UInt64,
+        costLabel: String?,
+        quotaWindows: [AgentQuotaWindow]
+    ) {
+        self.model = model
+        self.thinkingLevel = thinkingLevel
+        self.modeLabel = modeLabel
+        self.planLabel = planLabel
+        self.contextTokens = contextTokens
+        self.contextWindow = contextWindow
+        self.contextPercent = contextPercent
+        self.totalInputTokens = totalInputTokens
+        self.totalOutputTokens = totalOutputTokens
+        self.costLabel = costLabel
+        self.quotaWindows = quotaWindows
+    }
+
+    func mergingQuota(from fresh: AgentUsageSummary) -> AgentUsageSummary {
+        AgentUsageSummary(
+            model: model ?? fresh.model,
+            thinkingLevel: thinkingLevel ?? fresh.thinkingLevel,
+            modeLabel: modeLabel ?? fresh.modeLabel,
+            planLabel: fresh.planLabel ?? planLabel,
+            contextTokens: contextTokens,
+            contextWindow: contextWindow ?? fresh.contextWindow,
+            contextPercent: contextPercent ?? fresh.contextPercent,
+            totalInputTokens: totalInputTokens,
+            totalOutputTokens: totalOutputTokens,
+            costLabel: fresh.costLabel ?? costLabel,
+            quotaWindows: fresh.quotaWindows.isEmpty ? quotaWindows : fresh.quotaWindows
+        )
+    }
+
     var isEmpty: Bool {
         model == nil && thinkingLevel == nil && modeLabel == nil && planLabel == nil
             && contextTokens == 0 && contextPercent == nil
@@ -473,7 +515,7 @@ struct AgentConversationSnapshot: Codable, Equatable {
     let availableSessions: [AgentSessionCandidate]
     let liveTailLines: [String]
     let tasks: [AgentTaskItem]
-    let usage: AgentUsageSummary?
+    var usage: AgentUsageSummary?
     let vtScreenLines: [String]
     let pendingApproval: AgentPendingApproval?
 
@@ -643,15 +685,20 @@ extension RettyBridge {
         hostId: String,
         sessionId: String,
         blockId: String,
-        text: String
+        text: String,
+        submitKey: String? = nil
     ) async throws {
-        _ = try await dispatchAsync([
+        var payload: [String: Any] = [
             "type": "agent_chat_send_prompt",
             "host_id": hostId,
             "session_id": sessionId,
             "block_id": blockId,
             "text": text,
-        ])
+        ]
+        if let submitKey, !submitKey.isEmpty {
+            payload["submit_key"] = submitKey
+        }
+        _ = try await dispatchAsync(payload)
     }
 
     func interruptAgentChat(

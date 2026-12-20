@@ -244,15 +244,18 @@ object RettyNativeBridge {
         sessionId: String,
         blockId: String,
         text: String,
+        submitKey: String? = null,
     ): Result<Unit> = runCatching {
-        dispatchIo(
-            JSONObject()
-                .put("type", "agent_chat_send_prompt")
-                .put("host_id", hostId)
-                .put("session_id", sessionId)
-                .put("block_id", blockId)
-                .put("text", text),
-        )
+        val payload = JSONObject()
+            .put("type", "agent_chat_send_prompt")
+            .put("host_id", hostId)
+            .put("session_id", sessionId)
+            .put("block_id", blockId)
+            .put("text", text)
+        if (!submitKey.isNullOrBlank()) {
+            payload.put("submit_key", submitKey)
+        }
+        dispatchIo(payload)
         Unit
     }
 

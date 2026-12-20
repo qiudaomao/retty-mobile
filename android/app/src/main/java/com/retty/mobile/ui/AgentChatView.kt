@@ -488,7 +488,9 @@ fun AgentChatView(
     // Track whether this client initiated the current turn so post-turn `/usage` runs cleanly.
     var sentPromptThisTurn by remember(paneKey) { mutableStateOf(false) }
     var wasBusyForUsage by remember(paneKey) { mutableStateOf(isAgentBusy) }
+    var isProbingUsage by remember(paneKey) { mutableStateOf(false) }
     val latestActiveAgentKey by rememberUpdatedState(snapshot?.agent ?: agentKindHint ?: "")
+    val latestAgentKindHint by rememberUpdatedState(agentKindHint)
     val latestIsBusyForUsage by rememberUpdatedState(isAgentBusy)
     val latestIsSendingForUsage by rememberUpdatedState(isSending)
 
@@ -497,7 +499,7 @@ fun AgentChatView(
     LaunchedEffect(paneKey, isAgentBusy, isActive) {
         val prevBusy = wasBusyForUsage
         wasBusyForUsage = isAgentBusy
-        if (prevBusy && !isAgentBusy && isActive && latestActiveAgentKey == "agy") {
+        if (prevBusy && !isAgentBusy && isActive && latestActiveAgentKey == "agy" && latestAgentKindHint != null) {
             val initiatedHere = sentPromptThisTurn
             sentPromptThisTurn = false
             // Only auto-probe from the exact Retty client that initiated this turn in Chat Mode.
@@ -505,26 +507,46 @@ fun AgentChatView(
             delay(1_200L)
             if (!latestIsBusyForUsage &&
                 !latestIsSendingForUsage &&
+                !isProbingUsage &&
                 queuedMessages.isEmpty() &&
                 pendingPrompts.isEmpty() &&
-                latestActiveAgentKey == "agy"
+                latestActiveAgentKey == "agy" &&
+                latestAgentKindHint != null
             ) {
-                RettyNativeBridge.probeAgentChatUsage(
-                    hostId = pane.hostId,
-                    sessionId = pane.sessionId,
-                    blockId = pane.blockId,
-                    agentKind = "agy",
-                    activeModel = snapshot?.model ?: snapshot?.usage?.model,
-                    manual = false,
-                )
-                performRefresh(forceReload = true, initial = false)
+                isProbingUsage = true
+                try {
+                    RettyNativeBridge.probeAgentChatUsage(
+                        hostId = pane.hostId,
+                        sessionId = pane.sessionId,
+                        blockId = pane.blockId,
+                        agentKind = "agy",
+                        activeModel = snapshot?.model ?: snapshot?.usage?.model,
+                        manual = false,
+                    ).getOrNull()?.let { fresh ->
+                        snapshot?.let { cur ->
+                            val merged = cur.usage?.mergingQuota(fresh) ?: fresh
+                            snapshot = cur.copy(usage = merged)
+                            if (!merged.isEmpty) {
+                                TerminalAgentUsageCache.set(pane.hostId, pane.blockId, merged)
+                            }
+                        }
+                    }
+                    performRefresh(forceReload = true, initial = false)
+                } finally {
+                    isProbingUsage = false
+                }
             }
         }
     }
 
-    fun dispatchPromptNow(text: String, staged: List<PendingChatAttachment>) {
+    fun dispatchPromptNow(
+        text: String,
+        staged: List<PendingChatAttachment>,
+        sendImmediately: Boolean = false,
+    ) {
         if ((text.isEmpty() && staged.isEmpty()) || isSending) return
         isSending = true
+        val useAltM = sendImmediately && latestActiveAgentKey == "agy" && latestIsBusyForUsage
         val slashInfo = if (staged.isEmpty()) AgentSlashCommand.classify(text) else null
         val isInteractive = slashInfo?.first == true
         val isSessionReset = slashInfo?.second == true
@@ -601,11 +623,20 @@ fun AgentChatView(
 
                 if (text.isNotEmpty()) {
                     val payload = if (staged.isEmpty()) text else " $text"
-                    RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, payload)
-                        .onFailure { onToast(it.message ?: "Send failed") }
+                    RettyNativeBridge.sendAgentChatPrompt(
+                        hostId = pane.hostId,
+                        sessionId = pane.sessionId,
+                        blockId = pane.blockId,
+                        text = payload,
+                        submitKey = if (useAltM) "alt_m" else null,
+                    ).onFailure { onToast(it.message ?: "Send failed") }
                 } else if (staged.isNotEmpty()) {
-                    RettyNativeBridge.sendAgentQuickInput(pane.hostId, pane.sessionId, pane.blockId, "enter")
-                        .onFailure { onToast(it.message ?: "Send failed") }
+                    RettyNativeBridge.sendAgentQuickInput(
+                        pane.hostId,
+                        pane.sessionId,
+                        pane.blockId,
+                        if (useAltM) "alt_m" else "enter",
+                    ).onFailure { onToast(it.message ?: "Send failed") }
                 }
                 delay(if (isSessionReset) 750L else 400L)
                 performRefresh(forceReload = isSessionReset, initial = isSessionReset)
@@ -652,7 +683,7 @@ fun AgentChatView(
         val idx = queuedMessages.indexOfFirst { it.id == id }
         if (idx < 0) return
         val item = queuedMessages.removeAt(idx)
-        dispatchPromptNow(item.text, item.attachments)
+        dispatchPromptNow(item.text, item.attachments, sendImmediately = true)
     }
 
     val latestAgentBusy by rememberUpdatedState(isAgentBusy)
@@ -1954,6 +1985,8 @@ fun AgentChatView(
                 fallbackModel = snapshot?.model,
                 agentKey = activeAgentKey,
                 usageCmdHint = usageCmd,
+                hasForegroundAgent = agentKindHint != null,
+                isProbingUsage = isProbingUsage,
                 theme = theme,
                 lang = lang,
                 onTapModel = { openInteractiveSlash(modelCmd) },
@@ -1972,17 +2005,30 @@ fun AgentChatView(
                     openInteractiveSlash(if (activeAgentKey == "hermes") "/reasoning" else "/effort")
                 },
                 onTapUsage = {
-                    if (!isAgentBusy) {
+                    if (!isAgentBusy && !isProbingUsage && agentKindHint != null) {
                         scope.launch {
-                            RettyNativeBridge.probeAgentChatUsage(
-                                hostId = pane.hostId,
-                                sessionId = pane.sessionId,
-                                blockId = pane.blockId,
-                                agentKind = activeAgentKey.ifEmpty { agentKindHint },
-                                activeModel = snapshot?.model ?: usageSummary?.model,
-                                manual = true,
-                            )
-                            performRefresh(forceReload = true, initial = false)
+                            isProbingUsage = true
+                            try {
+                                RettyNativeBridge.probeAgentChatUsage(
+                                    hostId = pane.hostId,
+                                    sessionId = pane.sessionId,
+                                    blockId = pane.blockId,
+                                    agentKind = activeAgentKey.ifEmpty { agentKindHint },
+                                    activeModel = snapshot?.model ?: usageSummary?.model,
+                                    manual = true,
+                                ).getOrNull()?.let { fresh ->
+                                    snapshot?.let { cur ->
+                                        val merged = cur.usage?.mergingQuota(fresh) ?: fresh
+                                        snapshot = cur.copy(usage = merged)
+                                        if (!merged.isEmpty) {
+                                            TerminalAgentUsageCache.set(pane.hostId, pane.blockId, merged)
+                                        }
+                                    }
+                                }
+                                performRefresh(forceReload = true, initial = false)
+                            } finally {
+                                isProbingUsage = false
+                            }
                         }
                     }
                 },
@@ -3585,6 +3631,8 @@ private fun AgentUsageFooterStrip(
     fallbackModel: String?,
     agentKey: String,
     usageCmdHint: String,
+    hasForegroundAgent: Boolean = true,
+    isProbingUsage: Boolean = false,
     theme: ThemePalette,
     lang: AppLanguage,
     onTapModel: () -> Unit,
@@ -3756,19 +3804,27 @@ private fun AgentUsageFooterStrip(
             }
         }
 
-        // Separate Usage / Quota tap target
-        if (usage != null && hasUsageMetrics) {
+        // Separate Usage / Quota tap target (only shown when a foreground agent is running)
+        val supportsSlashUsage = agentKey == "agy" || agentKey == "claude" || agentKey == "codex"
+        if (hasForegroundAgent && (hasUsageMetrics || supportsSlashUsage)) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
-                    .clickable { onTapUsage() }
+                    .background(
+                        if (isProbingUsage) {
+                            rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f)
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .clickable(enabled = !isProbingUsage) { onTapUsage() }
                     .padding(horizontal = 3.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (!usage.planLabel.isNullOrBlank()) {
+                if (!usage?.planLabel.isNullOrBlank()) {
                     Text(
-                        text = usage.planLabel,
+                        text = usage!!.planLabel!!,
                         color = rgbColor(theme.accent),
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -3779,7 +3835,8 @@ private fun AgentUsageFooterStrip(
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     )
                 }
-                val ctxPct = usage.contextPercent
+                val ctxPct = usage?.contextPercent
+                val ctxTokens = usage?.contextTokens ?: 0L
                 if (ctxPct != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -3787,23 +3844,23 @@ private fun AgentUsageFooterStrip(
                     ) {
                         UsageMiniProgressBar(percent = ctxPct, widthDp = 28f, theme = theme)
                         Text(
-                            text = if (usage.contextTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(usage.contextTokens)})" else "ctx $ctxPct%",
+                            text = if (ctxTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(ctxTokens)})" else "ctx $ctxPct%",
                             color = rgbColor(theme.textDim),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 9.5.sp,
                             maxLines = 1,
                         )
                     }
-                } else if (usage.contextTokens > 0L) {
+                } else if (ctxTokens > 0L) {
                     Text(
-                        text = "${formatCompactTokensKt(usage.contextTokens)} tok",
+                        text = "${formatCompactTokensKt(ctxTokens)} tok",
                         color = rgbColor(theme.textDim),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 9.5.sp,
                         maxLines = 1,
                     )
                 }
-                usage.quotaWindows.take(2).forEach { qw ->
+                (usage?.quotaWindows ?: emptyList()).take(2).forEach { qw ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.5.dp),
@@ -3818,7 +3875,18 @@ private fun AgentUsageFooterStrip(
                         )
                     }
                 }
-                if (usage.quotaWindows.isEmpty()) {
+                if (isProbingUsage) {
+                    Text(
+                        text = "...",
+                        color = rgbColor(theme.accent),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                } else if (usage == null || usage.quotaWindows.isEmpty()) {
                     Text(
                         text = usageCmdHint,
                         color = rgbColor(theme.textFaint),
@@ -3981,6 +4049,7 @@ fun TerminalAgentUsageBar(
 ) {
     val paneKey = "$hostId:$blockId"
     var usage by remember(paneKey) { mutableStateOf(TerminalAgentUsageCache.get(hostId, blockId)) }
+    var isProbingUsage by remember(paneKey) { mutableStateOf(false) }
     var wasWorking by remember(paneKey) { mutableStateOf(isWorking) }
     val latestIsWorking by rememberUpdatedState(isWorking)
     val scope = rememberCoroutineScope()
@@ -4046,6 +4115,8 @@ fun TerminalAgentUsageBar(
                     fallbackModel = currentUsage.model,
                     agentKey = agentKind,
                     usageCmdHint = usageCmd,
+                    hasForegroundAgent = true,
+                    isProbingUsage = isProbingUsage,
                     theme = theme,
                     lang = AppLanguage.SYSTEM,
                     onTapModel = {
@@ -4081,17 +4152,28 @@ fun TerminalAgentUsageBar(
                         }
                     },
                     onTapUsage = {
-                        if (!latestIsWorking) {
+                        if (!latestIsWorking && !isProbingUsage) {
                             scope.launch {
-                                RettyNativeBridge.probeAgentChatUsage(
-                                    hostId = hostId,
-                                    sessionId = sessionId,
-                                    blockId = blockId,
-                                    agentKind = agentKind,
-                                    activeModel = currentUsage.model,
-                                    manual = true,
-                                )
-                                pollOnce()
+                                isProbingUsage = true
+                                try {
+                                    RettyNativeBridge.probeAgentChatUsage(
+                                        hostId = hostId,
+                                        sessionId = sessionId,
+                                        blockId = blockId,
+                                        agentKind = agentKind,
+                                        activeModel = currentUsage.model,
+                                        manual = true,
+                                    ).getOrNull()?.let { fresh ->
+                                        val merged = currentUsage.mergingQuota(fresh)
+                                        if (!merged.isEmpty) {
+                                            TerminalAgentUsageCache.set(hostId, blockId, merged)
+                                            usage = merged
+                                        }
+                                    }
+                                    pollOnce()
+                                } finally {
+                                    isProbingUsage = false
+                                }
                             }
                         }
                     },
@@ -4119,6 +4201,7 @@ fun TerminalAgentUsageHeaderPill(
 ) {
     val paneKey = "$hostId:$blockId"
     val usage = TerminalAgentUsageCache.get(hostId, blockId)
+    var isProbingUsage by remember(paneKey) { mutableStateOf(false) }
     var wasWorking by remember(paneKey) { mutableStateOf(isWorking) }
     val latestIsWorking by rememberUpdatedState(isWorking)
     val scope = rememberCoroutineScope()
@@ -4202,24 +4285,40 @@ fun TerminalAgentUsageHeaderPill(
             rowCount == 2 -> 1.5.dp
             else -> 0.dp
         }
-        val pillBg = if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+        val pillBg = if (isProbingUsage) {
+            rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f)
+        } else if (theme.dark) {
+            Color.White.copy(alpha = 0.06f)
+        } else {
+            Color.Black.copy(alpha = 0.05f)
+        }
 
         Column(
             modifier = modifier
                 .clip(RoundedCornerShape(5.5.dp))
                 .background(pillBg)
-                .clickable {
-                    if (!latestIsWorking) {
+                .clickable(enabled = !isProbingUsage) {
+                    if (!latestIsWorking && !isProbingUsage) {
                         scope.launch {
-                            RettyNativeBridge.probeAgentChatUsage(
-                                hostId = hostId,
-                                sessionId = sessionId,
-                                blockId = blockId,
-                                agentKind = agentKind,
-                                activeModel = currentUsage.model,
-                                manual = true,
-                            )
-                            pollOnce()
+                            isProbingUsage = true
+                            try {
+                                RettyNativeBridge.probeAgentChatUsage(
+                                    hostId = hostId,
+                                    sessionId = sessionId,
+                                    blockId = blockId,
+                                    agentKind = agentKind,
+                                    activeModel = currentUsage.model,
+                                    manual = true,
+                                ).getOrNull()?.let { fresh ->
+                                    val merged = currentUsage.mergingQuota(fresh)
+                                    if (!merged.isEmpty) {
+                                        TerminalAgentUsageCache.set(hostId, blockId, merged)
+                                    }
+                                }
+                                pollOnce()
+                            } finally {
+                                isProbingUsage = false
+                            }
                         }
                     }
                 }

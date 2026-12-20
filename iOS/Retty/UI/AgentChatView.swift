@@ -123,6 +123,7 @@ final class AgentChatStore: ObservableObject {
     @Published var selectedAgentKind: String? = nil
     @Published var isLoading: Bool = false
     @Published var isRefreshing: Bool = false
+    @Published var isProbingUsage: Bool = false
     @Published var errorMessage: String? = nil
     @Published var draftText: String = ""
     @Published var isSending: Bool = false
@@ -227,15 +228,33 @@ final class AgentChatStore: ObservableObject {
         agentHint: String?,
         manual: Bool
     ) async {
+        guard !isProbingUsage else { return }
+        // Never inject `/usage` when no foreground agent is running in this pane.
+        guard agentHint != nil else { return }
+        isProbingUsage = true
+        defer { isProbingUsage = false }
         let activeModel = snapshot?.model ?? snapshot?.usage?.model
-        _ = await RettyBridge.shared.probeAgentChatUsage(
+        if let fresh = await RettyBridge.shared.probeAgentChatUsage(
             hostId: hostId,
             sessionId: sessionId,
             blockId: blockId,
             agentKind: agentKey.isEmpty ? agentHint : agentKey,
             activeModel: activeModel,
             manual: manual
-        )
+        ) {
+            if var snap = snapshot {
+                let merged = snap.usage?.mergingQuota(from: fresh) ?? fresh
+                snap.usage = merged
+                snapshot = snap
+                if !merged.isEmpty {
+                    TerminalAgentUsageCache.shared.set(merged, hostId: hostId, blockId: blockId)
+                }
+            } else if !fresh.isEmpty {
+                let merged = TerminalAgentUsageCache.shared.get(hostId: hostId, blockId: blockId)?
+                    .mergingQuota(from: fresh) ?? fresh
+                TerminalAgentUsageCache.shared.set(merged, hostId: hostId, blockId: blockId)
+            }
+        }
         await refresh(
             hostId: hostId,
             blockId: blockId,
@@ -2404,11 +2423,12 @@ struct AgentChatView: View {
 
             Spacer(minLength: 4)
 
-            // Separate Usage / Quota tap target
-            if let usage, hasUsageMetrics {
+            // Separate Usage / Quota tap target (only shown when a foreground agent is running)
+            let supportsSlashUsage = activeAgentKey == "agy" || activeAgentKey == "claude" || activeAgentKey == "codex"
+            if agentKindHint != nil && (hasUsageMetrics || supportsSlashUsage) {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    guard !isAgentBusy else { return }
+                    guard !isAgentBusy, !store.isProbingUsage else { return }
                     Task {
                         await store.probeUsageViaSlash(
                             hostId: pane.hostId,
@@ -2421,7 +2441,7 @@ struct AgentChatView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        if let plan = usage.planLabel {
+                        if let plan = usage?.planLabel {
                             Text(plan)
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(Color(rgb: theme.accent))
@@ -2432,22 +2452,22 @@ struct AgentChatView: View {
                                         .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
                                 )
                         }
-                        if let ctxPct = usage.contextPercent {
+                        if let ctxPct = usage?.contextPercent {
                             HStack(spacing: 4) {
                                 usageMiniBar(percent: ctxPct, width: 28)
-                                Text(usage.contextTokens > 0
-                                     ? "ctx \(ctxPct)% (\(formatCompactTokens(usage.contextTokens)))"
+                                Text((usage?.contextTokens ?? 0) > 0
+                                     ? "ctx \(ctxPct)% (\(formatCompactTokens(usage?.contextTokens ?? 0)))"
                                      : "ctx \(ctxPct)%")
                                     .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                     .foregroundStyle(Color(rgb: theme.textDim))
                                     .lineLimit(1)
                             }
-                        } else if usage.contextTokens > 0 {
-                            Text("\(formatCompactTokens(usage.contextTokens)) tok")
+                        } else if let toks = usage?.contextTokens, toks > 0 {
+                            Text("\(formatCompactTokens(toks)) tok")
                                 .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                 .foregroundStyle(Color(rgb: theme.textDim))
                         }
-                        ForEach(usage.quotaWindows.prefix(2)) { qw in
+                        ForEach((usage?.quotaWindows ?? []).prefix(2)) { qw in
                             HStack(spacing: 3.5) {
                                 usageMiniBar(percent: qw.usedPercent, width: 22)
                                 Text("\(qw.label) \(qw.usedPercent)%")
@@ -2456,7 +2476,11 @@ struct AgentChatView: View {
                                     .lineLimit(1)
                             }
                         }
-                        if usage.quotaWindows.isEmpty {
+                        if store.isProbingUsage {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        } else if usage?.quotaWindows.isEmpty ?? true {
                             Text(usageCmd)
                                 .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                 .foregroundStyle(Color(rgb: theme.textFaint))
@@ -2468,6 +2492,7 @@ struct AgentChatView: View {
                                 )
                         }
                     }
+                    .opacity(store.isProbingUsage ? 0.72 : 1.0)
                 }
                 .buttonStyle(.plain)
             }
@@ -2690,7 +2715,7 @@ struct AgentChatView: View {
               let idx = store.queuedMessages.firstIndex(where: { $0.id == id })
         else { return }
         let item = store.queuedMessages.remove(at: idx)
-        dispatchPromptNow(text: item.text, staged: item.attachments)
+        dispatchPromptNow(text: item.text, staged: item.attachments, sendImmediately: true)
     }
 
     private func scheduleQueueAutoFlush() {
@@ -2774,9 +2799,14 @@ struct AgentChatView: View {
         dispatchPromptNow(text: text, staged: staged)
     }
 
-    private func dispatchPromptNow(text: String, staged: [PendingChatAttachment]) {
+    private func dispatchPromptNow(
+        text: String,
+        staged: [PendingChatAttachment],
+        sendImmediately: Bool = false
+    ) {
         guard (!text.isEmpty || !staged.isEmpty), !store.isSending else { return }
         store.isSending = true
+        let useAltM = sendImmediately && activeAgentKey == "agy" && isAgentBusy
         let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
         let isInteractive = slashInfo?.isInteractive == true
         let isSessionReset = slashInfo?.isSessionReset == true
@@ -2851,14 +2881,15 @@ struct AgentChatView: View {
                         hostId: pane.hostId,
                         sessionId: pane.sessionId,
                         blockId: pane.blockId,
-                        text: payload
+                        text: payload,
+                        submitKey: useAltM ? "alt_m" : nil
                     )
                 } else if !staged.isEmpty {
                     try await RettyBridge.shared.sendAgentQuickInput(
                         hostId: pane.hostId,
                         sessionId: pane.sessionId,
                         blockId: pane.blockId,
-                        sequence: "enter"
+                        sequence: useAltM ? "alt_m" : "enter"
                     )
                 }
 
@@ -3955,6 +3986,7 @@ struct TerminalAgentUsageBar: View {
 
     @ObservedObject private var cache = TerminalAgentUsageCache.shared
     @State private var isRefreshing: Bool = false
+    @State private var isProbingUsage: Bool = false
     @State private var wasWorking: Bool = false
 
     private var usage: AgentUsageSummary? {
@@ -3974,16 +4006,23 @@ struct TerminalAgentUsageBar: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    guard !isWorking else { return }
+                    guard !isWorking, !isProbingUsage else { return }
+                    isProbingUsage = true
                     Task {
-                        _ = await RettyBridge.shared.probeAgentChatUsage(
+                        defer { isProbingUsage = false }
+                        if let fresh = await RettyBridge.shared.probeAgentChatUsage(
                             hostId: hostId,
                             sessionId: sessionId,
                             blockId: blockId,
                             agentKind: agentKind,
                             activeModel: usage.model,
                             manual: true
-                        )
+                        ) {
+                            let merged = usage.mergingQuota(from: fresh)
+                            if !merged.isEmpty {
+                                TerminalAgentUsageCache.shared.set(merged, hostId: hostId, blockId: blockId)
+                            }
+                        }
                         await pollOnce()
                     }
                 } label: {
@@ -4030,7 +4069,11 @@ struct TerminalAgentUsageBar: View {
                                     .lineLimit(1)
                             }
                         }
-                        if usage.quotaWindows.isEmpty {
+                        if isProbingUsage {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        } else if usage.quotaWindows.isEmpty {
                             Text(usageCmd)
                                 .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                 .foregroundStyle(Color(rgb: theme.textFaint))
@@ -4045,6 +4088,7 @@ struct TerminalAgentUsageBar: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 5.5)
                     .background(Color(rgb: theme.paneBg))
+                    .opacity(isProbingUsage ? 0.72 : 1.0)
                 }
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: false, vertical: true)
@@ -4159,6 +4203,7 @@ struct TerminalAgentUsageHeaderPill: View {
 
     @ObservedObject private var cache = TerminalAgentUsageCache.shared
     @State private var isRefreshing: Bool = false
+    @State private var isProbingUsage: Bool = false
     @State private var wasWorking: Bool = false
 
     private var usage: AgentUsageSummary? {
@@ -4192,16 +4237,23 @@ struct TerminalAgentUsageHeaderPill: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    guard !isWorking else { return }
+                    guard !isWorking, !isProbingUsage else { return }
+                    isProbingUsage = true
                     Task {
-                        _ = await RettyBridge.shared.probeAgentChatUsage(
+                        defer { isProbingUsage = false }
+                        if let fresh = await RettyBridge.shared.probeAgentChatUsage(
                             hostId: hostId,
                             sessionId: sessionId,
                             blockId: blockId,
                             agentKind: agentKind,
                             activeModel: usage.model,
                             manual: true
-                        )
+                        ) {
+                            let merged = usage.mergingQuota(from: fresh)
+                            if !merged.isEmpty {
+                                TerminalAgentUsageCache.shared.set(merged, hostId: hostId, blockId: blockId)
+                            }
+                        }
                         await pollOnce()
                     }
                 } label: {
@@ -4251,7 +4303,9 @@ struct TerminalAgentUsageHeaderPill: View {
                     .padding(.vertical, rowCount >= 3 ? 1.0 : 2.0)
                     .background(
                         RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                            .fill(pillBg)
+                            .fill(isProbingUsage
+                                  ? Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14)
+                                  : pillBg)
                     )
                 }
                 .buttonStyle(.plain)

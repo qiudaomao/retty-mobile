@@ -251,6 +251,17 @@ data class AgentUsageSummary(
             contextTokens == 0L && contextPercent == null &&
             totalInputTokens == 0L && totalOutputTokens == 0L && costLabel == null && quotaWindows.isEmpty()
 
+    fun mergingQuota(fresh: AgentUsageSummary): AgentUsageSummary = copy(
+        model = model ?: fresh.model,
+        thinkingLevel = thinkingLevel ?: fresh.thinkingLevel,
+        modeLabel = modeLabel ?: fresh.modeLabel,
+        planLabel = fresh.planLabel ?: planLabel,
+        contextWindow = contextWindow ?: fresh.contextWindow,
+        contextPercent = contextPercent ?: fresh.contextPercent,
+        costLabel = fresh.costLabel ?: costLabel,
+        quotaWindows = if (fresh.quotaWindows.isNotEmpty()) fresh.quotaWindows else quotaWindows,
+    )
+
     companion object {
         fun fromJson(o: JSONObject): AgentUsageSummary = AgentUsageSummary(
             model = o.optStringOrNull("model"),

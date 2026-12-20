@@ -264,6 +264,8 @@ pub enum MobileCommand {
         session_id: String,
         block_id: String,
         text: String,
+        #[serde(default)]
+        submit_key: Option<String>,
     },
     AgentChatInterrupt {
         host_id: String,
@@ -1356,6 +1358,7 @@ impl MobileEngine {
                 session_id,
                 block_id,
                 text,
+                submit_key,
             } => {
                 let trimmed = text.trim();
                 if trimmed.is_empty() {
@@ -1380,6 +1383,10 @@ impl MobileEngine {
                         });
                     });
                 } else {
+                    let submit_bytes = match submit_key.as_deref() {
+                        Some("alt_m") => "\x1bm",
+                        _ => "\r",
+                    };
                     let bracketed = self
                         .backend
                         .terminal_state(&host_id, &block_id)
@@ -1395,15 +1402,16 @@ impl MobileEngine {
                         text: paste_payload,
                     });
                     // Submit after a brief delay so TUI composers (Claude Code, Codex, agy)
-                    // finish ingesting bracketed paste before receiving Enter (\r).
+                    // finish ingesting bracketed paste before receiving Enter (`\r`) or Alt+M (`\x1bm`).
                     let b = self.backend.clone();
+                    let submit_text = submit_bytes.to_string();
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_millis(150));
                         b.send(HostCommand::WriteBlock {
                             host_id,
                             session_id,
                             block_id,
-                            text: "\r".to_string(),
+                            text: submit_text,
                         });
                     });
                 }
@@ -1438,9 +1446,11 @@ impl MobileEngine {
                     "right" => "\x1b[C",
                     "left" => "\x1b[D",
                     "tab" => "\t",
+                    "shift_tab" => "\x1b[Z",
                     "space" => " ",
                     "backspace" => "\x7f",
                     "ctrl_c" => "\x03",
+                    "alt_m" => "\x1bm",
                     other => other,
                 };
                 self.backend.send(HostCommand::WriteBlock {
