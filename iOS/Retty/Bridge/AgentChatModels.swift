@@ -26,6 +26,7 @@ struct AgentSessionCandidate: Codable, Identifiable, Equatable {
         case "codex": return "Codex"
         case "agy": return "Antigravity"
         case "opencode": return "OpenCode"
+        case "hermes": return "Hermes"
         case "omp": return "Oh My Pi"
         case "pi": return "Pi"
         default: return "Agent"
@@ -38,6 +39,7 @@ struct AgentSessionCandidate: Codable, Identifiable, Equatable {
         case "codex": return "codex"
         case "agy": return "antigravity"
         case "opencode": return "opencode"
+        case "hermes": return "hermes"
         case "omp", "pi": return "pi"
         default: return "terminal"
         }
@@ -340,6 +342,22 @@ struct AgentSlashCommand: Identifiable, Equatable {
                 .init(command: "/help", description: "Help", isInteractive: true, isSessionReset: false, takesArgs: false),
                 .init(command: "/exit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
             ]
+        case "hermes":
+            return [
+                .init(command: "/model", description: "Switch model", isInteractive: true, isSessionReset: false, takesArgs: true),
+                .init(command: "/reasoning", description: "Reasoning effort", isInteractive: true, isSessionReset: false, takesArgs: true),
+                .init(command: "/sessions", description: "Browse sessions", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/resume", description: "Resume session", isInteractive: true, isSessionReset: false, takesArgs: true),
+                .init(command: "/new", description: "New session", isInteractive: false, isSessionReset: true, takesArgs: false),
+                .init(command: "/compress", description: "Compress context", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/undo", description: "Undo last turn", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/status", description: "Session & token status", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/usage", description: "Usage & limits", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/approvals", description: "Approval mode", isInteractive: true, isSessionReset: false, takesArgs: true),
+                .init(command: "/yolo", description: "Toggle YOLO mode", isInteractive: true, isSessionReset: false, takesArgs: false),
+                .init(command: "/skills", description: "Manage skills", isInteractive: true, isSessionReset: false, takesArgs: true),
+                .init(command: "/quit", description: "Exit to terminal", isInteractive: false, isSessionReset: false, takesArgs: false),
+            ]
         case "omp":
             return [
                 .init(command: "/model", description: "Switch model", isInteractive: true, isSessionReset: false, takesArgs: false),
@@ -497,6 +515,7 @@ struct AgentConversationSnapshot: Codable, Equatable {
         case "codex": return "Codex"
         case "agy": return "Antigravity"
         case "opencode": return "OpenCode"
+        case "hermes": return "Hermes"
         case "omp": return "Oh My Pi"
         case "pi": return "Pi"
         default: return "Agent"
@@ -509,6 +528,7 @@ struct AgentConversationSnapshot: Codable, Equatable {
         case "codex": return "codex"
         case "agy": return "antigravity"
         case "opencode": return "opencode"
+        case "hermes": return "hermes"
         case "omp", "pi": return "pi"
         default: return "terminal"
         }

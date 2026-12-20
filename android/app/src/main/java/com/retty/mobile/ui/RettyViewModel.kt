@@ -638,6 +638,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                                     "codex" -> "Codex"
                                     "agy" -> "Antigravity"
                                     "opencode" -> "OpenCode"
+                                    "hermes" -> "Hermes"
                                     "omp" -> "Oh My Pi"
                                     "pi" -> "Pi"
                                     else -> meta.program.ifBlank { "Agent" }

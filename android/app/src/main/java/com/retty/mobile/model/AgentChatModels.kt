@@ -19,6 +19,7 @@ data class AgentSessionCandidate(
             "codex" -> "Codex"
             "agy" -> "Antigravity"
             "opencode" -> "OpenCode"
+            "hermes" -> "Hermes"
             "omp" -> "Oh My Pi"
             "pi" -> "Pi"
             else -> "Agent"
@@ -30,6 +31,7 @@ data class AgentSessionCandidate(
             "codex" -> "codex"
             "agy" -> "antigravity"
             "opencode" -> "opencode"
+            "hermes" -> "hermes"
             "omp", "pi" -> "pi"
             else -> "terminal"
         }
@@ -314,6 +316,21 @@ data class AgentSlashCommand(
                 AgentSlashCommand("/help", "Help", true, false, false),
                 AgentSlashCommand("/exit", "Exit to terminal", false, false, false),
             )
+            "hermes" -> listOf(
+                AgentSlashCommand("/model", "Switch model", true, false, true),
+                AgentSlashCommand("/reasoning", "Reasoning effort", true, false, true),
+                AgentSlashCommand("/sessions", "Browse sessions", true, false, false),
+                AgentSlashCommand("/resume", "Resume session", true, false, true),
+                AgentSlashCommand("/new", "New session", false, true, false),
+                AgentSlashCommand("/compress", "Compress context", true, false, false),
+                AgentSlashCommand("/undo", "Undo last turn", true, false, false),
+                AgentSlashCommand("/status", "Session & token status", true, false, false),
+                AgentSlashCommand("/usage", "Usage & limits", true, false, false),
+                AgentSlashCommand("/approvals", "Approval mode", true, false, true),
+                AgentSlashCommand("/yolo", "Toggle YOLO mode", true, false, false),
+                AgentSlashCommand("/skills", "Manage skills", true, false, true),
+                AgentSlashCommand("/quit", "Exit to terminal", false, false, false),
+            )
             "omp" -> listOf(
                 AgentSlashCommand("/model", "Switch model", true, false, false),
                 AgentSlashCommand("/compact", "Compact context", true, false, false),
@@ -436,6 +453,7 @@ data class AgentConversationSnapshot(
             "codex" -> "Codex"
             "agy" -> "Antigravity"
             "opencode" -> "OpenCode"
+            "hermes" -> "Hermes"
             "omp" -> "Oh My Pi"
             "pi" -> "Pi"
             else -> "Agent"
@@ -447,6 +465,7 @@ data class AgentConversationSnapshot(
             "codex" -> "codex"
             "agy" -> "antigravity"
             "opencode" -> "opencode"
+            "hermes" -> "hermes"
             "omp", "pi" -> "pi"
             else -> "terminal"
         }

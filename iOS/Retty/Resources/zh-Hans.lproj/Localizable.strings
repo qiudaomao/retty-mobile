@@ -224,7 +224,7 @@
 "chat.quick_no" = "拒绝";
 
 "settings.auto_switch_agent_chat" = "自动切换为 Agent 对话模式";
-"settings.auto_switch_agent_chat_sub" = "检测到窗格内新启动 Claude Code、Codex、Antigravity、OpenCode、OMP 或 Pi 时自动切换为对话视图";
+"settings.auto_switch_agent_chat_sub" = "检测到窗格内新启动 Claude Code、Codex、Antigravity、OpenCode、Hermes、OMP 或 Pi 时自动切换为对话视图";
 "settings.terminal_input_field" = "终端输入框";
 "settings.terminal_input_field_sub" = "在终端底部的输入框中编辑文本后再发送到终端";
 "terminal.input_placeholder" = "输入命令或文本…";

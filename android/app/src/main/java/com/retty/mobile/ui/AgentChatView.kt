@@ -256,6 +256,7 @@ fun AgentChatView(
             "codex" -> "Codex"
             "agy" -> "Antigravity"
             "opencode" -> "OpenCode"
+            "hermes" -> "Hermes"
             "omp" -> "Oh My Pi"
             "pi" -> "Pi"
             else -> L10n.tr("chat.agent_fallback", lang)
@@ -1962,11 +1963,14 @@ fun AgentChatView(
                 },
                 onSelectEffort = { lvl ->
                     burstUntilMs = System.currentTimeMillis() + 5_000L
+                    val effortCmd = if (activeAgentKey == "hermes") "/reasoning $lvl" else "/effort $lvl"
                     scope.launch {
-                        RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, "/effort $lvl")
+                        RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, effortCmd)
                     }
                 },
-                onOpenEffortPicker = { openInteractiveSlash("/effort") },
+                onOpenEffortPicker = {
+                    openInteractiveSlash(if (activeAgentKey == "hermes") "/reasoning" else "/effort")
+                },
                 onTapUsage = {
                     if (!isAgentBusy) {
                         scope.launch {
@@ -3677,23 +3681,36 @@ private fun AgentUsageFooterStrip(
                         .clickable {
                             when (agentKey) {
                                 "pi", "omp" -> onTapModeCycle()
-                                "claude" -> effortMenuExpanded = true
+                                "claude", "hermes" -> effortMenuExpanded = true
                                 else -> onTapModel()
                             }
                         }
                         .padding(horizontal = 5.5.dp, vertical = 2.dp),
                 )
+                val isHermes = agentKey == "hermes"
                 DropdownMenu(
                     expanded = effortMenuExpanded,
                     onDismissRequest = { effortMenuExpanded = false },
                     modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
                 ) {
-                    listOf(
-                        "low" to if (isZh) "低 (Low)" else "Low",
-                        "medium" to if (isZh) "中 (Medium)" else "Medium",
-                        "high" to if (isZh) "高 (High)" else "High",
-                        "max" to if (isZh) "最高 (Max)" else "Max",
-                    ).forEach { (arg, lbl) ->
+                    val effortOptions = if (isHermes) {
+                        listOf(
+                            "none" to if (isZh) "关闭 (Off)" else "Off",
+                            "low" to if (isZh) "低 (Low)" else "Low",
+                            "medium" to if (isZh) "中 (Medium)" else "Medium",
+                            "high" to if (isZh) "高 (High)" else "High",
+                            "xhigh" to if (isZh) "极高 (XHigh)" else "XHigh",
+                            "max" to if (isZh) "最高 (Max)" else "Max",
+                        )
+                    } else {
+                        listOf(
+                            "low" to if (isZh) "低 (Low)" else "Low",
+                            "medium" to if (isZh) "中 (Medium)" else "Medium",
+                            "high" to if (isZh) "高 (High)" else "High",
+                            "max" to if (isZh) "最高 (Max)" else "Max",
+                        )
+                    }
+                    effortOptions.forEach { (arg, lbl) ->
                         DropdownMenuItem(
                             text = { Text(lbl, color = rgbColor(theme.text), fontSize = 13.sp) },
                             onClick = {
@@ -3703,23 +3720,29 @@ private fun AgentUsageFooterStrip(
                         )
                     }
                     HorizontalDivider(color = rgbColor(theme.borderSubtle))
+                    if (!isHermes) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (isZh) "切换模式 (⇧Tab)" else "Cycle Mode (⇧Tab)",
+                                    color = rgbColor(theme.textDim),
+                                    fontSize = 12.5.sp,
+                                )
+                            },
+                            onClick = {
+                                effortMenuExpanded = false
+                                onTapModeCycle()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(
-                                if (isZh) "切换模式 (⇧Tab)" else "Cycle Mode (⇧Tab)",
-                                color = rgbColor(theme.textDim),
-                                fontSize = 12.5.sp,
-                            )
-                        },
-                        onClick = {
-                            effortMenuExpanded = false
-                            onTapModeCycle()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (isZh) "打开 /effort 选择器…" else "Open /effort picker…",
+                                if (isHermes) {
+                                    if (isZh) "打开 /reasoning…" else "Open /reasoning…"
+                                } else {
+                                    if (isZh) "打开 /effort 选择器…" else "Open /effort picker…"
+                                },
                                 color = rgbColor(theme.textDim),
                                 fontSize = 12.5.sp,
                             )
@@ -4046,13 +4069,15 @@ fun TerminalAgentUsageBar(
                         }
                     },
                     onSelectEffort = { lvl ->
+                        val effortCmd = if (agentKind == "hermes") "/reasoning $lvl" else "/effort $lvl"
                         scope.launch {
-                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, "/effort $lvl")
+                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, effortCmd)
                         }
                     },
                     onOpenEffortPicker = {
+                        val pickerCmd = if (agentKind == "hermes") "/reasoning" else "/effort"
                         scope.launch {
-                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, "/effort")
+                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, pickerCmd)
                         }
                     },
                     onTapUsage = {

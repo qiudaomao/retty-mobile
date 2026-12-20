@@ -615,6 +615,7 @@ final class RettyViewModel: ObservableObject {
                                 case "codex": return "Codex"
                                 case "agy": return "Antigravity"
                                 case "opencode": return "OpenCode"
+                                case "hermes": return "Hermes"
                                 case "omp": return "Oh My Pi"
                                 case "pi": return "Pi"
                                 default: return meta.program.isEmpty ? "Agent" : meta.program

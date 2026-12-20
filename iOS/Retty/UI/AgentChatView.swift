@@ -536,6 +536,7 @@ struct AgentChatView: View {
         case "codex": return "Codex"
         case "agy": return "Antigravity"
         case "opencode": return "OpenCode"
+        case "hermes": return "Hermes"
         case "omp": return "Oh My Pi"
         case "pi": return "Pi"
         default: return L10n.tr("chat.agent_fallback", lang: lang)
@@ -2360,19 +2361,28 @@ struct AgentChatView: View {
             .buttonStyle(.plain)
 
             // Thinking / Effort level pill
-            if activeAgentKey == "claude" {
+            if activeAgentKey == "claude" || activeAgentKey == "hermes" {
+                let isHermes = activeAgentKey == "hermes"
                 Menu {
+                    if isHermes {
+                        Button(isZh ? "关闭 (Off)" : "Off") { sendDirectEffort("none") }
+                    }
                     Button(isZh ? "低 (Low)" : "Low") { sendDirectEffort("low") }
                     Button(isZh ? "中 (Medium)" : "Medium") { sendDirectEffort("medium") }
                     Button(isZh ? "高 (High)" : "High") { sendDirectEffort("high") }
+                    if isHermes {
+                        Button(isZh ? "极高 (XHigh)" : "XHigh") { sendDirectEffort("xhigh") }
+                    }
                     Button(isZh ? "最高 (Max)" : "Max") { sendDirectEffort("max") }
                     Divider()
-                    Button(isZh ? "切换模式 (⇧Tab)" : "Cycle Mode (⇧Tab)") {
-                        sendQuickInput("shift_tab")
-                        store.triggerBurstPolling(seconds: 4)
+                    if !isHermes {
+                        Button(isZh ? "切换模式 (⇧Tab)" : "Cycle Mode (⇧Tab)") {
+                            sendQuickInput("shift_tab")
+                            store.triggerBurstPolling(seconds: 4)
+                        }
                     }
-                    Button(isZh ? "打开 /effort 选择器…" : "Open /effort picker…") {
-                        openInteractiveSlash("/effort")
+                    Button(isHermes ? (isZh ? "打开 /reasoning…" : "Open /reasoning…") : (isZh ? "打开 /effort 选择器…" : "Open /effort picker…")) {
+                        openInteractiveSlash(isHermes ? "/reasoning" : "/effort")
                     }
                 } label: {
                     thinkingPillLabel(thinkingText, isZh: isZh)
@@ -2506,7 +2516,7 @@ struct AgentChatView: View {
                 hostId: pane.hostId,
                 sessionId: pane.sessionId,
                 blockId: pane.blockId,
-                text: "/effort \(level)"
+                text: activeAgentKey == "hermes" ? "/reasoning \(level)" : "/effort \(level)"
             )
         }
     }
