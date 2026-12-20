@@ -1054,6 +1054,7 @@ final class RettyViewModel: ObservableObject {
         editingId: String?,
         label: String,
         url: String,
+        backupUrl: String? = nil,
         backend: String,
         jumpHops: [(host: String, password: String)],
         sshPassword: String?,
@@ -1064,6 +1065,7 @@ final class RettyViewModel: ObservableObject {
     ) {
         let cleanPem = sshPrivateKeyPem.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBackupUrl = (backupUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
         let canonUrl = SyncedHostRecord.canonicalUrl(cleanUrl, backend: backend)
         let effectiveSyncUrl = canonUrl.isEmpty ? cleanUrl : canonUrl
@@ -1090,6 +1092,7 @@ final class RettyViewModel: ObservableObject {
             "jump_hops": cleanHops,
             "allow_duplicate": allowDuplicate,
         ]
+        if !cleanBackupUrl.isEmpty { payload["backup_url"] = cleanBackupUrl }
         if let editingId { payload["host_id"] = editingId }
         if !joinedJump.isEmpty { payload["jump_host"] = joinedJump }
         if let pw = sshPassword, !pw.isEmpty { payload["ssh_password"] = pw }
@@ -1159,6 +1162,7 @@ final class RettyViewModel: ObservableObject {
             ICloudSyncManager.shared.upsertCloudHost(
                 label: cleanLabel.isEmpty ? effectiveSyncUrl : cleanLabel,
                 url: effectiveSyncUrl,
+                backupUrl: cleanBackupUrl.isEmpty ? nil : cleanBackupUrl,
                 backend: backend,
                 jumpHost: joinedJump.isEmpty ? nil : joinedJump,
                 jumpHops: hopHostList,
@@ -2057,6 +2061,7 @@ final class RettyViewModel: ObservableObject {
                 key: k,
                 label: h.label,
                 url: h.url,
+                backupUrl: h.backupUrl,
                 backend: h.backend,
                 jumpHost: h.jumpHost,
                 jumpHops: hops.isEmpty ? nil : hops,
@@ -2103,7 +2108,7 @@ final class RettyViewModel: ObservableObject {
                     workspaceChanged = true
                 }
             } else if let existing {
-                if rec.updatedAt > localTs && (existing.label != rec.label || existing.jumpHost != rec.jumpHost || existing.jumpHops.map(\.host) != recHopHosts) {
+                if rec.updatedAt > localTs && (existing.label != rec.label || existing.backupUrl != rec.backupUrl || existing.jumpHost != rec.jumpHost || existing.jumpHops.map(\.host) != recHopHosts) {
                     var payload: [String: Any] = [
                         "type": "update_host",
                         "host_id": existing.id,
@@ -2112,6 +2117,7 @@ final class RettyViewModel: ObservableObject {
                         "backend": rec.backend,
                         "jump_hops": recJumpHopsPayload,
                     ]
+                    if let bu = rec.backupUrl, !bu.isEmpty { payload["backup_url"] = bu }
                     if let jh = rec.jumpHost, !jh.isEmpty { payload["jump_host"] = jh }
                     _ = RettyBridge.shared.dispatch(payload)
                     ICloudSyncManager.shared.recordLocalHostChange(key: rec.key, at: rec.updatedAt)
@@ -2143,6 +2149,7 @@ final class RettyViewModel: ObservableObject {
                     "backend": rec.backend,
                     "jump_hops": recJumpHopsPayload,
                 ]
+                if let bu = rec.backupUrl, !bu.isEmpty { payload["backup_url"] = bu }
                 if let jh = rec.jumpHost, !jh.isEmpty { payload["jump_host"] = jh }
                 if let pw = KeychainStore.shared.getPassword(url: rec.url), !pw.isEmpty {
                     payload["ssh_password"] = pw

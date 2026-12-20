@@ -45,6 +45,8 @@ pub enum MobileCommand {
     AddHost {
         label: String,
         url: String,
+        #[serde(default)]
+        backup_url: Option<String>,
         backend: String,
         jump_host: Option<String>,
         #[serde(default)]
@@ -59,6 +61,8 @@ pub enum MobileCommand {
         host_id: String,
         label: String,
         url: String,
+        #[serde(default)]
+        backup_url: Option<String>,
         backend: String,
         jump_host: Option<String>,
         #[serde(default)]
@@ -298,6 +302,30 @@ fn parse_backend(s: &str) -> HostBackend {
     }
 }
 
+fn normalize_optional_backup_url(
+    raw: Option<String>,
+    backend: HostBackend,
+) -> Result<Option<String>> {
+    let Some(raw_str) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw_str.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let (base, inline_jump) = retty_core::config::split_inline_jump(trimmed);
+    let normalized = retty_core::config::normalize_host_url_for_backend(&base, backend)
+        .map_err(|e| anyhow!("Backup connection: {e}"))?;
+    let resolved_jump = match inline_jump {
+        Some(j) => retty_core::config::normalize_jump_host(&j).map_err(|e| anyhow!(e))?,
+        None => None,
+    };
+    Ok(Some(retty_core::config::ssh_url_with_jump(
+        &normalized,
+        resolved_jump.as_deref(),
+    )))
+}
+
 impl MobileEngine {
     pub fn init(data_dir: &str, system_dark: bool) -> Arc<Self> {
         ENGINE
@@ -378,7 +406,7 @@ impl MobileEngine {
         private_key_pem: Option<String>,
         passphrase: Option<String>,
     ) {
-        let transport_url = self
+        let urls: Option<(String, Option<String>)> = self
             .config
             .lock()
             .ok()
@@ -386,9 +414,9 @@ impl MobileEngine {
                 c.hosts
                     .iter()
                     .find(|h| h.id == host_id)
-                    .map(|h| h.transport_url())
+                    .map(|h| (h.transport_url(), h.backup_transport_url()))
             });
-        if let Some(url) = transport_url {
+        if let Some((url, backup_url)) = urls {
             let has_key = private_key_pem
                 .as_deref()
                 .is_some_and(|p| !p.trim().is_empty());
@@ -398,7 +426,10 @@ impl MobileEngine {
                     private_key_pem: pem,
                     passphrase: passphrase.filter(|p| !p.is_empty()),
                 });
-            retty_core::ssh::set_host_private_key(&url, key);
+            retty_core::ssh::set_host_private_key(&url, key.clone());
+            if let Some(bu) = backup_url {
+                retty_core::ssh::set_host_private_key(&bu, key);
+            }
             if has_key {
                 self.backend.send(HostCommand::Reconnect {
                     host_id: host_id.to_string(),
@@ -414,6 +445,7 @@ impl MobileEngine {
             MobileCommand::AddHost {
                 label,
                 url,
+                backup_url,
                 backend,
                 jump_host,
                 jump_hops,
@@ -422,7 +454,9 @@ impl MobileEngine {
                 ssh_key_passphrase,
                 allow_duplicate,
             } => {
-                let mut host = HostConfig::new_full(label, url, parse_backend(&backend), jump_host);
+                let parsed_backend = parse_backend(&backend);
+                let mut host = HostConfig::new_full(label, url, parsed_backend, jump_host);
+                host.backup_url = normalize_optional_backup_url(backup_url, parsed_backend)?;
                 if let Some(raw_hops) = jump_hops {
                     let pairs: Vec<(String, String)> = raw_hops
                         .into_iter()
@@ -447,26 +481,34 @@ impl MobileEngine {
                     });
                     if let Some(existing_id) = existing_id {
                         if let Some(pem) = ssh_private_key.filter(|p| !p.trim().is_empty()) {
+                            let key_obj = HostSshKey {
+                                private_key_pem: pem,
+                                passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
+                            };
                             retty_core::ssh::set_host_private_key(
                                 &host.transport_url(),
-                                Some(HostSshKey {
-                                    private_key_pem: pem,
-                                    passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
-                                }),
+                                Some(key_obj.clone()),
                             );
+                            if let Some(bu) = host.backup_transport_url() {
+                                retty_core::ssh::set_host_private_key(&bu, Some(key_obj));
+                            }
                         }
                         return Ok(existing_id);
                     }
                 }
                 let host_id = host.id.clone();
                 if let Some(pem) = ssh_private_key.filter(|p| !p.trim().is_empty()) {
+                    let key_obj = HostSshKey {
+                        private_key_pem: pem,
+                        passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
+                    };
                     retty_core::ssh::set_host_private_key(
                         &host.transport_url(),
-                        Some(HostSshKey {
-                            private_key_pem: pem,
-                            passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
-                        }),
+                        Some(key_obj.clone()),
                     );
+                    if let Some(bu) = host.backup_transport_url() {
+                        retty_core::ssh::set_host_private_key(&bu, Some(key_obj));
+                    }
                 }
                 if let Ok(mut cfg) = self.config.lock() {
                     cfg.hosts.push(host.clone());
@@ -481,6 +523,7 @@ impl MobileEngine {
                 host_id,
                 label,
                 url,
+                backup_url,
                 backend,
                 jump_host,
                 jump_hops,
@@ -501,9 +544,11 @@ impl MobileEngine {
                     })
                     .unwrap_or((None, Vec::new()));
 
+                let parsed_backend = parse_backend(&backend);
                 let mut updated =
-                    HostConfig::new_full(label, url, parse_backend(&backend), jump_host);
+                    HostConfig::new_full(label, url, parsed_backend, jump_host);
                 updated.id = host_id.clone();
+                updated.backup_url = normalize_optional_backup_url(backup_url, parsed_backend)?;
                 if let Some(raw_hops) = jump_hops {
                     let pairs: Vec<(String, String)> = raw_hops
                         .into_iter()
@@ -541,7 +586,10 @@ impl MobileEngine {
                             passphrase: ssh_key_passphrase.filter(|p| !p.is_empty()),
                         })
                     };
-                    retty_core::ssh::set_host_private_key(&updated.transport_url(), key);
+                    retty_core::ssh::set_host_private_key(&updated.transport_url(), key.clone());
+                    if let Some(bu) = updated.backup_transport_url() {
+                        retty_core::ssh::set_host_private_key(&bu, key);
+                    }
                 }
                 updated.allow_duplicate = allow_duplicate;
                 let updated_key = updated.dedupe_key();

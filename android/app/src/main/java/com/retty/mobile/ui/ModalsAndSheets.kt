@@ -104,6 +104,7 @@ fun HostConfigDialog(
     val theme = state.theme
     var label by remember(editing) { mutableStateOf(editing?.label ?: "") }
     var url by remember(editing) { mutableStateOf(editing?.url ?: "ssh://") }
+    var backupUrl by remember(editing) { mutableStateOf(editing?.backupUrl ?: "") }
     var backend by remember(editing) { mutableStateOf(editing?.backend ?: "rex") }
     var nextHopId by remember(editing) { mutableStateOf(100) }
     var jumpHops by remember(editing) {
@@ -183,8 +184,31 @@ fun HostConfigDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                val isHttp = url.trim().startsWith("http://", ignoreCase = true) ||
+                OutlinedTextField(
+                    value = backupUrl,
+                    onValueChange = { backupUrl = it },
+                    label = { Text(L10n.tr("host_form.backup_url_placeholder", lang)) },
+                    placeholder = { Text("https://host.ts.net or ssh://user@backup") },
+                    supportingText = {
+                        Text(
+                            text = L10n.tr("host_form.backup_url_hint", lang),
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 11.sp,
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                val primaryIsHttp = url.trim().startsWith("http://", ignoreCase = true) ||
                     url.trim().startsWith("https://", ignoreCase = true)
+                val backupTrim = backupUrl.trim()
+                val backupIsSsh = backupTrim.isNotEmpty() &&
+                    !backupTrim.startsWith("http://", ignoreCase = true) &&
+                    !backupTrim.startsWith("https://", ignoreCase = true) &&
+                    !backupTrim.startsWith("ws://", ignoreCase = true) &&
+                    !backupTrim.startsWith("wss://", ignoreCase = true)
+                val isHttp = primaryIsHttp && !backupIsSsh
                 if (!isHttp) {
                     // Multi-line SSH Jump Hops section (matching macOS Retty desktop)
                     Column(
@@ -535,6 +559,7 @@ fun HostConfigDialog(
                             editingId = editing?.id,
                             label = label,
                             url = url,
+                            backupUrl = backupUrl,
                             backend = backend,
                             jumpHops = hopInputs,
                             sshPassword = sshPassword.takeIf { it.isNotEmpty() },
@@ -566,6 +591,7 @@ fun HostConfigDialog(
                             editingId = editing?.id,
                             label = label,
                             url = url,
+                            backupUrl = backupUrl,
                             backend = backend,
                             jumpHops = jumpHops.map { JumpHopDraftInput(it.host, it.password) },
                             sshPassword = sshPassword.takeIf { it.isNotEmpty() },

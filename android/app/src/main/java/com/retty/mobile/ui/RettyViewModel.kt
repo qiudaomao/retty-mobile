@@ -1250,6 +1250,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         editingId: String?,
         label: String,
         url: String,
+        backupUrl: String? = null,
         backend: String,
         jumpHops: List<JumpHopDraftInput>,
         sshPassword: String?,
@@ -1269,11 +1270,13 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val joinedJump = cleanHops.joinToString(",") { it.host }.takeIf { it.isNotEmpty() }
+        val cleanBackupUrl = backupUrl?.trim()?.takeIf { it.isNotEmpty() }
 
         val obj = JSONObject()
             .put("type", if (editingId == null) "add_host" else "update_host")
             .put("label", label.trim())
             .put("url", url.trim())
+            .put("backup_url", cleanBackupUrl)
             .put("backend", backend)
             .put("jump_host", joinedJump)
             .put("jump_hops", hopsJson)

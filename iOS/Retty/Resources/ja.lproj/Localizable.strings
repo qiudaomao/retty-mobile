@@ -40,6 +40,9 @@
 "host_form.host" = "ホスト";
 "host_form.name_optional" = "名前（任意）";
 "host_form.url_placeholder" = "ssh://user@host または https://host:7297";
+"host_form.backup_url_placeholder" = "予備接続（任意、例: Tailscale https:// または ssh://）";
+"host_form.backup_url_hint" = "プライマリ接続に到達できない場合に自動で切り替えます（例: LAN SSH の Tailscale バックアップ）。";
+"host.backup_badge" = "予備";
 "host_form.duplicate_title" = "ホストは既に存在します";
 "host_form.duplicate_message" = "同じプロトコルとアドレスのホスト（%@）が既に存在します。このまま追加しますか？";
 "host_form.add_anyway" = "このまま追加";

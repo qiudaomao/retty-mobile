@@ -40,6 +40,9 @@
 "host_form.host" = "Host";
 "host_form.name_optional" = "Name (optional)";
 "host_form.url_placeholder" = "ssh://user@host or https://host:7297";
+"host_form.backup_url_placeholder" = "Backup connection (optional, e.g. Tailscale https:// or ssh://)";
+"host_form.backup_url_hint" = "Used automatically when the primary connection is unreachable (e.g. Tailscale backup for LAN SSH).";
+"host.backup_badge" = "Backup";
 "host_form.duplicate_title" = "Host Already Exists";
 "host_form.duplicate_message" = "A host with the same protocol and address already exists (%@). Add anyway?";
 "host_form.add_anyway" = "Add Anyway";

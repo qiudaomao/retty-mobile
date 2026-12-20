@@ -4,6 +4,7 @@ struct SyncedHostRecord: Codable, Equatable {
     let key: String
     let label: String
     let url: String
+    var backupUrl: String? = nil
     let backend: String
     let jumpHost: String?
     let jumpHops: [String]?
@@ -202,6 +203,7 @@ final class ICloudSyncManager {
                 key: canonKey,
                 label: r.label,
                 url: canonUrl.isEmpty ? r.url : canonUrl,
+                backupUrl: r.backupUrl,
                 backend: r.backend,
                 jumpHost: r.jumpHost,
                 jumpHops: r.jumpHops,
@@ -235,6 +237,7 @@ final class ICloudSyncManager {
     func upsertCloudHost(
         label: String,
         url: String,
+        backupUrl: String? = nil,
         backend: String,
         jumpHost: String?,
         jumpHops: [String]? = nil,
@@ -242,6 +245,8 @@ final class ICloudSyncManager {
     ) {
         let canonUrl = SyncedHostRecord.canonicalUrl(url, backend: backend)
         let effectiveUrl = canonUrl.isEmpty ? url : canonUrl
+        let cleanBackup = backupUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBackup: String? = (cleanBackup?.isEmpty == false) ? cleanBackup : nil
         let cleanHops = jumpHops?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let effectiveJump = (cleanHops?.isEmpty == false) ? cleanHops!.joined(separator: ",") : jumpHost
         let key = SyncedHostRecord.makeKey(url: effectiveUrl, backend: backend, jumpHost: effectiveJump)
@@ -257,6 +262,7 @@ final class ICloudSyncManager {
             key: key,
             label: label,
             url: effectiveUrl,
+            backupUrl: effectiveBackup,
             backend: backend,
             jumpHost: jumpHost?.isEmpty == true ? nil : jumpHost,
             jumpHops: cleanHops?.isEmpty == true ? nil : cleanHops,

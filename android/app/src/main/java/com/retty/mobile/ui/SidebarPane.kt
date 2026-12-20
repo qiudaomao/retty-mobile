@@ -173,6 +173,7 @@ fun SidebarPane(
                             collapsed = collapsed,
                             errorTimedOut = timedOut,
                             theme = theme,
+                            lang = state.appLanguage,
                             isCompact = isCompact,
                             onToggle = { viewModel.toggleHostCollapsed(host.id) },
                             onNewSession = { viewModel.newSession(host.id) },
@@ -539,6 +540,7 @@ private fun HostHeaderRow(
     collapsed: Boolean,
     errorTimedOut: Boolean,
     theme: ThemePalette,
+    lang: AppLanguage,
     isCompact: Boolean,
     onToggle: () -> Unit,
     onNewSession: () -> Unit,
@@ -589,6 +591,19 @@ private fun HostHeaderRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (host.usingBackup && host.status == "online") {
+            Text(
+                text = L10n.tr("host.backup_badge", lang),
+                color = rgbColor(theme.accent),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(rgbColor(theme.accent).copy(alpha = 0.14f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+        }
         if (collapsed && host.sessions.isNotEmpty()) {
             Text(
                 text = "${host.sessions.size}",

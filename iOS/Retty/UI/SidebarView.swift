@@ -570,6 +570,15 @@ private struct PhoneHostHeaderRow: View {
                             .background(RoundedRectangle(cornerRadius: 5).fill(Color(rgb: theme.sidebarHover)))
                     }
 
+                    if host.usingBackup && host.status == "online" {
+                        Text(L10n.tr("host.backup_badge"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.working))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color(rgb: theme.working, alpha: 0.16)))
+                    }
+
                     Spacer(minLength: 4)
                 }
                 .contentShape(Rectangle())
@@ -1405,6 +1414,15 @@ private struct HostHeaderRow: View {
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(RoundedRectangle(cornerRadius: 4).fill(Color(rgb: theme.sidebarHover)))
+                    }
+
+                    if host.usingBackup && host.status == "online" {
+                        Text(L10n.tr("host.backup_badge"))
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.working))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color(rgb: theme.working, alpha: 0.16)))
                     }
 
                     Spacer(minLength: 4)

@@ -1429,6 +1429,19 @@ private fun TabletSessionSwitcherPopup(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (host.usingBackup && isOnline) {
+                                        Text(
+                                            text = L10n.tr("host.backup_badge", lang),
+                                            color = rgbColor(theme.accent),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(rgbColor(theme.accent).copy(alpha = 0.14f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .size(24.dp)

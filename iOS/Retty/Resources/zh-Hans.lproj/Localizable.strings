@@ -40,6 +40,9 @@
 "host_form.host" = "主机";
 "host_form.name_optional" = "名称（可选）";
 "host_form.url_placeholder" = "ssh://user@host 或 https://host:7297";
+"host_form.backup_url_placeholder" = "备用连接（可选，如 Tailscale https:// 或 ssh://）";
+"host_form.backup_url_hint" = "主连接不可达时自动切换（例如为局域网 SSH 配置 Tailscale 备用地址）。";
+"host.backup_badge" = "备用";
 "host_form.duplicate_title" = "主机已存在";
 "host_form.duplicate_message" = "已存在相同协议与地址的主机（%@），仍然添加吗？";
 "host_form.add_anyway" = "仍然添加";

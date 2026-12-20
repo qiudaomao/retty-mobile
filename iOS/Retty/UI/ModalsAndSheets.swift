@@ -14,6 +14,7 @@ struct HostConfigSheet: View {
 
     @State private var label: String = ""
     @State private var url: String = "ssh://"
+    @State private var backupUrl: String = ""
     @State private var backend: String = "rex"
     @State private var jumpHops: [JumpHopDraft] = []
     @State private var sshPassword: String = ""
@@ -30,7 +31,10 @@ struct HostConfigSheet: View {
 
     private var isHttp: Bool {
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return u.hasPrefix("http://") || u.hasPrefix("https://")
+        let b = backupUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let primaryHttp = u.hasPrefix("http://") || u.hasPrefix("https://")
+        let backupIsSsh = b.hasPrefix("ssh://")
+        return primaryHttp && !backupIsSsh
     }
 
     private var hasPrivateKey: Bool {
@@ -60,13 +64,21 @@ struct HostConfigSheet: View {
                     .pickerStyle(.segmented)
                 }
 
-                Section(L10n.tr("host_form.host", lang: lang)) {
+                Section {
                     TextField(L10n.tr("host_form.name_optional", lang: lang), text: $label)
                         .autocorrectionDisabled()
                     TextField(L10n.tr("host_form.url_placeholder", lang: lang), text: $url)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                    TextField(L10n.tr("host_form.backup_url_placeholder", lang: lang), text: $backupUrl)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text(L10n.tr("host_form.host", lang: lang))
+                } footer: {
+                    Text(L10n.tr("host_form.backup_url_hint", lang: lang))
                 }
 
                 if !isHttp {
@@ -296,6 +308,7 @@ struct HostConfigSheet: View {
                             editingId: editing?.id,
                             label: label,
                             url: url,
+                            backupUrl: backupUrl,
                             backend: backend,
                             jumpHops: hopInputs,
                             sshPassword: sshPassword.isEmpty ? nil : sshPassword,
@@ -327,6 +340,7 @@ struct HostConfigSheet: View {
                         editingId: editing?.id,
                         label: label,
                         url: url,
+                        backupUrl: backupUrl,
                         backend: backend,
                         jumpHops: hopInputs,
                         sshPassword: sshPassword.isEmpty ? nil : sshPassword,
@@ -344,6 +358,7 @@ struct HostConfigSheet: View {
                 if let editing {
                     label = editing.label
                     url = editing.url
+                    backupUrl = editing.backupUrl ?? ""
                     backend = editing.backend
                     if !editing.jumpHops.isEmpty {
                         jumpHops = editing.jumpHops.map {

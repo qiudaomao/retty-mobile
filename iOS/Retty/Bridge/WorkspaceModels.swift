@@ -283,6 +283,9 @@ struct HostState: Codable, Identifiable, Equatable {
     let id: String
     let label: String
     let url: String
+    let backupUrl: String?
+    let activeUrl: String?
+    let usingBackup: Bool
     let backend: String
     let jumpHost: String?
     let jumpHops: [JumpHopState]
@@ -295,6 +298,9 @@ struct HostState: Codable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, label, url, backend, status, error, sessions, blocks
+        case backupUrl = "backup_url"
+        case activeUrl = "active_url"
+        case usingBackup = "using_backup"
         case jumpHost = "jump_host"
         case jumpHops = "jump_hops"
         case hasPassword = "has_password"
@@ -306,6 +312,9 @@ struct HostState: Codable, Identifiable, Equatable {
         id = try c.decode(String.self, forKey: .id)
         label = try c.decode(String.self, forKey: .label)
         url = try c.decode(String.self, forKey: .url)
+        backupUrl = try c.decodeIfPresent(String.self, forKey: .backupUrl)
+        activeUrl = try c.decodeIfPresent(String.self, forKey: .activeUrl)
+        usingBackup = (try? c.decodeIfPresent(Bool.self, forKey: .usingBackup)) ?? false
         backend = try c.decode(String.self, forKey: .backend)
         jumpHost = try c.decodeIfPresent(String.self, forKey: .jumpHost)
         jumpHops = (try? c.decodeIfPresent([JumpHopState].self, forKey: .jumpHops)) ?? []
