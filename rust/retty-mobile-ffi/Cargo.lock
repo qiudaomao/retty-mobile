@@ -1817,6 +1817,7 @@ dependencies = [
  "base64",
  "cc",
  "dirs",
+ "flate2",
  "futures-util",
  "http",
  "image",
