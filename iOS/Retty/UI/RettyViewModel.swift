@@ -177,6 +177,14 @@ final class RettyViewModel: ObservableObject {
             UserDefaults.standard.set(autoSwitchAgentChat, forKey: "retty.autoSwitchAgentChat")
         }
     }
+    @Published var chatFollowLatest: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.chatFollowLatest") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.chatFollowLatest")
+    }() {
+        didSet {
+            UserDefaults.standard.set(chatFollowLatest, forKey: "retty.chatFollowLatest")
+        }
+    }
     @Published var terminalInputField: Bool = {
         UserDefaults.standard.bool(forKey: "retty.terminalInputField")
     }() {

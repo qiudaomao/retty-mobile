@@ -854,6 +854,19 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    Toggle(isOn: $vm.chatFollowLatest) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.chat_follow_latest", lang: lang))
+                                Text(L10n.tr("settings.chat_follow_latest_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "arrow.down.to.line", color: .blue)
+                        }
+                    }
+
                     Toggle(isOn: $vm.terminalInputField) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {

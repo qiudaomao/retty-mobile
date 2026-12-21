@@ -6,8 +6,8 @@ use anyhow::{anyhow, Result};
 use base64::Engine as _;
 use retty_core::agent_chat::{
     detect_agent_from_screen, detect_pane_agent, discover_host_sessions, encode_thumbnail_jpeg,
-    extract_live_activity_lines, extract_screen_fingerprints, fetch_transcript_snapshot, AgentKind,
-    TranscriptTailCache,
+    extract_live_activity_lines, extract_screen_fingerprints, fetch_transcript_snapshot_with_options,
+    AgentConversationSnapshot, AgentKind, TranscriptTailCache,
 };
 use retty_core::config::{normalize_jump_hops, AppConfig, HostBackend, HostConfig, JumpHopConfig};
 use retty_core::image_preview::{
@@ -18,7 +18,8 @@ use retty_core::state::host::{encode_bracketed_paste, Backend, FileAttachment, H
 use retty_core::theme::Theme;
 use retty_core::vt::ffi::{RETTY_FLAG_SPACER_TAIL, RETTY_FLAG_WIDE};
 use retty_core::vt::{ghostty_key_from_name, RenderedFrame};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,6 +29,7 @@ pub struct MobileEngine {
     pub config: Mutex<AppConfig>,
     pub config_path: PathBuf,
     pub transcript_cache: Arc<TranscriptTailCache>,
+    pub chat_snapshot_revs: Mutex<HashMap<(String, String), (u64, AgentConversationSnapshot)>>,
 }
 
 static ENGINE: OnceLock<Arc<MobileEngine>> = OnceLock::new();
@@ -258,6 +260,10 @@ pub enum MobileCommand {
         agent_kind: Option<String>,
         #[serde(default)]
         force_reload: bool,
+        #[serde(default)]
+        known_rev: Option<u64>,
+        #[serde(default)]
+        load_earlier: bool,
     },
     AgentChatSendPrompt {
         host_id: String,
@@ -375,6 +381,7 @@ impl MobileEngine {
                     transcript_cache: Arc::new(TranscriptTailCache::with_storage_path(Some(
                         quota_cache_path,
                     ))),
+                    chat_snapshot_revs: Mutex::new(HashMap::new()),
                 })
             })
             .clone()
@@ -623,6 +630,9 @@ impl MobileEngine {
                     self.save_config(&cfg);
                 }
                 self.transcript_cache.clear_for_host(&host_id);
+                if let Ok(mut revs) = self.chat_snapshot_revs.lock() {
+                    revs.retain(|(h, _), _| h != &host_id);
+                }
                 self.backend.remove_host_snapshot_now(&host_id);
                 self.backend.send(HostCommand::RemoveHost { host_id });
             }
@@ -1176,7 +1186,10 @@ impl MobileEngine {
                 session_path,
                 agent_kind,
                 force_reload,
+                known_rev,
+                load_earlier,
             } => {
+                let pane_key = (host_id.clone(), block_id.clone());
                 let (
                     cwd,
                     detected_agent,
@@ -1270,7 +1283,7 @@ impl MobileEngine {
                             )
                         };
 
-                    let mut conv = fetch_transcript_snapshot(
+                    let mut conv = fetch_transcript_snapshot_with_options(
                         &backend,
                         &cache,
                         &host_id,
@@ -1280,6 +1293,7 @@ impl MobileEngine {
                         &resolved_title,
                         is_working,
                         force_reload,
+                        load_earlier,
                     )
                     .await?;
                     if !available.is_empty() {
@@ -1314,7 +1328,40 @@ impl MobileEngine {
                     cache.merge_and_cache_quota(&host_id, conv.agent, &mut conv.usage);
                     Ok::<_, anyhow::Error>(conv)
                 })?;
-                return Ok(serde_json::to_string(&snap)?);
+
+                let rev = {
+                    let mut guard = self
+                        .chat_snapshot_revs
+                        .lock()
+                        .map_err(|_| anyhow!("Chat snapshot revision lock poisoned"))?;
+                    if let Some((prev_rev, prev_snap)) = guard.get(&pane_key) {
+                        if !force_reload && !load_earlier && prev_snap == &snap {
+                            let r = *prev_rev;
+                            if known_rev == Some(r) {
+                                return Ok(format!("{{\"unchanged\":true,\"rev\":{r}}}"));
+                            }
+                            r
+                        } else {
+                            let next_rev = prev_rev.wrapping_add(1).max(1);
+                            guard.insert(pane_key, (next_rev, snap.clone()));
+                            next_rev
+                        }
+                    } else {
+                        guard.insert(pane_key, (1, snap.clone()));
+                        1
+                    }
+                };
+
+                #[derive(Serialize)]
+                struct SnapshotWithRev<'a> {
+                    #[serde(flatten)]
+                    snapshot: &'a AgentConversationSnapshot,
+                    snapshot_rev: u64,
+                }
+                return Ok(serde_json::to_string(&SnapshotWithRev {
+                    snapshot: &snap,
+                    snapshot_rev: rev,
+                })?);
             }
             MobileCommand::AgentChatProbeUsage {
                 host_id,

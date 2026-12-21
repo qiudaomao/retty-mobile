@@ -518,6 +518,9 @@ struct AgentConversationSnapshot: Codable, Equatable {
     var usage: AgentUsageSummary?
     let vtScreenLines: [String]
     let pendingApproval: AgentPendingApproval?
+    let hasEarlierHistory: Bool
+    let earlierBytes: UInt64
+    let snapshotRev: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case agent, driver, title, model, cwd, turns, tasks, usage
@@ -529,6 +532,9 @@ struct AgentConversationSnapshot: Codable, Equatable {
         case liveTailLines = "live_tail_lines"
         case vtScreenLines = "vt_screen_lines"
         case pendingApproval = "pending_approval"
+        case hasEarlierHistory = "has_earlier_history"
+        case earlierBytes = "earlier_bytes"
+        case snapshotRev = "snapshot_rev"
     }
 
     init(from decoder: Decoder) throws {
@@ -549,6 +555,9 @@ struct AgentConversationSnapshot: Codable, Equatable {
         usage = try? c.decodeIfPresent(AgentUsageSummary.self, forKey: .usage)
         vtScreenLines = (try? c.decode([String].self, forKey: .vtScreenLines)) ?? []
         pendingApproval = try? c.decodeIfPresent(AgentPendingApproval.self, forKey: .pendingApproval)
+        hasEarlierHistory = (try? c.decode(Bool.self, forKey: .hasEarlierHistory)) ?? false
+        earlierBytes = (try? c.decode(UInt64.self, forKey: .earlierBytes)) ?? 0
+        snapshotRev = try? c.decodeIfPresent(UInt64.self, forKey: .snapshotRev)
     }
 
     var agentDisplayName: String {
@@ -657,14 +666,16 @@ extension RettyBridge {
         return res.files
     }
 
-    func fetchAgentChatSnapshot(
+    func fetchAgentChatSnapshotIfChanged(
         hostId: String,
         blockId: String,
         sessionId: String? = nil,
         sessionPath: String? = nil,
         agentKind: String? = nil,
-        forceReload: Bool = false
-    ) async throws -> AgentConversationSnapshot {
+        forceReload: Bool = false,
+        knownRev: UInt64? = nil,
+        loadEarlier: Bool = false
+    ) async throws -> AgentConversationSnapshot? {
         var payload: [String: Any] = [
             "type": "agent_chat_snapshot",
             "host_id": hostId,
@@ -674,11 +685,38 @@ extension RettyBridge {
         if let sessionId, !sessionId.isEmpty { payload["session_id"] = sessionId }
         if let sessionPath, !sessionPath.isEmpty { payload["session_path"] = sessionPath }
         if let agentKind, !agentKind.isEmpty { payload["agent_kind"] = agentKind }
+        if loadEarlier { payload["load_earlier"] = true }
+        if !forceReload && !loadEarlier, let knownRev { payload["known_rev"] = knownRev }
         let jsonStr = try await dispatchAsync(payload)
+        if jsonStr.hasPrefix("{\"unchanged\":true") {
+            return nil
+        }
         guard let data = jsonStr.data(using: .utf8) else {
             throw AgentChatBridgeError.message("Empty conversation response")
         }
         return try JSONDecoder().decode(AgentConversationSnapshot.self, from: data)
+    }
+
+    func fetchAgentChatSnapshot(
+        hostId: String,
+        blockId: String,
+        sessionId: String? = nil,
+        sessionPath: String? = nil,
+        agentKind: String? = nil,
+        forceReload: Bool = false
+    ) async throws -> AgentConversationSnapshot {
+        guard let snap = try await fetchAgentChatSnapshotIfChanged(
+            hostId: hostId,
+            blockId: blockId,
+            sessionId: sessionId,
+            sessionPath: sessionPath,
+            agentKind: agentKind,
+            forceReload: forceReload,
+            knownRev: nil
+        ) else {
+            throw AgentChatBridgeError.message("Unexpected unchanged conversation response")
+        }
+        return snap
     }
 
     func sendAgentChatPrompt(

@@ -457,6 +457,9 @@ data class AgentConversationSnapshot(
     val usage: AgentUsageSummary?,
     val vtScreenLines: List<String>,
     val pendingApproval: AgentPendingApproval?,
+    val hasEarlierHistory: Boolean = false,
+    val earlierBytes: Long = 0L,
+    val snapshotRev: Long? = null,
 ) {
     val agentDisplayName: String
         get() = when (agent) {
@@ -518,6 +521,9 @@ data class AgentConversationSnapshot(
                 usage = usageObj?.let { AgentUsageSummary.fromJson(it) },
                 vtScreenLines = vtLines,
                 pendingApproval = approvalObj?.let { AgentPendingApproval.fromJson(it) },
+                hasEarlierHistory = o.optBoolean("has_earlier_history", false),
+                earlierBytes = o.optLong("earlier_bytes", 0L),
+                snapshotRev = if (o.has("snapshot_rev") && !o.isNull("snapshot_rev")) o.optLong("snapshot_rev") else null,
             )
         }
     }

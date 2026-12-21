@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -200,6 +202,7 @@ fun AgentChatView(
     lang: AppLanguage,
     isActive: Boolean,
     showUsageFooter: Boolean = true,
+    defaultFollowLatest: Boolean = true,
     onSwitchToTerminal: () -> Unit,
     onOpenImagePath: (String) -> Unit,
     onToast: (String) -> Unit,
@@ -220,6 +223,15 @@ fun AgentChatView(
     var selectedAgentKind by remember(paneKey) { mutableStateOf<String?>(null) }
     var isLoading by remember(paneKey) { mutableStateOf(false) }
     var isRefreshing by remember(paneKey) { mutableStateOf(false) }
+    var isLoadingEarlier by remember(paneKey) { mutableStateOf(false) }
+    var followLatest by remember(paneKey) { mutableStateOf(defaultFollowLatest) }
+    var visibleTurnLimit by remember(paneKey, selectedSessionPath) { mutableStateOf(24) }
+    var lastSnapshotRev by remember(paneKey) { mutableStateOf<Long?>(null) }
+    val refreshInFlight = remember(paneKey) { java.util.concurrent.atomic.AtomicBoolean(false) }
+
+    LaunchedEffect(defaultFollowLatest) {
+        followLatest = defaultFollowLatest
+    }
     var errorMessage by remember(paneKey) { mutableStateOf<String?>(null) }
     var draftText by remember(paneKey) { mutableStateOf("") }
     var isSending by remember(paneKey) { mutableStateOf(false) }
@@ -270,18 +282,32 @@ fun AgentChatView(
     }
 
     suspend fun performRefresh(forceReload: Boolean, initial: Boolean) {
-        if ((isLoading || isRefreshing) && !forceReload) return
-        if (initial) isLoading = true else isRefreshing = true
+        if (!forceReload && !refreshInFlight.compareAndSet(false, true)) return
+        if (forceReload) {
+            refreshInFlight.set(true)
+            lastSnapshotRev = null
+        }
+        if (initial) {
+            isLoading = true
+        } else if (forceReload) {
+            isRefreshing = true
+        }
         try {
-            val res = RettyNativeBridge.fetchAgentChatSnapshot(
+            val res = RettyNativeBridge.fetchAgentChatSnapshotIfChanged(
                 hostId = pane.hostId,
                 blockId = pane.blockId,
                 sessionId = selectedSessionId,
                 sessionPath = selectedSessionPath,
                 agentKind = selectedAgentKind ?: agentKindHint,
                 forceReload = forceReload,
+                knownRev = if (forceReload) null else lastSnapshotRev,
             )
             res.onSuccess { snap ->
+                if (snap == null) {
+                    // Snapshot unchanged on Rust side — zero JSON decoding & zero recomposition.
+                    return@onSuccess
+                }
+                lastSnapshotRev = snap.snapshotRev
                 errorMessage = null
                 if (snap.availableSessions.isNotEmpty()) {
                     availableSessions = snap.availableSessions
@@ -295,6 +321,18 @@ fun AgentChatView(
                     selectedSessionId = snap.sessionId
                     selectedSessionPath = snap.sessionPath
                     selectedAgentKind = snap.agent
+                }
+                if (snap.sessionPath.isNotEmpty()) {
+                    TerminalAgentUsageCache.setSession(
+                        pane.hostId,
+                        pane.blockId,
+                        snap.sessionId,
+                        snap.sessionPath,
+                        snap.agent,
+                    )
+                }
+                snap.snapshotRev?.let { rev ->
+                    TerminalAgentUsageCache.setRev(pane.hostId, pane.blockId, rev)
                 }
                 if (snapshot != snap) {
                     snapshot = snap
@@ -325,8 +363,39 @@ fun AgentChatView(
                 }
             }
         } finally {
-            isLoading = false
-            isRefreshing = false
+            refreshInFlight.set(false)
+            if (isLoading) isLoading = false
+            if (isRefreshing) isRefreshing = false
+        }
+    }
+
+    suspend fun loadEarlierHistory() {
+        if (isLoadingEarlier) return
+        isLoadingEarlier = true
+        val prevCount = snapshot?.turns?.size ?: 0
+        try {
+            RettyNativeBridge.fetchAgentChatSnapshotIfChanged(
+                hostId = pane.hostId,
+                blockId = pane.blockId,
+                sessionId = selectedSessionId,
+                sessionPath = selectedSessionPath,
+                agentKind = selectedAgentKind ?: agentKindHint,
+                forceReload = false,
+                knownRev = null,
+                loadEarlier = true,
+            ).onSuccess { snap ->
+                if (snap != null) {
+                    lastSnapshotRev = snap.snapshotRev
+                    snap.snapshotRev?.let { TerminalAgentUsageCache.setRev(pane.hostId, pane.blockId, it) }
+                    val added = (snap.turns.size - prevCount).coerceAtLeast(0)
+                    visibleTurnLimit += maxOf(24, added)
+                    if (snapshot != snap) {
+                        snapshot = snap
+                    }
+                }
+            }
+        } finally {
+            isLoadingEarlier = false
         }
     }
 
@@ -780,10 +849,10 @@ fun AgentChatView(
     }
 
     LaunchedEffect(listState, liveSignature) {
-        if (!didInitialScroll) return@LaunchedEffect
+        if (!didInitialScroll || isLoadingEarlier) return@LaunchedEffect
         val count = listState.layoutInfo.totalItemsCount
-        if (count > 0 && (pinnedToBottom || pendingPrompts.isNotEmpty())) {
-            if (pendingPrompts.isNotEmpty()) pinnedToBottom = true
+        if (count > 0 && (followLatest || pinnedToBottom || pendingPrompts.isNotEmpty())) {
+            if (pendingPrompts.isNotEmpty() || followLatest) pinnedToBottom = true
             withFrameNanos {}
             val latest = listState.layoutInfo.totalItemsCount
             if (latest > 0) {
@@ -1085,6 +1154,9 @@ fun AgentChatView(
                     }
                 }
                 snap != null -> {
+                    val totalTurns = snap.turns.size
+                    val startIdx = (totalTurns - visibleTurnLimit).coerceAtLeast(0)
+                    val visibleTurns = if (startIdx > 0) snap.turns.subList(startIdx, totalTurns) else snap.turns
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
@@ -1093,7 +1165,72 @@ fun AgentChatView(
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (didInitialScroll) 1f else 0f },
                     ) {
-                        items(snap.turns, key = { it.id }) { turn ->
+                        if (startIdx > 0 || snap.hasEarlierHistory) {
+                            item(key = "chat_load_earlier") {
+                                val isZh = lang.resolvedCode == "zh-Hans"
+                                val label = when {
+                                    isLoadingEarlier -> if (isZh) "正在加载更早历史…" else "Loading earlier history…"
+                                    startIdx > 0 -> {
+                                        val step = minOf(startIdx, 24)
+                                        if (isZh) "显示更早 $step 轮（共 $startIdx 轮）" else "Show $step earlier ($startIdx hidden)"
+                                    }
+                                    else -> {
+                                        val mb = snap.earlierBytes.toDouble() / (1024.0 * 1024.0)
+                                        val sz = if (mb >= 1.0) String.format(java.util.Locale.US, "%.1f MB", mb)
+                                        else "${maxOf(1L, snap.earlierBytes / 1024L)} KB"
+                                        if (isZh) "加载更早对话历史（约 $sz）" else "Load earlier history (~$sz)"
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(rgbColor(theme.paneHeaderBg))
+                                            .border(
+                                                0.8.dp,
+                                                if (isLoadingEarlier) rgbColor(theme.accent) else rgbColor(theme.border),
+                                                CircleShape,
+                                            )
+                                            .clickable(enabled = !isLoadingEarlier) {
+                                                if (startIdx > 0) {
+                                                    visibleTurnLimit += 24
+                                                } else if (snap.hasEarlierHistory) {
+                                                    scope.launch { loadEarlierHistory() }
+                                                }
+                                            }
+                                            .padding(horizontal = 13.dp, vertical = 6.dp),
+                                    ) {
+                                        if (isLoadingEarlier) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 1.8.dp,
+                                                color = rgbColor(theme.accent),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.History,
+                                                contentDescription = null,
+                                                tint = rgbColor(theme.textDim),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = label,
+                                            color = if (isLoadingEarlier) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        items(visibleTurns, key = { it.id }) { turn ->
                             AgentTurnItem(
                                 turn = turn,
                                 agentGlyph = snap.agentGlyph,
@@ -1246,31 +1383,74 @@ fun AgentChatView(
                         }
                     }
 
-                    if (didInitialScroll && !isNearBottom) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 12.dp),
+                    ) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 14.dp, bottom = 12.dp)
-                                .size(36.dp)
-                                .shadow(6.dp, CircleShape)
+                                .size(34.dp)
+                                .shadow(5.dp, CircleShape)
                                 .clip(CircleShape)
-                                .background(rgbColor(theme.paneHeaderBg))
-                                .border(0.8.dp, rgbColor(theme.border), CircleShape)
+                                .background(
+                                    if (followLatest) {
+                                        rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.24f else 0.16f)
+                                    } else {
+                                        rgbColor(theme.paneHeaderBg)
+                                    },
+                                )
+                                .border(
+                                    0.8.dp,
+                                    if (followLatest) rgbColor(theme.accent).copy(alpha = 0.6f) else rgbColor(theme.border),
+                                    CircleShape,
+                                )
                                 .clickable {
-                                    pinnedToBottom = true
-                                    val count = listState.layoutInfo.totalItemsCount
-                                    if (count > 0) {
-                                        scope.launch { listState.animateScrollToItem(count - 1) }
+                                    followLatest = !followLatest
+                                    if (followLatest) {
+                                        pinnedToBottom = true
+                                        val count = listState.layoutInfo.totalItemsCount
+                                        if (count > 0) {
+                                            scope.launch { listState.animateScrollToItem(count - 1) }
+                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ArrowDownward,
-                                contentDescription = null,
-                                tint = rgbColor(theme.text),
-                                modifier = Modifier.size(16.dp),
+                                imageVector = Icons.Rounded.VerticalAlignBottom,
+                                contentDescription = L10n.tr("settings.chat_follow_latest", lang),
+                                tint = if (followLatest) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                                modifier = Modifier.size(15.dp),
                             )
+                        }
+
+                        if (didInitialScroll && !isNearBottom) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .shadow(6.dp, CircleShape)
+                                    .clip(CircleShape)
+                                    .background(rgbColor(theme.paneHeaderBg))
+                                    .border(0.8.dp, rgbColor(theme.border), CircleShape)
+                                    .clickable {
+                                        pinnedToBottom = true
+                                        val count = listState.layoutInfo.totalItemsCount
+                                        if (count > 0) {
+                                            scope.launch { listState.animateScrollToItem(count - 1) }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDownward,
+                                    contentDescription = null,
+                                    tint = rgbColor(theme.text),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -4016,7 +4196,16 @@ private fun formatShortModelNameKt(raw: String): String {
 }
 
 internal object TerminalAgentUsageCache {
+    data class CachedSession(
+        val sessionId: String,
+        val sessionPath: String,
+        val agentKind: String,
+        val cachedAtMs: Long,
+    )
+
     private val map = mutableStateMapOf<String, AgentUsageSummary>()
+    private val sessions = java.util.concurrent.ConcurrentHashMap<String, CachedSession>()
+    private val revs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     fun get(hostId: String, blockId: String): AgentUsageSummary? = map["$hostId:$blockId"]
 
@@ -4027,8 +4216,51 @@ internal object TerminalAgentUsageCache {
         }
     }
 
+    fun getSession(
+        hostId: String,
+        blockId: String,
+        agentKind: String,
+        maxAgeMs: Long = 30_000L,
+    ): CachedSession? {
+        val item = sessions["$hostId:$blockId"] ?: return null
+        if (item.agentKind != agentKind) return null
+        if (System.currentTimeMillis() - item.cachedAtMs >= maxAgeMs) return null
+        return item
+    }
+
+    fun setSession(
+        hostId: String,
+        blockId: String,
+        sessionId: String,
+        sessionPath: String,
+        agentKind: String,
+    ) {
+        if (sessionPath.isEmpty()) return
+        sessions["$hostId:$blockId"] = CachedSession(
+            sessionId = sessionId,
+            sessionPath = sessionPath,
+            agentKind = agentKind,
+            cachedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    fun clearSession(hostId: String, blockId: String) {
+        val key = "$hostId:$blockId"
+        sessions.remove(key)
+        revs.remove(key)
+    }
+
+    fun getRev(hostId: String, blockId: String): Long? = revs["$hostId:$blockId"]
+
+    fun setRev(hostId: String, blockId: String, rev: Long) {
+        revs["$hostId:$blockId"] = rev
+    }
+
     fun clear(hostId: String, blockId: String) {
-        map.remove("$hostId:$blockId")
+        val key = "$hostId:$blockId"
+        map.remove(key)
+        sessions.remove(key)
+        revs.remove(key)
     }
 }
 
@@ -4059,15 +4291,23 @@ fun TerminalAgentUsageBar(
         else -> "/usage"
     }
 
-    suspend fun pollOnce() {
-        RettyNativeBridge.fetchAgentChatSnapshot(
+    suspend fun pollOnce(forceDiscover: Boolean = false) {
+        val cached = if (forceDiscover) null else TerminalAgentUsageCache.getSession(hostId, blockId, agentKind)
+        val knownRev = if (forceDiscover) null else TerminalAgentUsageCache.getRev(hostId, blockId)
+        RettyNativeBridge.fetchAgentChatSnapshotIfChanged(
             hostId = hostId,
             blockId = blockId,
-            sessionId = null,
-            sessionPath = null,
+            sessionId = cached?.sessionId,
+            sessionPath = cached?.sessionPath,
             agentKind = agentKind,
             forceReload = false,
+            knownRev = knownRev,
         ).onSuccess { snap ->
+            if (snap == null) return@onSuccess
+            if (snap.sessionPath.isNotEmpty()) {
+                TerminalAgentUsageCache.setSession(hostId, blockId, snap.sessionId, snap.sessionPath, snap.agent)
+            }
+            snap.snapshotRev?.let { TerminalAgentUsageCache.setRev(hostId, blockId, it) }
             val u = snap.usage
             if (u != null && !u.isEmpty) {
                 TerminalAgentUsageCache.set(hostId, blockId, u)
@@ -4075,6 +4315,8 @@ fun TerminalAgentUsageBar(
                     usage = u
                 }
             }
+        }.onFailure {
+            TerminalAgentUsageCache.clearSession(hostId, blockId)
         }
     }
 
@@ -4083,7 +4325,7 @@ fun TerminalAgentUsageBar(
         if (!isActive) return@LaunchedEffect
         pollOnce()
         while (true) {
-            val delayMs = if (latestIsWorking) 2_200L else 5_500L
+            val delayMs = if (latestIsWorking) 4_000L else 15_000L
             delay(delayMs)
             pollOnce()
         }
@@ -4094,7 +4336,7 @@ fun TerminalAgentUsageBar(
         wasWorking = isWorking
         if (prev && !isWorking && isActive) {
             delay(900L)
-            pollOnce()
+            pollOnce(forceDiscover = true)
         }
     }
 
@@ -4211,19 +4453,29 @@ fun TerminalAgentUsageHeaderPill(
         else -> "/usage"
     }
 
-    suspend fun pollOnce() {
-        RettyNativeBridge.fetchAgentChatSnapshot(
+    suspend fun pollOnce(forceDiscover: Boolean = false) {
+        val cached = if (forceDiscover) null else TerminalAgentUsageCache.getSession(hostId, blockId, agentKind)
+        val knownRev = if (forceDiscover) null else TerminalAgentUsageCache.getRev(hostId, blockId)
+        RettyNativeBridge.fetchAgentChatSnapshotIfChanged(
             hostId = hostId,
             blockId = blockId,
-            sessionId = null,
-            sessionPath = null,
+            sessionId = cached?.sessionId,
+            sessionPath = cached?.sessionPath,
             agentKind = agentKind,
             forceReload = false,
+            knownRev = knownRev,
         ).onSuccess { snap ->
+            if (snap == null) return@onSuccess
+            if (snap.sessionPath.isNotEmpty()) {
+                TerminalAgentUsageCache.setSession(hostId, blockId, snap.sessionId, snap.sessionPath, snap.agent)
+            }
+            snap.snapshotRev?.let { TerminalAgentUsageCache.setRev(hostId, blockId, it) }
             val u = snap.usage
             if (u != null && !u.isEmpty) {
                 TerminalAgentUsageCache.set(hostId, blockId, u)
             }
+        }.onFailure {
+            TerminalAgentUsageCache.clearSession(hostId, blockId)
         }
     }
 
@@ -4237,7 +4489,7 @@ fun TerminalAgentUsageHeaderPill(
         }
         pollOnce()
         while (true) {
-            val delayMs = if (latestIsWorking) 2_200L else 5_500L
+            val delayMs = if (latestIsWorking) 4_000L else 15_000L
             delay(delayMs)
             pollOnce()
         }
@@ -4248,7 +4500,7 @@ fun TerminalAgentUsageHeaderPill(
         wasWorking = isWorking
         if (prev && !isWorking && isActive && pollEnabled) {
             delay(900L)
-            pollOnce()
+            pollOnce(forceDiscover = true)
         }
     }
 

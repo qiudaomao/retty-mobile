@@ -228,6 +228,8 @@
 
 "settings.auto_switch_agent_chat" = "チャットモードへ自動切替";
 "settings.auto_switch_agent_chat_sub" = "ペインで Claude Code・Codex・Antigravity・OMP・Pi が新規起動したら自動的にチャット UI へ切替";
+"settings.chat_follow_latest" = "常に最新の返信を追従";
+"settings.chat_follow_latest_sub" = "新しい返信やストリーミング出力があるときに自動で最下部へスクロール";
 "settings.terminal_input_field" = "ターミナル入力欄";
 "settings.terminal_input_field_sub" = "ターミナル下部の入力欄で編集してから送信";
 "terminal.input_placeholder" = "コマンドやテキストを入力…";

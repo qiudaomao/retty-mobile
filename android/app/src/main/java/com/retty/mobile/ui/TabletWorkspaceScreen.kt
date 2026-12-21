@@ -2059,6 +2059,7 @@ private fun TabletPaneCard(
                     lang = state.appLanguage,
                     isActive = focused,
                     showUsageFooter = false,
+                    defaultFollowLatest = state.chatFollowLatest,
                     onSwitchToTerminal = { viewModel.setAgentChatActive(false, host.id, blockId) },
                     onOpenImagePath = { path ->
                         viewModel.openTerminalLink(

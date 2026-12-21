@@ -228,6 +228,8 @@
 
 "settings.auto_switch_agent_chat" = "Auto-switch to Chat Mode";
 "settings.auto_switch_agent_chat_sub" = "Automatically open Chat UI when Claude Code, Codex, Antigravity, OpenCode, Hermes, OMP, or Pi starts in a pane";
+"settings.chat_follow_latest" = "Always follow latest reply";
+"settings.chat_follow_latest_sub" = "Automatically scroll Chat Mode to the bottom whenever new replies stream in";
 "settings.terminal_input_field" = "Terminal Input Field";
 "settings.terminal_input_field_sub" = "Compose text in a bottom input bar before sending to the terminal";
 "terminal.input_placeholder" = "Type command or text…";

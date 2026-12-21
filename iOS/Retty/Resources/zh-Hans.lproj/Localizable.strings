@@ -228,6 +228,8 @@
 
 "settings.auto_switch_agent_chat" = "自动切换为 Agent 对话模式";
 "settings.auto_switch_agent_chat_sub" = "检测到窗格内新启动 Claude Code、Codex、Antigravity、OpenCode、Hermes、OMP 或 Pi 时自动切换为对话视图";
+"settings.chat_follow_latest" = "对话始终保持显示最新";
+"settings.chat_follow_latest_sub" = "有新回复或流式输出时自动滚动到底部";
 "settings.terminal_input_field" = "终端输入框";
 "settings.terminal_input_field_sub" = "在终端底部的输入框中编辑文本后再发送到终端";
 "terminal.input_placeholder" = "输入命令或文本…";

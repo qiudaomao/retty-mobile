@@ -402,6 +402,7 @@ fun PhonePanePagerScreen(
                             theme = theme,
                             lang = lang,
                             isActive = active,
+                            defaultFollowLatest = state.chatFollowLatest,
                             onSwitchToTerminal = {
                                 viewModel.setAgentChatActive(false, pane.hostId, pane.blockId)
                             },

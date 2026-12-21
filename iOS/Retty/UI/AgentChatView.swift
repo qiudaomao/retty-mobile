@@ -123,6 +123,7 @@ final class AgentChatStore: ObservableObject {
     @Published var selectedAgentKind: String? = nil
     @Published var isLoading: Bool = false
     @Published var isRefreshing: Bool = false
+    @Published var isLoadingEarlier: Bool = false
     @Published var isProbingUsage: Bool = false
     @Published var errorMessage: String? = nil
     @Published var draftText: String = ""
@@ -142,6 +143,8 @@ final class AgentChatStore: ObservableObject {
     var sentPromptThisTurn: Bool = false
     private var didAutoExpandLastTurnId: String? = nil
     private var burstUntil: Date = .distantPast
+    private var lastSnapshotRev: UInt64? = nil
+    private var refreshInFlight: Bool = false
 
     deinit {
         pollTask?.cancel()
@@ -357,28 +360,38 @@ final class AgentChatStore: ObservableObject {
         forceReload: Bool,
         initial: Bool
     ) async {
-        if (isLoading || isRefreshing) && !forceReload {
+        if refreshInFlight && !forceReload {
             return
+        }
+        refreshInFlight = true
+        if forceReload {
+            lastSnapshotRev = nil
         }
         if initial {
             isLoading = true
-        } else {
+        } else if forceReload {
             isRefreshing = true
         }
         defer {
-            isLoading = false
-            isRefreshing = false
+            refreshInFlight = false
+            if isLoading { isLoading = false }
+            if isRefreshing { isRefreshing = false }
         }
 
         do {
-            let snap = try await RettyBridge.shared.fetchAgentChatSnapshot(
+            guard let snap = try await RettyBridge.shared.fetchAgentChatSnapshotIfChanged(
                 hostId: hostId,
                 blockId: blockId,
                 sessionId: selectedSessionId,
                 sessionPath: selectedSessionPath,
                 agentKind: selectedAgentKind ?? agentHint,
-                forceReload: forceReload
-            )
+                forceReload: forceReload,
+                knownRev: forceReload ? nil : lastSnapshotRev
+            ) else {
+                // Snapshot unchanged on Rust side — zero JSON decoding & zero SwiftUI re-render.
+                return
+            }
+            lastSnapshotRev = snap.snapshotRev
             errorMessage = nil
             if !snap.availableSessions.isEmpty {
                 availableSessions = snap.availableSessions
@@ -397,6 +410,18 @@ final class AgentChatStore: ObservableObject {
                 selectedSessionId = snap.sessionId
                 selectedSessionPath = snap.sessionPath
                 selectedAgentKind = snap.agent
+            }
+            if !snap.sessionPath.isEmpty {
+                TerminalAgentUsageCache.shared.setSession(
+                    sessionId: snap.sessionId,
+                    sessionPath: snap.sessionPath,
+                    agentKind: snap.agent,
+                    hostId: hostId,
+                    blockId: blockId
+                )
+            }
+            if let rev = snap.snapshotRev {
+                TerminalAgentUsageCache.shared.setRev(rev, hostId: hostId, blockId: blockId)
             }
             if snapshot != snap {
                 snapshot = snap
@@ -430,6 +455,41 @@ final class AgentChatStore: ObservableObject {
         }
     }
 
+    func loadEarlierHistory(
+        hostId: String,
+        blockId: String,
+        agentHint: String?
+    ) async -> Int {
+        guard !isLoadingEarlier else { return 0 }
+        isLoadingEarlier = true
+        defer { isLoadingEarlier = false }
+        let prevCount = snapshot?.turns.count ?? 0
+        do {
+            if let snap = try await RettyBridge.shared.fetchAgentChatSnapshotIfChanged(
+                hostId: hostId,
+                blockId: blockId,
+                sessionId: selectedSessionId,
+                sessionPath: selectedSessionPath,
+                agentKind: selectedAgentKind ?? agentHint,
+                forceReload: false,
+                knownRev: nil,
+                loadEarlier: true
+            ) {
+                lastSnapshotRev = snap.snapshotRev
+                if let rev = snap.snapshotRev {
+                    TerminalAgentUsageCache.shared.setRev(rev, hostId: hostId, blockId: blockId)
+                }
+                if snapshot != snap {
+                    snapshot = snap
+                }
+                return max(0, snap.turns.count - prevCount)
+            }
+        } catch {
+            // Keep existing snapshot on transient error
+        }
+        return 0
+    }
+
     func selectSession(
         _ cand: AgentSessionCandidate,
         hostId: String,
@@ -439,6 +499,7 @@ final class AgentChatStore: ObservableObject {
         selectedSessionPath = cand.path
         selectedAgentKind = cand.agent
         didAutoExpandLastTurnId = nil
+        lastSnapshotRev = nil
         expandedTurnIds.removeAll()
         snapshot = nil
         errorMessage = nil
@@ -513,6 +574,11 @@ struct AgentChatView: View {
     @State private var showFileImporter: Bool = false
     @State private var showScrollToBottom: Bool = false
     @State private var isPinnedToBottom: Bool = true
+    @State private var followLatest: Bool = {
+        if UserDefaults.standard.object(forKey: "retty.chatFollowLatest") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "retty.chatFollowLatest")
+    }()
+    @State private var visibleTurnLimit: Int = 16
     @State private var isKeyboardAnimating: Bool = false
     @State private var lastScrollViewportHeight: CGFloat = 0
     @State private var tasksExpandedOverride: Bool? = nil
@@ -582,32 +648,71 @@ struct AgentChatView: View {
             ZStack(alignment: .bottomTrailing) {
                 chatBodyContent
 
-                if showScrollToBottom {
+                HStack(spacing: 8) {
                     Button {
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            showScrollToBottom = false
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        followLatest.toggle()
+                        if followLatest {
+                            isPinnedToBottom = true
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                showScrollToBottom = false
+                            }
+                            NotificationCenter.default.post(
+                                name: .rettyAgentChatScrollBottom,
+                                object: pane.id
+                            )
                         }
-                        NotificationCenter.default.post(
-                            name: .rettyAgentChatScrollBottom,
-                            object: pane.id
-                        )
                     } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color(rgb: theme.text))
-                            .frame(width: 36, height: 36)
+                        Image(systemName: "arrow.down.to.line")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(followLatest ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
+                            .frame(width: 34, height: 34)
                             .background(
                                 Circle()
-                                    .fill(Color(rgb: theme.paneHeaderBg))
-                                    .overlay(Circle().stroke(Color(rgb: theme.border), lineWidth: 0.8))
-                                    .shadow(color: .black.opacity(theme.dark ? 0.35 : 0.12), radius: 8, y: 3)
+                                    .fill(
+                                        followLatest
+                                            ? Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14)
+                                            : Color(rgb: theme.paneHeaderBg).opacity(0.92)
+                                    )
+                                    .overlay(
+                                        Circle().stroke(
+                                            followLatest ? Color(rgb: theme.accent).opacity(0.55) : Color(rgb: theme.border),
+                                            lineWidth: 0.8
+                                        )
+                                    )
+                                    .shadow(color: .black.opacity(theme.dark ? 0.30 : 0.10), radius: 6, y: 2)
                             )
                     }
                     .buttonStyle(.plain)
-                    .padding(.trailing, 14)
-                    .padding(.bottom, 12)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    .accessibilityLabel(L10n.tr("settings.chat_follow_latest", lang: lang))
+
+                    if showScrollToBottom {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                showScrollToBottom = false
+                            }
+                            NotificationCenter.default.post(
+                                name: .rettyAgentChatScrollBottom,
+                                object: pane.id
+                            )
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.text))
+                                .frame(width: 36, height: 36)
+                                .background(
+                                    Circle()
+                                        .fill(Color(rgb: theme.paneHeaderBg))
+                                        .overlay(Circle().stroke(Color(rgb: theme.border), lineWidth: 0.8))
+                                        .shadow(color: .black.opacity(theme.dark ? 0.35 : 0.12), radius: 8, y: 3)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    }
                 }
+                .padding(.trailing, 14)
+                .padding(.bottom, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -1284,11 +1389,62 @@ struct AgentChatView: View {
                 GeometryReader { scrollGeo in
                     ScrollViewReader { proxy in
                         ScrollView {
-                            // Use eager VStack (older timelines are collapsed by default) so SwiftUI
-                            // computes exact content height on insert/keyboard resize and never jumps
-                            // into a blank viewport when sending a message.
+                            let totalTurns = snap.turns.count
+                            let startIdx = max(0, totalTurns - visibleTurnLimit)
+                            let visibleTurns = Array(snap.turns[startIdx...])
+                            // Use windowed eager VStack (recent turns first) so SwiftUI computes
+                            // exact content height quickly on open/keyboard resize without rendering
+                            // hundreds of historical turns up front.
                             VStack(alignment: .leading, spacing: 20) {
-                                ForEach(snap.turns) { turn in
+                                if startIdx > 0 || snap.hasEarlierHistory {
+                                    HStack {
+                                        Spacer(minLength: 0)
+                                        Button {
+                                            if startIdx > 0 {
+                                                visibleTurnLimit += 20
+                                            } else if snap.hasEarlierHistory && !store.isLoadingEarlier {
+                                                Task {
+                                                    let added = await store.loadEarlierHistory(
+                                                        hostId: pane.hostId,
+                                                        blockId: pane.blockId,
+                                                        agentHint: agentKindHint
+                                                    )
+                                                    visibleTurnLimit += max(20, added)
+                                                }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                if store.isLoadingEarlier {
+                                                    ProgressView()
+                                                        .scaleEffect(0.72)
+                                                        .frame(width: 14, height: 14)
+                                                } else {
+                                                    Image(systemName: "clock.arrow.circlepath")
+                                                        .font(.system(size: 11.5, weight: .medium))
+                                                }
+                                                Text(earlierHistoryLabel(startIdx: startIdx, snap: snap))
+                                                    .font(.system(size: 12.5, weight: .medium))
+                                            }
+                                            .foregroundStyle(store.isLoadingEarlier ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
+                                            .padding(.horizontal, 13)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                Capsule()
+                                                    .fill(Color(rgb: theme.paneHeaderBg))
+                                                    .overlay(
+                                                        Capsule().stroke(
+                                                            store.isLoadingEarlier ? Color(rgb: theme.accent).opacity(0.6) : Color(rgb: theme.border),
+                                                            lineWidth: 0.8
+                                                        )
+                                                    )
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+
+                                ForEach(visibleTurns) { turn in
                                     AgentTurnView(
                                         turn: turn,
                                         agentGlyph: snap.agentGlyph,
@@ -1492,14 +1648,26 @@ struct AgentChatView: View {
                         }
                         .onAppear {
                             lastScrollViewportHeight = scrollGeo.size.height
+                            followLatest = vm.chatFollowLatest
                             isPinnedToBottom = true
                             showScrollToBottom = false
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                                 proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
                             }
                         }
+                        .onChange(of: vm.chatFollowLatest) { newVal in
+                            followLatest = newVal
+                            if newVal {
+                                isPinnedToBottom = true
+                                showScrollToBottom = false
+                                proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: store.selectedSessionPath) { _ in
+                            visibleTurnLimit = 16
+                        }
                         .onChange(of: liveScrollSignature(snap)) { _ in
-                            if isPinnedToBottom {
+                            if (followLatest || isPinnedToBottom) && !store.isLoadingEarlier {
                                 DispatchQueue.main.async {
                                     proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
                                 }
@@ -1563,6 +1731,22 @@ struct AgentChatView: View {
                 }
             }
         }
+    }
+
+    private func earlierHistoryLabel(startIdx: Int, snap: AgentConversationSnapshot) -> String {
+        let isZh = lang.resolvedCode == "zh-Hans"
+        if store.isLoadingEarlier {
+            return isZh ? "正在加载更早历史…" : "Loading earlier history…"
+        }
+        if startIdx > 0 {
+            let step = min(startIdx, 20)
+            return isZh ? "显示更早 \(step) 轮（共 \(startIdx) 轮）" : "Show \(step) earlier (\(startIdx) hidden)"
+        }
+        let mb = Double(snap.earlierBytes) / (1024.0 * 1024.0)
+        let sizeStr = mb >= 1.0
+            ? String(format: "%.1f MB", mb)
+            : "\(max(1, Int(snap.earlierBytes / 1024))) KB"
+        return isZh ? "加载更早对话历史（约 \(sizeStr)）" : "Load earlier history (~\(sizeStr))"
     }
 
     private func liveScrollSignature(_ snap: AgentConversationSnapshot) -> String {
@@ -3967,8 +4151,54 @@ final class TerminalAgentUsageCache: ObservableObject {
         }
     }
 
+    struct CachedSession {
+        let sessionId: String
+        let sessionPath: String
+        let agentKind: String
+        let cachedAt: Date
+    }
+
+    private var sessions: [String: CachedSession] = [:]
+    private var revs: [String: UInt64] = [:]
+
+    func cachedSession(hostId: String, blockId: String, agentKind: String, maxAge: TimeInterval = 30) -> CachedSession? {
+        let key = "\(hostId):\(blockId)"
+        guard let item = sessions[key],
+              item.agentKind == agentKind,
+              Date().timeIntervalSince(item.cachedAt) < maxAge
+        else { return nil }
+        return item
+    }
+
+    func setSession(sessionId: String, sessionPath: String, agentKind: String, hostId: String, blockId: String) {
+        guard !sessionPath.isEmpty else { return }
+        sessions["\(hostId):\(blockId)"] = CachedSession(
+            sessionId: sessionId,
+            sessionPath: sessionPath,
+            agentKind: agentKind,
+            cachedAt: Date()
+        )
+    }
+
+    func clearSession(hostId: String, blockId: String) {
+        let key = "\(hostId):\(blockId)"
+        sessions.removeValue(forKey: key)
+        revs.removeValue(forKey: key)
+    }
+
+    func rev(hostId: String, blockId: String) -> UInt64? {
+        revs["\(hostId):\(blockId)"]
+    }
+
+    func setRev(_ rev: UInt64, hostId: String, blockId: String) {
+        revs["\(hostId):\(blockId)"] = rev
+    }
+
     func clear(hostId: String, blockId: String) {
-        entries.removeValue(forKey: "\(hostId):\(blockId)")
+        let key = "\(hostId):\(blockId)"
+        entries.removeValue(forKey: key)
+        sessions.removeValue(forKey: key)
+        revs.removeValue(forKey: key)
     }
 }
 
@@ -4107,7 +4337,7 @@ struct TerminalAgentUsageBar: View {
             if prev && !nowWorking && isActive && pollEnabled {
                 Task {
                     try? await Task.sleep(nanoseconds: 900_000_000)
-                    await pollOnce()
+                    await pollOnce(forceDiscover: true)
                 }
             }
         }
@@ -4122,7 +4352,7 @@ struct TerminalAgentUsageBar: View {
             }
             await pollOnce()
             while !Task.isCancelled {
-                let delayNs: UInt64 = isWorking ? 2_200_000_000 : 5_500_000_000
+                let delayNs: UInt64 = isWorking ? 4_000_000_000 : 15_000_000_000
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { break }
                 await pollOnce()
@@ -4131,19 +4361,49 @@ struct TerminalAgentUsageBar: View {
     }
 
     @MainActor
-    private func pollOnce() async {
+    private func pollOnce(forceDiscover: Bool = false) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        if let snap = try? await RettyBridge.shared.fetchAgentChatSnapshot(
-            hostId: hostId,
-            blockId: blockId,
-            sessionId: nil,
-            sessionPath: nil,
-            agentKind: agentKind,
-            forceReload: false
-        ), let u = snap.usage, !u.isEmpty {
-            TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
+        let cached = forceDiscover
+            ? nil
+            : TerminalAgentUsageCache.shared.cachedSession(
+                hostId: hostId,
+                blockId: blockId,
+                agentKind: agentKind
+            )
+        let knownRev = forceDiscover
+            ? nil
+            : TerminalAgentUsageCache.shared.rev(hostId: hostId, blockId: blockId)
+        do {
+            guard let snap = try await RettyBridge.shared.fetchAgentChatSnapshotIfChanged(
+                hostId: hostId,
+                blockId: blockId,
+                sessionId: cached?.sessionId,
+                sessionPath: cached?.sessionPath,
+                agentKind: agentKind,
+                forceReload: false,
+                knownRev: knownRev
+            ) else {
+                return
+            }
+            if !snap.sessionPath.isEmpty {
+                TerminalAgentUsageCache.shared.setSession(
+                    sessionId: snap.sessionId,
+                    sessionPath: snap.sessionPath,
+                    agentKind: snap.agent,
+                    hostId: hostId,
+                    blockId: blockId
+                )
+            }
+            if let rev = snap.snapshotRev {
+                TerminalAgentUsageCache.shared.setRev(rev, hostId: hostId, blockId: blockId)
+            }
+            if let u = snap.usage, !u.isEmpty {
+                TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
+            }
+        } catch {
+            TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
         }
     }
 
@@ -4322,7 +4582,7 @@ struct TerminalAgentUsageHeaderPill: View {
             if prev && !nowWorking && isActive && pollEnabled {
                 Task {
                     try? await Task.sleep(nanoseconds: 900_000_000)
-                    await pollOnce()
+                    await pollOnce(forceDiscover: true)
                 }
             }
         }
@@ -4337,7 +4597,7 @@ struct TerminalAgentUsageHeaderPill: View {
             }
             await pollOnce()
             while !Task.isCancelled {
-                let delayNs: UInt64 = isWorking ? 2_200_000_000 : 5_500_000_000
+                let delayNs: UInt64 = isWorking ? 4_000_000_000 : 15_000_000_000
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { break }
                 await pollOnce()
@@ -4346,19 +4606,49 @@ struct TerminalAgentUsageHeaderPill: View {
     }
 
     @MainActor
-    private func pollOnce() async {
+    private func pollOnce(forceDiscover: Bool = false) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        if let snap = try? await RettyBridge.shared.fetchAgentChatSnapshot(
-            hostId: hostId,
-            blockId: blockId,
-            sessionId: nil,
-            sessionPath: nil,
-            agentKind: agentKind,
-            forceReload: false
-        ), let u = snap.usage, !u.isEmpty {
-            TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
+        let cached = forceDiscover
+            ? nil
+            : TerminalAgentUsageCache.shared.cachedSession(
+                hostId: hostId,
+                blockId: blockId,
+                agentKind: agentKind
+            )
+        let knownRev = forceDiscover
+            ? nil
+            : TerminalAgentUsageCache.shared.rev(hostId: hostId, blockId: blockId)
+        do {
+            guard let snap = try await RettyBridge.shared.fetchAgentChatSnapshotIfChanged(
+                hostId: hostId,
+                blockId: blockId,
+                sessionId: cached?.sessionId,
+                sessionPath: cached?.sessionPath,
+                agentKind: agentKind,
+                forceReload: false,
+                knownRev: knownRev
+            ) else {
+                return
+            }
+            if !snap.sessionPath.isEmpty {
+                TerminalAgentUsageCache.shared.setSession(
+                    sessionId: snap.sessionId,
+                    sessionPath: snap.sessionPath,
+                    agentKind: snap.agent,
+                    hostId: hostId,
+                    blockId: blockId
+                )
+            }
+            if let rev = snap.snapshotRev {
+                TerminalAgentUsageCache.shared.setRev(rev, hostId: hostId, blockId: blockId)
+            }
+            if let u = snap.usage, !u.isEmpty {
+                TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
+            }
+        } catch {
+            TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
         }
     }
 }

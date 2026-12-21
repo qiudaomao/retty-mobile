@@ -99,6 +99,7 @@ data class UiState(
     val smoothScrolling: Boolean = true,
     val copyOnSelect: Boolean = true,
     val autoSwitchAgentChat: Boolean = false,
+    val chatFollowLatest: Boolean = true,
     val terminalInputField: Boolean = false,
     val agentNotifications: Boolean = true,
     val fitWidthOnPhone: Boolean = true,
@@ -322,6 +323,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             smoothScrolling = prefs.getBoolean(KEY_SMOOTH_SCROLL, true),
             copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
             autoSwitchAgentChat = prefs.getBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, false),
+            chatFollowLatest = prefs.getBoolean(KEY_CHAT_FOLLOW_LATEST, true),
             terminalInputField = prefs.getBoolean(KEY_TERMINAL_INPUT_FIELD, false),
             agentNotifications = prefs.getBoolean(KEY_AGENT_NOTIFICATIONS, true),
             fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
@@ -571,6 +573,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoSwitchAgentChat(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, enabled).apply()
         _ui.update { it.copy(autoSwitchAgentChat = enabled) }
+    }
+
+    fun setChatFollowLatest(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHAT_FOLLOW_LATEST, enabled).apply()
+        _ui.update { it.copy(chatFollowLatest = enabled) }
     }
 
     fun setTerminalInputField(enabled: Boolean) {
@@ -2063,6 +2070,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_SMOOTH_SCROLL = "smooth_scrolling"
         private const val KEY_COPY_ON_SELECT = "copy_on_select"
         private const val KEY_AUTO_SWITCH_AGENT_CHAT = "auto_switch_agent_chat"
+        private const val KEY_CHAT_FOLLOW_LATEST = "chat_follow_latest"
         private const val KEY_TERMINAL_INPUT_FIELD = "terminal_input_field"
         private const val KEY_AGENT_NOTIFICATIONS = "agent_notifications"
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"

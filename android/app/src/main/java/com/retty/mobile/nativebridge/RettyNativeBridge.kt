@@ -218,14 +218,16 @@ object RettyNativeBridge {
         }
     }
 
-    suspend fun fetchAgentChatSnapshot(
+    suspend fun fetchAgentChatSnapshotIfChanged(
         hostId: String,
         blockId: String,
         sessionId: String? = null,
         sessionPath: String? = null,
         agentKind: String? = null,
         forceReload: Boolean = false,
-    ): Result<AgentConversationSnapshot> = runCatching {
+        knownRev: Long? = null,
+        loadEarlier: Boolean = false,
+    ): Result<AgentConversationSnapshot?> = runCatching {
         val payload = JSONObject()
             .put("type", "agent_chat_snapshot")
             .put("host_id", hostId)
@@ -234,10 +236,30 @@ object RettyNativeBridge {
         if (!sessionId.isNullOrBlank()) payload.put("session_id", sessionId)
         if (!sessionPath.isNullOrBlank()) payload.put("session_path", sessionPath)
         if (!agentKind.isNullOrBlank()) payload.put("agent_kind", agentKind)
+        if (loadEarlier) payload.put("load_earlier", true)
+        if (!forceReload && !loadEarlier && knownRev != null) payload.put("known_rev", knownRev)
         val valStr = dispatchIo(payload)
         if (valStr.isBlank()) error("Empty conversation response")
+        if (valStr.startsWith("{\"unchanged\":true")) return@runCatching null
         AgentConversationSnapshot.fromJsonString(valStr)
     }
+
+    suspend fun fetchAgentChatSnapshot(
+        hostId: String,
+        blockId: String,
+        sessionId: String? = null,
+        sessionPath: String? = null,
+        agentKind: String? = null,
+        forceReload: Boolean = false,
+    ): Result<AgentConversationSnapshot> = fetchAgentChatSnapshotIfChanged(
+        hostId = hostId,
+        blockId = blockId,
+        sessionId = sessionId,
+        sessionPath = sessionPath,
+        agentKind = agentKind,
+        forceReload = forceReload,
+        knownRev = null,
+    ).mapCatching { it ?: error("Unexpected unchanged conversation response") }
 
     suspend fun sendAgentChatPrompt(
         hostId: String,

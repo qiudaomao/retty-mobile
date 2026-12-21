@@ -1183,6 +1183,14 @@ fun SettingsBottomSheet(
                 )
                 SettingsDivider(theme)
                 SettingsToggleRow(
+                    title = L10n.tr("settings.chat_follow_latest", lang),
+                    subtitle = L10n.tr("settings.chat_follow_latest_sub", lang),
+                    checked = state.chatFollowLatest,
+                    theme = theme,
+                    onCheckedChange = { viewModel.setChatFollowLatest(it) },
+                )
+                SettingsDivider(theme)
+                SettingsToggleRow(
                     title = L10n.tr("settings.terminal_input_field", lang),
                     subtitle = L10n.tr("settings.terminal_input_field_sub", lang),
                     checked = state.terminalInputField,
