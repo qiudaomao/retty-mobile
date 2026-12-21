@@ -2207,11 +2207,15 @@ fun UpdateAvailableDialog(
                             .verticalScroll(rememberScrollState())
                             .padding(10.dp),
                     ) {
-                        Text(
-                            text = localizedNotes,
-                            color = rgbColor(theme.text),
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
+                        AgentMarkdownView(
+                            markdown = localizedNotes,
+                            theme = theme,
+                            lang = lang,
+                            compact = true,
+                            onCopy = { clip ->
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Retty", clip))
+                            },
                         )
                     }
                 }
@@ -2478,11 +2482,15 @@ fun RecentUpdatesSheet(
                                 }
                             }
                             if (localized.isNotBlank()) {
-                                Text(
-                                    text = localized,
-                                    color = rgbColor(theme.textDim),
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
+                                AgentMarkdownView(
+                                    markdown = localized,
+                                    theme = theme,
+                                    lang = lang,
+                                    compact = true,
+                                    onCopy = { clip ->
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Retty", clip))
+                                    },
                                 )
                             }
                         }

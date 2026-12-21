@@ -34,8 +34,8 @@ android {
         applicationId = "com.retty.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.1.29"
+        versionCode = 25
+        versionName = "0.1.30"
         manifestPlaceholders["appLabel"] = "Retty"
 
         ndk {

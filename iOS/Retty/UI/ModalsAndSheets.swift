@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct JumpHopDraft: Identifiable, Equatable {
     let id = UUID()
@@ -1182,11 +1183,14 @@ private struct RecentUpdatesView: View {
                                     }
                                 }
                                 if !localized.isEmpty {
-                                    Text(localized)
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(Color(rgb: theme.textDim))
-                                        .textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    AgentMarkdownView(
+                                        markdown: localized,
+                                        theme: theme,
+                                        lang: lang,
+                                        compact: true,
+                                        onCopy: { UIPasteboard.general.string = $0 }
+                                    )
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
                             .padding(14)

@@ -1627,8 +1627,8 @@ fun AgentChatView(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .shadow(5.dp, CircleShape)
+                                .size(36.dp)
+                                .shadow(6.dp, CircleShape)
                                 .clip(CircleShape)
                                 .background(
                                     if (followLatest) {
@@ -1659,7 +1659,7 @@ fun AgentChatView(
                                 imageVector = Icons.Rounded.VerticalAlignBottom,
                                 contentDescription = L10n.tr("settings.chat_follow_latest", lang),
                                 tint = if (followLatest) rgbColor(theme.accent) else rgbColor(theme.textDim),
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
 
@@ -2114,93 +2114,35 @@ fun AgentChatView(
                 }
             }
 
-            // Top row inside composer card: multiline input + top-right circular ctx progress ring
-            Row(
+            // Top row inside composer card: full-width multiline input
+            BasicTextField(
+                value = draftText,
+                onValueChange = { draftText = it },
+                maxLines = 6,
+                textStyle = TextStyle(
+                    color = rgbColor(theme.text),
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                ),
+                cursorBrush = SolidColor(rgbColor(theme.accent)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                BasicTextField(
-                    value = draftText,
-                    onValueChange = { draftText = it },
-                    maxLines = 6,
-                    textStyle = TextStyle(
-                        color = rgbColor(theme.text),
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
-                    ),
-                    cursorBrush = SolidColor(rgbColor(theme.accent)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 36.dp)
-                        .onFocusChanged { composerFocused = it.isFocused },
-                    decorationBox = { inner ->
-                        if (draftText.isEmpty()) {
-                            Text(
-                                text = L10n.fmt("chat.message_agent_placeholder", lang, activeAgentName),
-                                color = rgbColor(theme.textFaint),
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        inner()
-                    },
-                )
-
-                val ctxPct = usageSummary?.contextPercent
-                if (ctxPct != null) {
-                    val clampedPct = ctxPct.coerceIn(0, 100)
-                    val ringColor = when {
-                        clampedPct >= 90 -> rgbColor(theme.error)
-                        clampedPct >= 70 -> rgbColor(theme.blocked)
-                        else -> rgbColor(theme.online)
-                    }
-                    val trackColor = if (theme.dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                val toks = usageSummary.contextTokens
-                                val win = usageSummary.contextWindow ?: 0L
-                                val detail = when {
-                                    toks > 0L && win > 0L ->
-                                        "ctx $clampedPct% (${formatCompactTokensKt(toks)} / ${formatCompactTokensKt(win)})"
-                                    toks > 0L ->
-                                        "ctx $clampedPct% (${formatCompactTokensKt(toks)})"
-                                    else -> "ctx $clampedPct%"
-                                }
-                                onToast(detail)
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Canvas(modifier = Modifier.size(22.dp)) {
-                            val strokePx = 2.2.dp.toPx()
-                            drawCircle(
-                                color = trackColor,
-                                style = Stroke(width = strokePx),
-                            )
-                            drawArc(
-                                color = ringColor,
-                                startAngle = -90f,
-                                sweepAngle = 360f * (clampedPct.coerceAtLeast(2) / 100f),
-                                useCenter = false,
-                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                            )
-                        }
+                    .heightIn(min = 36.dp)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .onFocusChanged { composerFocused = it.isFocused },
+                decorationBox = { inner ->
+                    if (draftText.isEmpty()) {
                         Text(
-                            text = "$clampedPct",
-                            color = rgbColor(theme.textDim),
-                            fontSize = if (clampedPct >= 100) 6.5.sp else 7.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = L10n.fmt("chat.message_agent_placeholder", lang, activeAgentName),
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 15.sp,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                }
-            }
+                    inner()
+                },
+            )
 
             // Bottom toolbar inside composer card:
             // Left: + (attach/session), Inline VT, Mode pill; Right: Model, Thinking, Keyboard hide, Send/Stop
@@ -2410,32 +2352,85 @@ fun AgentChatView(
 
                 Spacer(Modifier.weight(1f))
 
-                // Model selector pill -> opens inline `/model` picker
+                // Model selector pill with leading circular ctx progress ring
+                val modelCtxPct = usageSummary?.contextPercent
                 Row(
                     modifier = Modifier
-                        .widthIn(max = 136.dp)
+                        .widthIn(max = 152.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f))
-                        .clickable { openInteractiveSlash(modelCmd) }
-                        .padding(horizontal = 6.dp, vertical = 3.5.dp),
+                        .background(if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = modelText ?: if (isZh) "模型" else "Model",
-                        color = rgbColor(theme.textDim),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = rgbColor(theme.textFaint),
-                        modifier = Modifier.size(12.dp),
-                    )
+                    if (modelCtxPct != null) {
+                        val clampedPct = modelCtxPct.coerceIn(0, 100)
+                        val ringColor = when {
+                            clampedPct >= 90 -> rgbColor(theme.error)
+                            clampedPct >= 70 -> rgbColor(theme.blocked)
+                            else -> rgbColor(theme.online)
+                        }
+                        val trackColor = if (theme.dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    val toks = usageSummary.contextTokens
+                                    val win = usageSummary.contextWindow ?: 0L
+                                    val detail = when {
+                                        toks > 0L && win > 0L ->
+                                            "ctx $clampedPct% (${formatCompactTokensKt(toks)} / ${formatCompactTokensKt(win)})"
+                                        toks > 0L ->
+                                            "ctx $clampedPct% (${formatCompactTokensKt(toks)})"
+                                        else -> "ctx $clampedPct%"
+                                    }
+                                    onToast(detail)
+                                }
+                                .padding(start = 5.5.dp, end = 2.5.dp, top = 3.5.dp, bottom = 3.5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(modifier = Modifier.size(11.dp)) {
+                                val strokePx = 1.6.dp.toPx()
+                                drawCircle(
+                                    color = trackColor,
+                                    style = Stroke(width = strokePx),
+                                )
+                                drawArc(
+                                    color = ringColor,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * (clampedPct.coerceAtLeast(2) / 100f),
+                                    useCenter = false,
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clickable { openInteractiveSlash(modelCmd) }
+                            .padding(
+                                start = if (modelCtxPct != null) 2.dp else 6.dp,
+                                end = 6.dp,
+                                top = 3.5.dp,
+                                bottom = 3.5.dp,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = modelText ?: if (isZh) "模型" else "Model",
+                            color = rgbColor(theme.textDim),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = rgbColor(theme.textFaint),
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
                 }
 
                 // Thinking / Effort pill
@@ -3296,58 +3291,68 @@ private sealed class MdBlock {
 }
 
 @Composable
-private fun AgentMarkdownView(
+internal fun AgentMarkdownView(
     markdown: String,
     theme: ThemePalette,
     lang: AppLanguage,
     onCopy: (String) -> Unit,
+    compact: Boolean = false,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val codeBg = if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
     val accent = rgbColor(theme.accent)
 
     SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
             blocks.forEach { block ->
                 when (block) {
                     is MdBlock.Heading -> {
                         Text(
                             text = parseInlineMarkdown(block.text, codeBg, accent),
                             color = rgbColor(theme.text),
-                            fontSize = when (block.level) {
-                                1 -> 19.sp
-                                2 -> 17.sp
-                                3 -> 15.5.sp
-                                else -> 14.5.sp
+                            fontSize = if (compact) {
+                                when (block.level) {
+                                    1 -> 15.sp
+                                    2 -> 14.sp
+                                    3 -> 13.sp
+                                    else -> 12.5.sp
+                                }
+                            } else {
+                                when (block.level) {
+                                    1 -> 19.sp
+                                    2 -> 17.sp
+                                    3 -> 15.5.sp
+                                    else -> 14.5.sp
+                                }
                             },
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
+                            modifier = Modifier.padding(top = if (block.level <= 2) (if (compact) 2.dp else 4.dp) else (if (compact) 1.dp else 2.dp)),
                         )
                     }
                     is MdBlock.Paragraph -> {
                         Text(
                             text = parseInlineMarkdown(block.text, codeBg, accent),
-                            color = rgbColor(theme.text),
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
+                            color = if (compact) rgbColor(theme.textDim) else rgbColor(theme.text),
+                            fontSize = if (compact) 12.5.sp else 15.sp,
+                            lineHeight = if (compact) 18.sp else 22.sp,
                         )
                     }
                     is MdBlock.Bullet -> {
                         Row(
-                            modifier = Modifier.padding(start = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.padding(start = if (compact) 2.dp else 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 7.dp),
                         ) {
                             Text(
                                 text = block.marker,
                                 color = rgbColor(theme.textDim),
-                                fontSize = 14.sp,
+                                fontSize = if (compact) 12.sp else 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = parseInlineMarkdown(block.text, codeBg, accent),
-                                color = rgbColor(theme.text),
-                                fontSize = 14.5.sp,
-                                lineHeight = 21.sp,
+                                color = if (compact) rgbColor(theme.textDim) else rgbColor(theme.text),
+                                fontSize = if (compact) 12.5.sp else 14.5.sp,
+                                lineHeight = if (compact) 18.sp else 21.sp,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -3355,7 +3360,7 @@ private fun AgentMarkdownView(
                     is MdBlock.Quote -> {
                         Row(
                             modifier = Modifier.height(IntrinsicSize.Min).padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
                         ) {
                             Box(
                                 modifier = Modifier
@@ -3367,8 +3372,8 @@ private fun AgentMarkdownView(
                             Text(
                                 text = parseInlineMarkdown(block.text, codeBg, accent),
                                 color = rgbColor(theme.textDim),
-                                fontSize = 14.5.sp,
-                                lineHeight = 20.sp,
+                                fontSize = if (compact) 12.sp else 14.5.sp,
+                                lineHeight = if (compact) 17.5.sp else 20.sp,
                             )
                         }
                     }
@@ -4303,9 +4308,21 @@ private fun AgentUsageFooterStrip(
     val supportsSlashUsage = agentKey == "agy" || agentKey == "claude" || agentKey == "codex"
     if (!hasForegroundAgent || (!hasUsageMetrics && !supportsSlashUsage)) return
 
+    val ctxPct = usage?.contextPercent
     val ctxTokens = usage?.contextTokens ?: 0L
     val ctxWin = usage?.contextWindow ?: 0L
     val costText = usage?.costLabel?.trim()?.takeIf { it.isNotEmpty() && it != "$0.00" }
+    val ctxSummaryText = when {
+        ctxPct != null && ctxTokens > 0L && ctxWin > 0L ->
+            "$ctxPct% · ${formatCompactTokensKt(ctxTokens)}/${formatCompactTokensKt(ctxWin)}"
+        ctxPct != null && ctxTokens > 0L ->
+            "$ctxPct% · ${formatCompactTokensKt(ctxTokens)}"
+        ctxPct != null -> "ctx $ctxPct%"
+        ctxTokens > 0L && ctxWin > 0L ->
+            "${formatCompactTokensKt(ctxTokens)}/${formatCompactTokensKt(ctxWin)}"
+        ctxTokens > 0L -> "${formatCompactTokensKt(ctxTokens)} tok"
+        else -> null
+    }
 
     Row(
         modifier = Modifier
@@ -4346,13 +4363,9 @@ private fun AgentUsageFooterStrip(
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
             }
-            if (ctxTokens > 0L) {
+            if (ctxSummaryText != null) {
                 Text(
-                    text = if (ctxWin > 0L) {
-                        "${formatCompactTokensKt(ctxTokens)} / ${formatCompactTokensKt(ctxWin)}"
-                    } else {
-                        "${formatCompactTokensKt(ctxTokens)} tok"
-                    },
+                    text = ctxSummaryText,
                     color = rgbColor(theme.textDim),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 9.5.sp,

@@ -820,9 +820,9 @@ struct AgentChatView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.down.to.line")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(followLatest ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .background(
                                 Circle()
                                     .fill(
@@ -836,7 +836,7 @@ struct AgentChatView: View {
                                             lineWidth: 0.8
                                         )
                                     )
-                                    .shadow(color: .black.opacity(theme.dark ? 0.30 : 0.10), radius: 6, y: 2)
+                                    .shadow(color: .black.opacity(theme.dark ? 0.35 : 0.12), radius: 8, y: 3)
                             )
                     }
                     .buttonStyle(.plain)
@@ -2267,61 +2267,15 @@ struct AgentChatView: View {
                 .padding(.top, 2)
             }
 
-                // Top row inside composer card: multiline input + top-right circular ctx progress ring
-                HStack(alignment: .top, spacing: 6) {
-                    TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
-                        .font(.system(size: 15.5))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .lineLimit(1...6)
-                        .focused($composerFocused)
-                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
-
-                    if let ctxPct = usage?.contextPercent {
-                        let clampedPct = max(0, min(100, ctxPct))
-                        let ringColor: Color = clampedPct >= 90
-                            ? Color(rgb: theme.error)
-                            : (clampedPct >= 70 ? Color(rgb: theme.blocked) : Color(rgb: theme.online))
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            let toks = usage?.contextTokens ?? 0
-                            let win = usage?.contextWindow ?? 0
-                            let detail: String
-                            if toks > 0 && win > 0 {
-                                detail = "ctx \(clampedPct)% (\(formatCompactTokens(toks)) / \(formatCompactTokens(win)))"
-                            } else if toks > 0 {
-                                detail = "ctx \(clampedPct)% (\(formatCompactTokens(toks)))"
-                            } else {
-                                detail = "ctx \(clampedPct)%"
-                            }
-                            onToast(detail)
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .stroke(
-                                        theme.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
-                                        lineWidth: 2.3
-                                    )
-                                    .frame(width: 22, height: 22)
-                                Circle()
-                                    .trim(from: 0, to: CGFloat(max(2, clampedPct)) / 100.0)
-                                    .stroke(
-                                        ringColor,
-                                        style: StrokeStyle(lineWidth: 2.3, lineCap: .round)
-                                    )
-                                    .rotationEffect(.degrees(-90))
-                                    .frame(width: 22, height: 22)
-                                Text("\(clampedPct)")
-                                    .font(.system(size: clampedPct >= 100 ? 6.5 : 7.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(Color(rgb: theme.textDim))
-                            }
-                            .frame(width: 26, height: 26)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Context \(clampedPct)%")
-                    }
-                }
-                .padding(.top, 2)
-                .padding(.horizontal, 4)
+                // Top row inside composer card: full-width multiline input
+                TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
+                    .font(.system(size: 15.5))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .lineLimit(1...6)
+                    .focused($composerFocused)
+                    .frame(minHeight: 34, alignment: .topLeading)
+                    .padding(.top, 2)
+                    .padding(.horizontal, 4)
 
                 // Bottom toolbar inside composer card:
                 // Left: + (attach/session), Inline VT, Mode pill; Right: Model, Thinking, Keyboard hide, Send/Stop
@@ -2445,30 +2399,78 @@ struct AgentChatView: View {
 
                     Spacer(minLength: 4)
 
-                    // Model selector pill -> opens inline `/model` picker
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        openInteractiveSlash(modelCmd)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(modelText ?? (isZh ? "模型" : "Model"))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color(rgb: theme.textDim))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(Color(rgb: theme.textFaint))
+                    // Model selector pill with leading circular ctx progress ring
+                    HStack(spacing: 0) {
+                        if let ctxPct = usage?.contextPercent {
+                            let clampedPct = max(0, min(100, ctxPct))
+                            let ringColor: Color = clampedPct >= 90
+                                ? Color(rgb: theme.error)
+                                : (clampedPct >= 70 ? Color(rgb: theme.blocked) : Color(rgb: theme.online))
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                let toks = usage?.contextTokens ?? 0
+                                let win = usage?.contextWindow ?? 0
+                                let detail: String
+                                if toks > 0 && win > 0 {
+                                    detail = "ctx \(clampedPct)% (\(formatCompactTokens(toks)) / \(formatCompactTokens(win)))"
+                                } else if toks > 0 {
+                                    detail = "ctx \(clampedPct)% (\(formatCompactTokens(toks)))"
+                                } else {
+                                    detail = "ctx \(clampedPct)%"
+                                }
+                                onToast(detail)
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .stroke(
+                                            theme.dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12),
+                                            lineWidth: 1.6
+                                        )
+                                        .frame(width: 11, height: 11)
+                                    Circle()
+                                        .trim(from: 0, to: CGFloat(max(2, clampedPct)) / 100.0)
+                                        .stroke(
+                                            ringColor,
+                                            style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
+                                        )
+                                        .rotationEffect(.degrees(-90))
+                                        .frame(width: 11, height: 11)
+                                }
+                                .padding(.leading, 5.5)
+                                .padding(.trailing, 2.5)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Context \(clampedPct)%")
                         }
-                        .frame(maxWidth: horizontalSizeClass == .compact ? 116 : 170)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                .fill(theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
-                        )
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            openInteractiveSlash(modelCmd)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(modelText ?? (isZh ? "模型" : "Model"))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                            }
+                            .padding(.leading, usage?.contextPercent != nil ? 2 : 6.5)
+                            .padding(.trailing, 6.5)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: horizontalSizeClass == .compact ? 124 : 178)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .fill(theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
+                    )
 
                     // Thinking / Effort level pill
                     if activeAgentKey == "claude" || activeAgentKey == "hermes" {
@@ -2964,9 +2966,35 @@ struct AgentChatView: View {
                         )
                     }
                 } label: {
+                    let ctxPct = usage?.contextPercent
                     let toks = usage?.contextTokens ?? 0
                     let win = usage?.contextWindow ?? 0
                     let costText = usage?.costLabel.flatMap { (!$0.isEmpty && $0 != "$0.00") ? $0 : nil }
+                    let fullCtxLabel: String? = {
+                        if let pct = ctxPct {
+                            if toks > 0 && win > 0 {
+                                return "\(pct)% · \(formatCompactTokens(toks))/\(formatCompactTokens(win))"
+                            } else if toks > 0 {
+                                return "\(pct)% · \(formatCompactTokens(toks))"
+                            }
+                            return "ctx \(pct)%"
+                        } else if toks > 0 {
+                            return win > 0
+                                ? "\(formatCompactTokens(toks))/\(formatCompactTokens(win))"
+                                : "\(formatCompactTokens(toks)) tok"
+                        }
+                        return nil
+                    }()
+                    let compactCtxLabel: String? = {
+                        if let pct = ctxPct {
+                            return toks > 0 ? "\(pct)% \(formatCompactTokens(toks))" : "ctx \(pct)%"
+                        } else if toks > 0 {
+                            return win > 0
+                                ? "\(formatCompactTokens(toks))/\(formatCompactTokens(win))"
+                                : "\(formatCompactTokens(toks)) tok"
+                        }
+                        return nil
+                    }()
                     let fullLeftInfo = HStack(spacing: 6) {
                         if let plan = usage?.planLabel {
                             Text(plan)
@@ -2979,10 +3007,8 @@ struct AgentChatView: View {
                                         .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
                                 )
                         }
-                        if toks > 0 {
-                            Text(win > 0
-                                 ? "\(formatCompactTokens(toks)) / \(formatCompactTokens(win))"
-                                 : "\(formatCompactTokens(toks)) tok")
+                        if let ctxText = fullCtxLabel {
+                            Text(ctxText)
                                 .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                 .foregroundStyle(Color(rgb: theme.textDim))
                                 .lineLimit(1)
@@ -3006,10 +3032,8 @@ struct AgentChatView: View {
                                         .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
                                 )
                         }
-                        if toks > 0 {
-                            Text(win > 0
-                                 ? "\(formatCompactTokens(toks))/\(formatCompactTokens(win))"
-                                 : "\(formatCompactTokens(toks)) tok")
+                        if let ctxText = compactCtxLabel {
+                            Text(ctxText)
                                 .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                 .foregroundStyle(Color(rgb: theme.textDim))
                                 .lineLimit(1)
@@ -4082,54 +4106,57 @@ private enum MarkdownBlock: Identifiable {
     }
 }
 
-private struct AgentMarkdownView: View {
+struct AgentMarkdownView: View {
     let markdown: String
     let theme: ThemePalette
     let lang: AppLanguage
+    var compact: Bool = false
     let onCopy: (String) -> Void
 
     var body: some View {
         let blocks = parseBlocks(markdown)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
                     inlineMarkdownText(text)
                         .font(.system(
-                            size: level == 1 ? 19 : (level == 2 ? 17 : (level == 3 ? 15.5 : 14.5)),
+                            size: compact
+                                ? (level == 1 ? 15 : (level == 2 ? 14 : (level == 3 ? 13 : 12.5)))
+                                : (level == 1 ? 19 : (level == 2 ? 17 : (level == 3 ? 15.5 : 14.5))),
                             weight: .bold
                         ))
                         .foregroundStyle(Color(rgb: theme.text))
-                        .padding(.top, level <= 2 ? 4 : 2)
+                        .padding(.top, level <= 2 ? (compact ? 2 : 4) : (compact ? 1 : 2))
                         .textSelection(.enabled)
 
                 case .paragraph(_, let text):
                     inlineMarkdownText(text)
-                        .font(.system(size: 15.5))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .lineSpacing(3)
+                        .font(.system(size: compact ? 12.5 : 15.5))
+                        .foregroundStyle(compact ? Color(rgb: theme.textDim) : Color(rgb: theme.text))
+                        .lineSpacing(compact ? 2.5 : 3)
                         .textSelection(.enabled)
 
                 case .bullet(_, let marker, let text):
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: compact ? 6 : 7) {
                         Text(marker)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: compact ? 12 : 14, weight: .semibold))
                             .foregroundStyle(Color(rgb: theme.textDim))
                         inlineMarkdownText(text)
-                            .font(.system(size: 15))
-                            .foregroundStyle(Color(rgb: theme.text))
-                            .lineSpacing(2.5)
+                            .font(.system(size: compact ? 12.5 : 15))
+                            .foregroundStyle(compact ? Color(rgb: theme.textDim) : Color(rgb: theme.text))
+                            .lineSpacing(compact ? 2 : 2.5)
                             .textSelection(.enabled)
                     }
-                    .padding(.leading, 4)
+                    .padding(.leading, compact ? 2 : 4)
 
                 case .quote(_, let text):
-                    HStack(spacing: 10) {
+                    HStack(spacing: compact ? 8 : 10) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(Color(rgb: theme.accent).opacity(0.65))
                             .frame(width: 3)
                         inlineMarkdownText(text)
-                            .font(.system(size: 14.5))
+                            .font(.system(size: compact ? 12 : 14.5))
                             .foregroundStyle(Color(rgb: theme.textDim))
                             .textSelection(.enabled)
                     }
@@ -4139,7 +4166,7 @@ private struct AgentMarkdownView: View {
                     Rectangle()
                         .fill(Color(rgb: theme.borderSubtle))
                         .frame(height: 0.8)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, compact ? 2 : 4)
 
                 case .table(_, let tableData):
                     markdownTableView(tableData)
@@ -4148,7 +4175,7 @@ private struct AgentMarkdownView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
                             Text(language.isEmpty ? "code" : language)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: compact ? 10 : 11, weight: .semibold))
                                 .foregroundStyle(Color(rgb: theme.textFaint))
                             Spacer()
                             Button {
@@ -4156,26 +4183,26 @@ private struct AgentMarkdownView: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "doc.on.doc")
-                                        .font(.system(size: 11))
+                                        .font(.system(size: compact ? 10 : 11))
                                     Text(L10n.tr("common.copy", lang: lang))
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.system(size: compact ? 10 : 11, weight: .medium))
                                 }
                                 .foregroundStyle(Color(rgb: theme.textDim))
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, compact ? 10 : 12)
+                        .padding(.vertical, compact ? 5 : 7)
                         .background(
                             theme.dark ? Color.white.opacity(0.05) : Color.black.opacity(0.04)
                         )
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             Text(content)
-                                .font(.custom("JetBrainsMono-Regular", size: 12.5))
+                                .font(.custom("JetBrainsMono-Regular", size: compact ? 11 : 12.5))
                                 .foregroundStyle(Color(rgb: theme.text))
                                 .textSelection(.enabled)
-                                .padding(12)
+                                .padding(compact ? 10 : 12)
                         }
                     }
                     .background(
