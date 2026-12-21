@@ -212,15 +212,44 @@ final class RettyViewModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(liveActivitiesEnabled, forKey: "retty.liveActivitiesEnabled")
             if !liveActivitiesEnabled {
-                AgentLiveActivityManager.shared.endAll(immediate: true)
+                AgentLiveActivityManager.shared.endAll(immediate: true, clearDoneHistory: true)
             } else {
                 AgentLiveActivityManager.shared.sync(
                     hosts: workspace.hosts,
                     enabled: true,
+                    allowedStates: liveActivityStates,
                     isForeground: !isInBackground
                 )
             }
             pushPreferencesToICloudIfNeeded()
+        }
+    }
+    @Published var liveActivityStates: Set<LiveActivityStatus> = {
+        guard let raw = UserDefaults.standard.stringArray(forKey: "retty.liveActivityStates") else {
+            return LiveActivityStatus.defaultSelection
+        }
+        return Set(raw.compactMap(LiveActivityStatus.init(rawValue:)))
+    }() {
+        didSet {
+            UserDefaults.standard.set(liveActivityStates.map(\.rawValue).sorted(), forKey: "retty.liveActivityStates")
+            if !oldValue.contains(.done) && liveActivityStates.contains(.done) {
+                AgentLiveActivityManager.shared.resetDoneTracking()
+            }
+            AgentLiveActivityManager.shared.sync(
+                hosts: workspace.hosts,
+                enabled: liveActivitiesEnabled,
+                allowedStates: liveActivityStates,
+                isForeground: !isInBackground
+            )
+            pushPreferencesToICloudIfNeeded()
+        }
+    }
+
+    func toggleLiveActivityStatus(_ status: LiveActivityStatus) {
+        if liveActivityStates.contains(status) {
+            liveActivityStates.remove(status)
+        } else {
+            liveActivityStates.insert(status)
         }
     }
     private var seededAgentHosts: Set<String> = []
@@ -660,6 +689,7 @@ final class RettyViewModel: ObservableObject {
         AgentLiveActivityManager.shared.sync(
             hosts: ws.hosts,
             enabled: liveActivitiesEnabled,
+            allowedStates: liveActivityStates,
             isForeground: !isInBackground
         )
 
@@ -1552,6 +1582,7 @@ final class RettyViewModel: ObservableObject {
         AgentLiveActivityManager.shared.sync(
             hosts: workspace.hosts,
             enabled: liveActivitiesEnabled,
+            allowedStates: liveActivityStates,
             isForeground: true
         )
         guard let entered = backgroundEnteredAt else {
@@ -2019,6 +2050,7 @@ final class RettyViewModel: ObservableObject {
             terminalInputField: terminalInputField,
             agentNotifications: agentNotifications,
             liveActivitiesEnabled: liveActivitiesEnabled,
+            liveActivityStates: liveActivityStates.map(\.rawValue).sorted(),
             fitWidthOnPhone: fitWidthOnPhone,
             paneIconCutout: paneIconCutout,
             verticalTabs: existingCloud?.verticalTabs ?? verticalTabs,
@@ -2198,6 +2230,9 @@ final class RettyViewModel: ObservableObject {
                 }
                 if let la = cp.liveActivitiesEnabled {
                     liveActivitiesEnabled = la
+                }
+                if let las = cp.liveActivityStates {
+                    liveActivityStates = Set(las.compactMap(LiveActivityStatus.init(rawValue:)))
                 }
                 fitWidthOnPhone = cp.fitWidthOnPhone
                 paneIconCutout = cp.paneIconCutout

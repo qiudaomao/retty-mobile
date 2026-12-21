@@ -239,7 +239,13 @@
 "settings.agent_notifications" = "Agent 状态通知";
 "settings.agent_notifications_sub" = "当 AI Agent 任务完成或等待审批时发送本地通知";
 "settings.live_activities" = "实时活动 (灵动岛)";
-"settings.live_activities_sub" = "在锁屏和灵动岛实时显示运行中或待审批的 Agent";
+"settings.live_activities_sub" = "在锁屏和灵动岛实时显示所选状态的 Agent";
+"settings.live_activities_states" = "灵动岛显示状态";
+"settings.live_activities_states_none" = "至少选择一项状态后才会显示灵动岛";
+"settings.live_activities_state_working" = "运行中";
+"settings.live_activities_state_blocked" = "等待审批";
+"settings.live_activities_state_error" = "出错";
+"settings.live_activities_state_done" = "已完成";
 "notify.agent_blocked_title" = "%@ · 等待审批";
 "notify.agent_done_title" = "%@ · 已完成";
 "notify.agent_error_title" = "%@ · 出错";

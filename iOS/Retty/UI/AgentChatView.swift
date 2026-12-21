@@ -6,11 +6,34 @@ import UniformTypeIdentifiers
 
 // MARK: - Per-Pane Agent Chat State Controller
 
-/// Finds the enclosing SwiftUI `UIScrollView` and shifts `contentOffset.y` by exact
-/// viewport height deltas (`oldHeight - newHeight`) whenever the keyboard pops up/down or
-/// the composer grows, keeping the exact visible bottom content anchored right above the keyboard.
+/// Imperative controller bridged to the enclosing SwiftUI `UIScrollView` so we can:
+/// 1) Preserve exact bottom content offset on keyboard resize,
+/// 2) Anchor the exact scroll pixel with zero flicker when earlier turns are prepended at the top,
+/// 3) Automatically trigger lazy loading when the user scrolls near the top edge.
+private final class ChatScrollController: ObservableObject {
+    weak var scrollView: UIScrollView?
+    var pendingPrependAnchor: (oldContentHeight: CGFloat, oldOffsetY: CGFloat, armedAt: CFTimeInterval)? = nil
+    var isInitialScrollReady: Bool = false
+    var isKeyboardAnimating: Bool = false
+    var lastOffsetY: CGFloat = 0
+    var lastAutoTriggerTime: CFTimeInterval = 0
+
+    func capturePrependAnchor() {
+        guard let sv = scrollView else { return }
+        pendingPrependAnchor = (sv.contentSize.height, sv.contentOffset.y, CACurrentMediaTime())
+    }
+}
+
+/// Finds the enclosing SwiftUI `UIScrollView` and coordinates keyboard height preservation,
+/// zero-flicker prepend scroll anchoring, active upward-scroll auto-follow pause, and scroll-near-top lazy loading triggers.
 private struct ScrollViewBottomDeltaPreserver: UIViewRepresentable {
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    let controller: ChatScrollController
+    let onUserScrollUp: () -> Void
+    let onReachTop: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller, onUserScrollUp: onUserScrollUp, onReachTop: onReachTop)
+    }
 
     func makeUIView(context: Context) -> UIView {
         let v = UIView(frame: .zero)
@@ -20,23 +43,47 @@ private struct ScrollViewBottomDeltaPreserver: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.controller = controller
+        context.coordinator.onUserScrollUp = onUserScrollUp
+        context.coordinator.onReachTop = onReachTop
         DispatchQueue.main.async {
             context.coordinator.attachIfNeeded(from: uiView)
         }
     }
 
     final class Coordinator: NSObject {
+        var controller: ChatScrollController
+        var onUserScrollUp: () -> Void
+        var onReachTop: () -> Void
         private weak var scrollView: UIScrollView?
         private var boundsObs: NSKeyValueObservation?
+        private var contentSizeObs: NSKeyValueObservation?
+        private var contentOffsetObs: NSKeyValueObservation?
         private var lastHeight: CGFloat = 0
 
+        init(
+            controller: ChatScrollController,
+            onUserScrollUp: @escaping () -> Void,
+            onReachTop: @escaping () -> Void
+        ) {
+            self.controller = controller
+            self.onUserScrollUp = onUserScrollUp
+            self.onReachTop = onReachTop
+        }
+
         func attachIfNeeded(from view: UIView) {
-            guard scrollView == nil else { return }
+            guard scrollView == nil else {
+                controller.scrollView = scrollView
+                return
+            }
             var cur: UIView? = view.superview
             while let c = cur {
                 if let sv = c as? UIScrollView {
                     scrollView = sv
+                    controller.scrollView = sv
                     lastHeight = sv.bounds.height
+                    controller.lastOffsetY = sv.contentOffset.y
+
                     boundsObs = sv.observe(\.bounds, options: [.old, .new]) { [weak self] sv, change in
                         guard let self else { return }
                         let oldH = change.oldValue?.height ?? self.lastHeight
@@ -54,6 +101,66 @@ private struct ScrollViewBottomDeltaPreserver: UIViewRepresentable {
                             sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: false)
                         }
                     }
+
+                    contentSizeObs = sv.observe(\.contentSize, options: [.new]) { [weak self] sv, _ in
+                        guard let self else { return }
+                        guard let anchor = self.controller.pendingPrependAnchor else { return }
+                        let now = CACurrentMediaTime()
+                        if now - anchor.armedAt > 1.2 {
+                            self.controller.pendingPrependAnchor = nil
+                            return
+                        }
+                        let newH = sv.contentSize.height
+                        let delta = newH - anchor.oldContentHeight
+                        guard delta > 8.0 else { return }
+                        let insets = sv.adjustedContentInset
+                        let minY = -insets.top
+                        let maxY = max(minY, newH + insets.bottom - sv.bounds.height)
+                        let targetY = min(maxY, max(minY, anchor.oldOffsetY + delta))
+                        self.controller.pendingPrependAnchor = nil
+                        self.controller.lastOffsetY = targetY
+                        if abs(targetY - sv.contentOffset.y) > 0.5 {
+                            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: false)
+                        }
+                    }
+
+                    contentOffsetObs = sv.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+                        guard let self else { return }
+                        let curY = sv.contentOffset.y
+                        let prevY = self.controller.lastOffsetY
+                        self.controller.lastOffsetY = curY
+
+                        // Immediately pause auto-follow whenever the user actively drags upward
+                        if sv.isDragging,
+                           !self.controller.isKeyboardAnimating,
+                           self.controller.pendingPrependAnchor == nil,
+                           sv.contentSize.height > sv.bounds.height + 20,
+                           curY < prevY - 1.5
+                        {
+                            DispatchQueue.main.async { [weak self] in
+                                self?.onUserScrollUp()
+                            }
+                        }
+
+                        guard self.controller.isInitialScrollReady,
+                              self.controller.pendingPrependAnchor == nil,
+                              !self.controller.isKeyboardAnimating,
+                              (sv.isDragging || sv.isDecelerating),
+                              sv.contentSize.height > sv.bounds.height + 60
+                        else { return }
+
+                        let distFromTop = curY + sv.adjustedContentInset.top
+                        guard distFromTop <= 240,
+                              (curY < prevY - 0.5 || distFromTop <= 32)
+                        else { return }
+
+                        let now = CACurrentMediaTime()
+                        guard now - self.controller.lastAutoTriggerTime >= 0.45 else { return }
+                        self.controller.lastAutoTriggerTime = now
+                        DispatchQueue.main.async { [weak self] in
+                            self?.onReachTop()
+                        }
+                    }
                     break
                 }
                 cur = c.superview
@@ -62,6 +169,8 @@ private struct ScrollViewBottomDeltaPreserver: UIViewRepresentable {
 
         deinit {
             boundsObs?.invalidate()
+            contentSizeObs?.invalidate()
+            contentOffsetObs?.invalidate()
         }
     }
 }
@@ -121,9 +230,11 @@ final class AgentChatStore: ObservableObject {
     @Published var selectedSessionId: String? = nil
     @Published var selectedSessionPath: String? = nil
     @Published var selectedAgentKind: String? = nil
+    var didManuallySelectSession: Bool = false
     @Published var isLoading: Bool = false
     @Published var isRefreshing: Bool = false
     @Published var isLoadingEarlier: Bool = false
+    @Published var loadEarlierError: Bool = false
     @Published var isProbingUsage: Bool = false
     @Published var errorMessage: String? = nil
     @Published var draftText: String = ""
@@ -364,12 +475,28 @@ final class AgentChatStore: ObservableObject {
             return
         }
         refreshInFlight = true
-        if forceReload {
+        // If the live pane's detected agent disagrees with an auto-discovered session
+        // (e.g., initial poll ran before BlockMeta settled), drop the mismatched binding and re-discover.
+        var effForceReload = forceReload
+        if !didManuallySelectSession,
+           let hint = agentHint, !hint.isEmpty,
+           let selKind = selectedAgentKind, !selKind.isEmpty,
+           selKind != hint
+        {
+            selectedSessionId = nil
+            selectedSessionPath = nil
+            selectedAgentKind = nil
+            lastSnapshotRev = nil
+            snapshot = nil
+            TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
+            effForceReload = true
+        }
+        if effForceReload {
             lastSnapshotRev = nil
         }
         if initial {
             isLoading = true
-        } else if forceReload {
+        } else if effForceReload {
             isRefreshing = true
         }
         defer {
@@ -379,14 +506,15 @@ final class AgentChatStore: ObservableObject {
         }
 
         do {
+            let effectiveAgentKind = didManuallySelectSession ? (selectedAgentKind ?? agentHint) : (agentHint ?? selectedAgentKind)
             guard let snap = try await RettyBridge.shared.fetchAgentChatSnapshotIfChanged(
                 hostId: hostId,
                 blockId: blockId,
                 sessionId: selectedSessionId,
                 sessionPath: selectedSessionPath,
-                agentKind: selectedAgentKind ?? agentHint,
-                forceReload: forceReload,
-                knownRev: forceReload ? nil : lastSnapshotRev
+                agentKind: effectiveAgentKind,
+                forceReload: effForceReload,
+                knownRev: effForceReload ? nil : lastSnapshotRev
             ) else {
                 // Snapshot unchanged on Rust side — zero JSON decoding & zero SwiftUI re-render.
                 return
@@ -406,7 +534,10 @@ final class AgentChatStore: ObservableObject {
                     }
                 }
             }
-            if selectedSessionPath == nil && !snap.sessionPath.isEmpty {
+            if selectedSessionPath == nil
+                && !snap.sessionPath.isEmpty
+                && (agentHint == nil || snap.agent == agentHint)
+            {
                 selectedSessionId = snap.sessionId
                 selectedSessionPath = snap.sessionPath
                 selectedAgentKind = snap.agent
@@ -458,10 +589,12 @@ final class AgentChatStore: ObservableObject {
     func loadEarlierHistory(
         hostId: String,
         blockId: String,
-        agentHint: String?
+        agentHint: String?,
+        beforeApply: (@MainActor () -> Void)? = nil
     ) async -> Int {
         guard !isLoadingEarlier else { return 0 }
         isLoadingEarlier = true
+        loadEarlierError = false
         defer { isLoadingEarlier = false }
         let prevCount = snapshot?.turns.count ?? 0
         do {
@@ -479,13 +612,17 @@ final class AgentChatStore: ObservableObject {
                 if let rev = snap.snapshotRev {
                     TerminalAgentUsageCache.shared.setRev(rev, hostId: hostId, blockId: blockId)
                 }
+                let added = max(0, snap.turns.count - prevCount)
                 if snapshot != snap {
+                    if added > 0 {
+                        beforeApply?()
+                    }
                     snapshot = snap
                 }
-                return max(0, snap.turns.count - prevCount)
+                return added
             }
         } catch {
-            // Keep existing snapshot on transient error
+            loadEarlierError = true
         }
         return 0
     }
@@ -498,6 +635,7 @@ final class AgentChatStore: ObservableObject {
         selectedSessionId = cand.id
         selectedSessionPath = cand.path
         selectedAgentKind = cand.agent
+        didManuallySelectSession = true
         didAutoExpandLastTurnId = nil
         lastSnapshotRev = nil
         expandedTurnIds.removeAll()
@@ -567,7 +705,9 @@ struct AgentChatView: View {
     let onOpenImagePath: (String) -> Void
     let onToast: (String) -> Void
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var store = AgentChatStore()
+    @StateObject private var scrollController = ChatScrollController()
     @FocusState private var composerFocused: Bool
     @State private var photoPickerItem: PhotosPickerItem? = nil
     @State private var showPhotoPicker: Bool = false
@@ -578,6 +718,7 @@ struct AgentChatView: View {
         if UserDefaults.standard.object(forKey: "retty.chatFollowLatest") == nil { return true }
         return UserDefaults.standard.bool(forKey: "retty.chatFollowLatest")
     }()
+    @State private var userDisabledFollow: Bool = false
     @State private var visibleTurnLimit: Int = 16
     @State private var isKeyboardAnimating: Bool = false
     @State private var lastScrollViewportHeight: CGFloat = 0
@@ -652,6 +793,7 @@ struct AgentChatView: View {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         followLatest.toggle()
+                        userDisabledFollow = !followLatest
                         if followLatest {
                             isPinnedToBottom = true
                             withAnimation(.easeOut(duration: 0.22)) {
@@ -688,6 +830,9 @@ struct AgentChatView: View {
 
                     if showScrollToBottom {
                         Button {
+                            if vm.chatFollowLatest && !userDisabledFollow {
+                                followLatest = true
+                            }
                             withAnimation(.easeOut(duration: 0.22)) {
                                 showScrollToBottom = false
                             }
@@ -815,6 +960,28 @@ struct AgentChatView: View {
                         }
                     )
                 }
+            }
+        }
+        .onChange(of: agentKindHint) { newHint in
+            guard isActive,
+                  let newHint, !newHint.isEmpty,
+                  !store.didManuallySelectSession,
+                  let selKind = store.selectedAgentKind, !selKind.isEmpty,
+                  selKind != newHint
+            else { return }
+            store.selectedSessionId = nil
+            store.selectedSessionPath = nil
+            store.selectedAgentKind = nil
+            store.snapshot = nil
+            TerminalAgentUsageCache.shared.clearSession(hostId: pane.hostId, blockId: pane.blockId)
+            Task {
+                await store.refresh(
+                    hostId: pane.hostId,
+                    blockId: pane.blockId,
+                    agentHint: newHint,
+                    forceReload: true,
+                    initial: true
+                )
             }
         }
         .onChange(of: effectiveStatusState) { _ in
@@ -1400,18 +1567,7 @@ struct AgentChatView: View {
                                     HStack {
                                         Spacer(minLength: 0)
                                         Button {
-                                            if startIdx > 0 {
-                                                visibleTurnLimit += 20
-                                            } else if snap.hasEarlierHistory && !store.isLoadingEarlier {
-                                                Task {
-                                                    let added = await store.loadEarlierHistory(
-                                                        hostId: pane.hostId,
-                                                        blockId: pane.blockId,
-                                                        agentHint: agentKindHint
-                                                    )
-                                                    visibleTurnLimit += max(20, added)
-                                                }
-                                            }
+                                            loadEarlierBatch()
                                         } label: {
                                             HStack(spacing: 6) {
                                                 if store.isLoadingEarlier {
@@ -1419,13 +1575,17 @@ struct AgentChatView: View {
                                                         .scaleEffect(0.72)
                                                         .frame(width: 14, height: 14)
                                                 } else {
-                                                    Image(systemName: "clock.arrow.circlepath")
+                                                    Image(systemName: store.loadEarlierError ? "arrow.clockwise" : "clock.arrow.circlepath")
                                                         .font(.system(size: 11.5, weight: .medium))
                                                 }
                                                 Text(earlierHistoryLabel(startIdx: startIdx, snap: snap))
                                                     .font(.system(size: 12.5, weight: .medium))
                                             }
-                                            .foregroundStyle(store.isLoadingEarlier ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
+                                            .foregroundStyle(
+                                                store.isLoadingEarlier
+                                                    ? Color(rgb: theme.accent)
+                                                    : (store.loadEarlierError ? Color(rgb: theme.error) : Color(rgb: theme.textDim))
+                                            )
                                             .padding(.horizontal, 13)
                                             .padding(.vertical, 6)
                                             .background(
@@ -1433,7 +1593,9 @@ struct AgentChatView: View {
                                                     .fill(Color(rgb: theme.paneHeaderBg))
                                                     .overlay(
                                                         Capsule().stroke(
-                                                            store.isLoadingEarlier ? Color(rgb: theme.accent).opacity(0.6) : Color(rgb: theme.border),
+                                                            store.isLoadingEarlier
+                                                                ? Color(rgb: theme.accent).opacity(0.6)
+                                                                : (store.loadEarlierError ? Color(rgb: theme.error).opacity(0.6) : Color(rgb: theme.border)),
                                                             lineWidth: 0.8
                                                         )
                                                     )
@@ -1604,7 +1766,23 @@ struct AgentChatView: View {
                             .padding(.horizontal, 16)
                             .padding(.top, 14)
                             .padding(.bottom, 18)
-                            .background(ScrollViewBottomDeltaPreserver())
+                            .background(
+                                ScrollViewBottomDeltaPreserver(
+                                    controller: scrollController,
+                                    onUserScrollUp: {
+                                        if followLatest {
+                                            followLatest = false
+                                        }
+                                        if isPinnedToBottom {
+                                            isPinnedToBottom = false
+                                        }
+                                    },
+                                    onReachTop: {
+                                        guard !isPinnedToBottom else { return }
+                                        loadEarlierBatch()
+                                    }
+                                )
+                            )
                         }
                         .coordinateSpace(name: "agentChatScrollSpace")
                         .modifier(BottomScrollAnchorModifier())
@@ -1617,6 +1795,10 @@ struct AgentChatView: View {
                             let atBottom = maxY <= scrollGeo.size.height + 96
                             if isPinnedToBottom != atBottom {
                                 isPinnedToBottom = atBottom
+                            }
+                            let settledAtBottom = maxY <= scrollGeo.size.height + 24
+                            if settledAtBottom && !followLatest && vm.chatFollowLatest && !userDisabledFollow {
+                                followLatest = true
                             }
                             let shouldShowBtn = !atBottom
                             if showScrollToBottom != shouldShowBtn {
@@ -1651,12 +1833,21 @@ struct AgentChatView: View {
                             followLatest = vm.chatFollowLatest
                             isPinnedToBottom = true
                             showScrollToBottom = false
+                            scrollController.isInitialScrollReady = false
+                            scrollController.pendingPrependAnchor = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                                 proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
                             }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                scrollController.isInitialScrollReady = true
+                            }
+                        }
+                        .onChange(of: isKeyboardAnimating) { anim in
+                            scrollController.isKeyboardAnimating = anim
                         }
                         .onChange(of: vm.chatFollowLatest) { newVal in
                             followLatest = newVal
+                            userDisabledFollow = !newVal
                             if newVal {
                                 isPinnedToBottom = true
                                 showScrollToBottom = false
@@ -1665,9 +1856,15 @@ struct AgentChatView: View {
                         }
                         .onChange(of: store.selectedSessionPath) { _ in
                             visibleTurnLimit = 16
+                            store.loadEarlierError = false
+                            scrollController.isInitialScrollReady = false
+                            scrollController.pendingPrependAnchor = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                scrollController.isInitialScrollReady = true
+                            }
                         }
                         .onChange(of: liveScrollSignature(snap)) { _ in
-                            if (followLatest || isPinnedToBottom) && !store.isLoadingEarlier {
+                            if followLatest && !store.isLoadingEarlier {
                                 DispatchQueue.main.async {
                                     proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
                                 }
@@ -1675,6 +1872,9 @@ struct AgentChatView: View {
                         }
                         .onChange(of: store.pendingPrompts.count) { newCount in
                             if newCount > 0 {
+                                if vm.chatFollowLatest && !userDisabledFollow {
+                                    followLatest = true
+                                }
                                 isPinnedToBottom = true
                                 showScrollToBottom = false
                                 // Defer by one layout tick so the newly appended bubble is measured first
@@ -1733,29 +1933,55 @@ struct AgentChatView: View {
         }
     }
 
+    private func loadEarlierBatch() {
+        guard let snap = store.snapshot, !store.isLoading, !store.isLoadingEarlier else { return }
+        let startIdx = max(0, snap.turns.count - visibleTurnLimit)
+        if startIdx > 0 {
+            scrollController.capturePrependAnchor()
+            visibleTurnLimit += 16
+        } else if snap.hasEarlierHistory {
+            Task {
+                let added = await store.loadEarlierHistory(
+                    hostId: pane.hostId,
+                    blockId: pane.blockId,
+                    agentHint: agentKindHint,
+                    beforeApply: {
+                        scrollController.capturePrependAnchor()
+                    }
+                )
+                if added > 0 {
+                    visibleTurnLimit += min(16, added)
+                }
+            }
+        }
+    }
+
     private func earlierHistoryLabel(startIdx: Int, snap: AgentConversationSnapshot) -> String {
         let isZh = lang.resolvedCode == "zh-Hans"
         if store.isLoadingEarlier {
             return isZh ? "正在加载更早历史…" : "Loading earlier history…"
         }
+        if store.loadEarlierError {
+            return isZh ? "加载失败，点击重试" : "Failed to load — tap to retry"
+        }
         if startIdx > 0 {
-            let step = min(startIdx, 20)
-            return isZh ? "显示更早 \(step) 轮（共 \(startIdx) 轮）" : "Show \(step) earlier (\(startIdx) hidden)"
+            let step = min(startIdx, 16)
+            return isZh ? "上滑或点击显示更早 \(step) 轮（共 \(startIdx) 轮）" : "Scroll up or tap for \(step) earlier (\(startIdx) hidden)"
         }
         let mb = Double(snap.earlierBytes) / (1024.0 * 1024.0)
         let sizeStr = mb >= 1.0
             ? String(format: "%.1f MB", mb)
             : "\(max(1, Int(snap.earlierBytes / 1024))) KB"
-        return isZh ? "加载更早对话历史（约 \(sizeStr)）" : "Load earlier history (~\(sizeStr))"
+        return isZh ? "上滑或点击加载更早历史（约 \(sizeStr)）" : "Scroll up or tap to load earlier (~\(sizeStr))"
     }
 
     private func liveScrollSignature(_ snap: AgentConversationSnapshot) -> String {
         let last = snap.turns.last
-        let tCount = snap.turns.count
+        let lastId = last?.id ?? ""
         let tlCount = last?.timeline.count ?? 0
         let rLen = last?.finalResponse?.count ?? 0
         let tail = snap.liveTailLines.last ?? ""
-        return "\(tCount):\(tlCount):\(rLen):\(tail)"
+        return "\(lastId):\(tlCount):\(rLen):\(tail)"
     }
 
     // MARK: - Upload Status & Clipboard Paste Quick Bar
@@ -1858,9 +2084,17 @@ struct AgentChatView: View {
     private var chatComposerBar: some View {
         let trimmed = store.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let canSend = (!trimmed.isEmpty || !pendingAttachments.isEmpty) && !store.isSending
+        let usage = store.snapshot?.usage
+        let modelCmd = activeAgentKey == "opencode" ? "/models" : "/model"
+        let isZh = lang.resolvedCode == "zh-Hans"
+        let modelText = (usage?.model ?? store.snapshot?.model).map { formatShortModel($0) }
+        let thinkingText = usage?.thinkingLevel
+        let modeText = usage?.modeLabel
 
-        return VStack(spacing: 8) {
-            if !pendingAttachments.isEmpty {
+        return HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 8) {
+                if !pendingAttachments.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Circle()
@@ -1973,184 +2207,280 @@ struct AgentChatView: View {
                 .padding(.top, 2)
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                Menu {
-                    Button {
-                        pasteClipboardImage()
-                    } label: {
-                        Label(
-                            lang.resolvedCode == "zh-Hans" ? "粘贴剪贴板图片" : "Paste Clipboard Image",
-                            systemImage: "doc.on.clipboard"
-                        )
-                    }
-                    Button {
-                        showPhotoPicker = true
-                    } label: {
-                        Label(L10n.tr("chat.attach_photo", lang: lang), systemImage: "photo")
-                    }
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label(L10n.tr("chat.attach_file", lang: lang), systemImage: "doc")
-                    }
-                    Divider()
+                // Top row inside composer card: full-width multiline input
+                TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
+                    .font(.system(size: 15.5))
+                    .foregroundStyle(Color(rgb: theme.text))
+                    .lineLimit(1...6)
+                    .focused($composerFocused)
+                    .frame(minHeight: 34, alignment: .topLeading)
+                    .padding(.top, 2)
+                    .padding(.horizontal, 4)
+
+                // Bottom toolbar inside composer card:
+                // Left: + (attach/session), Inline VT, Mode pill; Right: Model, Thinking, Keyboard hide, Send/Stop
+                HStack(spacing: 6) {
                     Menu {
-                        if store.availableSessions.isEmpty {
-                            Text(L10n.tr("chat.no_other_sessions", lang: lang))
-                        } else {
-                            ForEach(store.availableSessions) { cand in
-                                Button {
-                                    store.selectSession(cand, hostId: pane.hostId, blockId: pane.blockId)
-                                } label: {
-                                    HStack {
-                                        Text("\(cand.agentDisplayName) · \(cand.title)")
-                                        if cand.path == store.selectedSessionPath {
-                                            Image(systemName: "checkmark")
+                        Button {
+                            pasteClipboardImage()
+                        } label: {
+                            Label(
+                                isZh ? "粘贴剪贴板图片" : "Paste Clipboard Image",
+                                systemImage: "doc.on.clipboard"
+                            )
+                        }
+                        Button {
+                            showPhotoPicker = true
+                        } label: {
+                            Label(L10n.tr("chat.attach_photo", lang: lang), systemImage: "photo")
+                        }
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label(L10n.tr("chat.attach_file", lang: lang), systemImage: "doc")
+                        }
+                        Divider()
+                        Menu {
+                            if store.availableSessions.isEmpty {
+                                Text(L10n.tr("chat.no_other_sessions", lang: lang))
+                            } else {
+                                ForEach(store.availableSessions) { cand in
+                                    Button {
+                                        store.selectSession(cand, hostId: pane.hostId, blockId: pane.blockId)
+                                    } label: {
+                                        HStack {
+                                            Text("\(cand.agentDisplayName) · \(cand.title)")
+                                            if cand.path == store.selectedSessionPath {
+                                                Image(systemName: "checkmark")
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    } label: {
-                        Label(
-                            lang.resolvedCode == "zh-Hans" ? "切换会话" : "Switch Session",
-                            systemImage: "arrow.left.arrow.right"
-                        )
-                    }
-                    Button {
-                        store.selectedSessionId = nil
-                        store.selectedSessionPath = nil
-                        store.selectedAgentKind = nil
-                        store.refreshSessionList(
-                            hostId: pane.hostId,
-                            blockId: pane.blockId,
-                            agentHint: agentKindHint
-                        )
-                        Task {
-                            await store.refresh(
-                                hostId: pane.hostId,
-                                blockId: pane.blockId,
-                                agentHint: agentKindHint,
-                                forceReload: true,
-                                initial: false
+                        } label: {
+                            Label(
+                                isZh ? "切换会话" : "Switch Session",
+                                systemImage: "arrow.left.arrow.right"
                             )
                         }
+                        Button {
+                            store.selectedSessionId = nil
+                            store.selectedSessionPath = nil
+                            store.selectedAgentKind = nil
+                            store.refreshSessionList(
+                                hostId: pane.hostId,
+                                blockId: pane.blockId,
+                                agentHint: agentKindHint
+                            )
+                            Task {
+                                await store.refresh(
+                                    hostId: pane.hostId,
+                                    blockId: pane.blockId,
+                                    agentHint: agentKindHint,
+                                    forceReload: true,
+                                    initial: false
+                                )
+                            }
+                        } label: {
+                            Label(L10n.tr("chat.reload_transcript", lang: lang), systemImage: "arrow.clockwise")
+                        }
                     } label: {
-                        Label(L10n.tr("chat.reload_transcript", lang: lang), systemImage: "arrow.clockwise")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(Color(rgb: theme.text))
-                        .frame(width: 36, height: 36)
-                        .background(
-                            Circle()
-                                .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                        )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        inlineVtOpen.toggle()
-                    }
-                    if inlineVtOpen {
-                        store.triggerBurstPolling(seconds: 20)
-                    }
-                } label: {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(inlineVtOpen ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
-                        .frame(width: 34, height: 34)
-                        .background(
-                            Circle()
-                                .fill(inlineVtOpen
-                                      ? Color(rgb: theme.accent).opacity(theme.dark ? 0.24 : 0.16)
-                                      : (theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                        )
-                }
-                .buttonStyle(.plain)
-
-                TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
-                    .font(.system(size: 15.5))
-                    .foregroundStyle(Color(rgb: theme.text))
-                    .lineLimit(1...5)
-                    .focused($composerFocused)
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 4)
-
-                if composerFocused {
-                    Button {
-                        composerFocused = false
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil,
-                            from: nil,
-                            for: nil
-                        )
-                    } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle(Color(rgb: theme.textDim))
-                            .frame(width: 34, height: 34)
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .frame(width: 30, height: 30)
                             .background(
                                 Circle()
                                     .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                             )
                     }
                     .buttonStyle(.plain)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                }
 
-                if canSend {
                     Button {
-                        submitPrompt()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            inlineVtOpen.toggle()
+                        }
+                        if inlineVtOpen {
+                            store.triggerBurstPolling(seconds: 20)
+                        }
                     } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color(rgb: theme.accent)))
+                        Image(systemName: "terminal")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(inlineVtOpen ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
+                            .frame(width: 30, height: 30)
+                            .background(
+                                Circle()
+                                    .fill(inlineVtOpen
+                                          ? Color(rgb: theme.accent).opacity(theme.dark ? 0.24 : 0.16)
+                                          : (theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
+                            )
                     }
                     .buttonStyle(.plain)
-                } else if isWorking {
-                    Button {
-                        interruptAgent()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color(rgb: theme.error)))
+
+                    if let mode = modeText {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            sendQuickInput(activeAgentKey == "opencode" ? "tab" : "shift_tab")
+                            store.triggerBurstPolling(seconds: 4)
+                        } label: {
+                            Text(mode)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.blocked))
+                                .lineLimit(1)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color(rgb: theme.blocked).opacity(theme.dark ? 0.22 : 0.14))
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.tr("chat.stop_agent", lang: lang))
-                } else {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(rgb: theme.textFaint))
-                        .frame(width: 34, height: 34)
+
+                    Spacer(minLength: 4)
+
+                    // Model selector pill -> opens inline `/model` picker
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        openInteractiveSlash(modelCmd)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(modelText ?? (isZh ? "模型" : "Model"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                        }
+                        .frame(maxWidth: horizontalSizeClass == .compact ? 116 : 170)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 4)
                         .background(
-                            Circle()
-                                .fill(theme.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
                         )
+                    }
+                    .buttonStyle(.plain)
+
+                    // Thinking / Effort level pill
+                    if activeAgentKey == "claude" || activeAgentKey == "hermes" {
+                        let isHermes = activeAgentKey == "hermes"
+                        Menu {
+                            if isHermes {
+                                Button(isZh ? "关闭 (Off)" : "Off") { sendDirectEffort("none") }
+                            }
+                            Button(isZh ? "低 (Low)" : "Low") { sendDirectEffort("low") }
+                            Button(isZh ? "中 (Medium)" : "Medium") { sendDirectEffort("medium") }
+                            Button(isZh ? "高 (High)" : "High") { sendDirectEffort("high") }
+                            if isHermes {
+                                Button(isZh ? "极高 (XHigh)" : "XHigh") { sendDirectEffort("xhigh") }
+                            }
+                            Button(isZh ? "最高 (Max)" : "Max") { sendDirectEffort("max") }
+                            Divider()
+                            if !isHermes {
+                                Button(isZh ? "切换模式 (⇧Tab)" : "Cycle Mode (⇧Tab)") {
+                                    sendQuickInput("shift_tab")
+                                    store.triggerBurstPolling(seconds: 4)
+                                }
+                            }
+                            Button(isHermes ? (isZh ? "打开 /reasoning…" : "Open /reasoning…") : (isZh ? "打开 /effort 选择器…" : "Open /effort picker…")) {
+                                openInteractiveSlash(isHermes ? "/reasoning" : "/effort")
+                            }
+                        } label: {
+                            thinkingPillLabel(thinkingText, isZh: isZh)
+                        }
+                    } else {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            if activeAgentKey == "pi" || activeAgentKey == "omp" {
+                                sendQuickInput("shift_tab")
+                                store.triggerBurstPolling(seconds: 4)
+                            } else {
+                                openInteractiveSlash(modelCmd)
+                            }
+                        } label: {
+                            thinkingPillLabel(thinkingText, isZh: isZh)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if composerFocused {
+                        Button {
+                            composerFocused = false
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder),
+                                to: nil,
+                                from: nil,
+                                for: nil
+                            )
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    Circle()
+                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    }
+
+                    if canSend {
+                        Button {
+                            submitPrompt()
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(Color(rgb: theme.accent)))
+                        }
+                        .buttonStyle(.plain)
+                    } else if isWorking {
+                        Button {
+                            interruptAgent()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(Color(rgb: theme.error)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.tr("chat.stop_agent", lang: lang))
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                            .frame(width: 30, height: 30)
+                            .background(
+                                Circle()
+                                    .fill(theme.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                            )
+                    }
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(rgb: theme.paneHeaderBg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(Color(rgb: theme.border), lineWidth: 0.8)
+                    )
+                    .shadow(color: .black.opacity(theme.dark ? 0.25 : 0.07), radius: 10, y: 2)
+            )
+            .frame(maxWidth: 720)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: pendingAttachments.isEmpty ? 24 : 18, style: .continuous)
-                .fill(Color(rgb: theme.paneHeaderBg))
-                .overlay(
-                    RoundedRectangle(cornerRadius: pendingAttachments.isEmpty ? 24 : 18, style: .continuous)
-                        .stroke(Color(rgb: theme.border), lineWidth: 0.8)
-                )
-                .shadow(color: .black.opacity(theme.dark ? 0.25 : 0.07), radius: 10, y: 2)
-        )
         .padding(.horizontal, 12)
         .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.bottom, 5)
     }
 
     private var activeAgentKey: String {
@@ -2510,106 +2840,15 @@ struct AgentChatView: View {
     @ViewBuilder
     private func usageFooterStrip(_ usage: AgentUsageSummary?) -> some View {
         let usageCmd = activeAgentKey == "codex" ? "/status" : (activeAgentKey == "opencode" ? "/sessions" : (activeAgentKey == "omp" || activeAgentKey == "pi" ? "/session" : "/usage"))
-        let modelCmd = activeAgentKey == "opencode" ? "/models" : "/model"
-        let isZh = lang.resolvedCode == "zh-Hans"
-        let modelText = (usage?.model ?? store.snapshot?.model).map { formatShortModel($0) }
-        let thinkingText = usage?.thinkingLevel
-        let modeText = usage?.modeLabel
         let hasUsageMetrics = usage.map {
             $0.planLabel != nil || $0.contextPercent != nil || $0.contextTokens > 0 || !$0.quotaWindows.isEmpty
         } ?? false
+        let supportsSlashUsage = activeAgentKey == "agy" || activeAgentKey == "claude" || activeAgentKey == "codex"
+        let isCompact = horizontalSizeClass == .compact
 
-        HStack(spacing: 6) {
-            // Mode pill (when present, e.g. Plan / Accept Edits / Bypass)
-            if let mode = modeText {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    sendQuickInput(activeAgentKey == "opencode" ? "tab" : "shift_tab")
-                    store.triggerBurstPolling(seconds: 4)
-                } label: {
-                    Text(mode)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color(rgb: theme.blocked))
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .fill(Color(rgb: theme.blocked).opacity(theme.dark ? 0.22 : 0.14))
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-
-            // Model selector pill -> opens inline `/model` picker
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                openInteractiveSlash(modelCmd)
-            } label: {
-                HStack(spacing: 3) {
-                    Text(modelText ?? (isZh ? "模型" : "Model"))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Color(rgb: theme.textDim))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(Color(rgb: theme.textFaint))
-                }
-                .padding(.horizontal, 5.5)
-                .padding(.vertical, 2)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
-                )
-            }
-            .buttonStyle(.plain)
-
-            // Thinking / Effort level pill
-            if activeAgentKey == "claude" || activeAgentKey == "hermes" {
-                let isHermes = activeAgentKey == "hermes"
-                Menu {
-                    if isHermes {
-                        Button(isZh ? "关闭 (Off)" : "Off") { sendDirectEffort("none") }
-                    }
-                    Button(isZh ? "低 (Low)" : "Low") { sendDirectEffort("low") }
-                    Button(isZh ? "中 (Medium)" : "Medium") { sendDirectEffort("medium") }
-                    Button(isZh ? "高 (High)" : "High") { sendDirectEffort("high") }
-                    if isHermes {
-                        Button(isZh ? "极高 (XHigh)" : "XHigh") { sendDirectEffort("xhigh") }
-                    }
-                    Button(isZh ? "最高 (Max)" : "Max") { sendDirectEffort("max") }
-                    Divider()
-                    if !isHermes {
-                        Button(isZh ? "切换模式 (⇧Tab)" : "Cycle Mode (⇧Tab)") {
-                            sendQuickInput("shift_tab")
-                            store.triggerBurstPolling(seconds: 4)
-                        }
-                    }
-                    Button(isHermes ? (isZh ? "打开 /reasoning…" : "Open /reasoning…") : (isZh ? "打开 /effort 选择器…" : "Open /effort picker…")) {
-                        openInteractiveSlash(isHermes ? "/reasoning" : "/effort")
-                    }
-                } label: {
-                    thinkingPillLabel(thinkingText, isZh: isZh)
-                }
-            } else {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if activeAgentKey == "pi" || activeAgentKey == "omp" {
-                        sendQuickInput("shift_tab")
-                        store.triggerBurstPolling(seconds: 4)
-                    } else {
-                        openInteractiveSlash(modelCmd)
-                    }
-                } label: {
-                    thinkingPillLabel(thinkingText, isZh: isZh)
-                }
-                .buttonStyle(.plain)
-            }
-
-            Spacer(minLength: 4)
-
-            // Separate Usage / Quota tap target (only shown when a foreground agent is running)
-            let supportsSlashUsage = activeAgentKey == "agy" || activeAgentKey == "claude" || activeAgentKey == "codex"
-            if agentKindHint != nil && (hasUsageMetrics || supportsSlashUsage) {
+        if agentKindHint != nil && (hasUsageMetrics || supportsSlashUsage) {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     guard !isAgentBusy, !store.isProbingUsage else { return }
@@ -2624,65 +2863,81 @@ struct AgentChatView: View {
                         )
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        if let plan = usage?.planLabel {
-                            Text(plan)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(Color(rgb: theme.accent))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
-                                )
-                        }
-                        if let ctxPct = usage?.contextPercent {
-                            HStack(spacing: 4) {
-                                usageMiniBar(percent: ctxPct, width: 28)
-                                Text((usage?.contextTokens ?? 0) > 0
-                                     ? "ctx \(ctxPct)% (\(formatCompactTokens(usage?.contextTokens ?? 0)))"
-                                     : "ctx \(ctxPct)%")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: isCompact ? 8 : 10) {
+                            if let plan = usage?.planLabel {
+                                Text(plan)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color(rgb: theme.accent))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                                    )
+                            }
+                            if let ctxPct = usage?.contextPercent {
+                                HStack(spacing: 4) {
+                                    usageMiniBar(percent: ctxPct, width: isCompact ? 20 : 28)
+                                    Text((usage?.contextTokens ?? 0) > 0
+                                         ? (isCompact
+                                            ? "ctx \(ctxPct)% \(formatCompactTokens(usage?.contextTokens ?? 0))"
+                                            : "ctx \(ctxPct)% (\(formatCompactTokens(usage?.contextTokens ?? 0)))")
+                                         : "ctx \(ctxPct)%")
+                                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                        .foregroundStyle(Color(rgb: theme.textDim))
+                                        .lineLimit(1)
+                                }
+                            } else if let toks = usage?.contextTokens, toks > 0 {
+                                Text("\(formatCompactTokens(toks)) tok")
                                     .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                     .foregroundStyle(Color(rgb: theme.textDim))
                                     .lineLimit(1)
                             }
-                        } else if let toks = usage?.contextTokens, toks > 0 {
-                            Text("\(formatCompactTokens(toks)) tok")
-                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                .foregroundStyle(Color(rgb: theme.textDim))
-                        }
-                        ForEach((usage?.quotaWindows ?? []).prefix(2)) { qw in
-                            HStack(spacing: 3.5) {
-                                usageMiniBar(percent: qw.usedPercent, width: 22)
-                                Text("\(qw.label) \(qw.usedPercent)%")
+                            ForEach((usage?.quotaWindows ?? []).prefix(2)) { qw in
+                                let compactReset = qw.resetHint.map(formatCompactResetHint).flatMap { $0.isEmpty ? nil : $0 }
+                                HStack(spacing: 3.5) {
+                                    usageMiniBar(percent: qw.usedPercent, width: isCompact ? 18 : 24)
+                                    Text("\(qw.label) \(qw.usedPercent)%")
+                                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                        .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                        .lineLimit(1)
+                                    if let rh = compactReset {
+                                        Text(rh)
+                                            .font(.custom("JetBrainsMono-Regular", size: 9))
+                                            .foregroundStyle(Color(rgb: theme.textFaint))
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            if store.isProbingUsage {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.75)
+                            } else if usage?.quotaWindows.isEmpty ?? true {
+                                Text(usageCmd)
                                     .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
-                                    .lineLimit(1)
+                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                    )
                             }
                         }
-                        if store.isProbingUsage {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.75)
-                        } else if usage?.quotaWindows.isEmpty ?? true {
-                            Text(usageCmd)
-                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                .foregroundStyle(Color(rgb: theme.textFaint))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                                )
-                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                     }
                     .opacity(store.isProbingUsage ? 0.72 : 1.0)
                 }
                 .buttonStyle(.plain)
+                .frame(maxWidth: 720, alignment: .leading)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -4256,63 +4511,87 @@ struct TerminalAgentUsageBar: View {
                         await pollOnce()
                     }
                 } label: {
-                    HStack(spacing: 7) {
-                        if let plan = usage.planLabel {
-                            Text(plan)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(Color(rgb: theme.accent))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
-                                )
-                        }
-                        if let model = usage.model {
-                            Text(formatShortModelShared(model))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Color(rgb: theme.textDim))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if let ctxPct = usage.contextPercent {
-                            HStack(spacing: 4) {
-                                terminalUsageMiniBar(percent: ctxPct, width: 32)
-                                Text(usage.contextTokens > 0
-                                     ? "ctx \(ctxPct)% (\(formatCompactTokensShared(usage.contextTokens)))"
-                                     : "ctx \(ctxPct)%")
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 7) {
+                            if let plan = usage.planLabel {
+                                Text(plan)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color(rgb: theme.accent))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                                    )
+                            }
+                            if let model = usage.model {
+                                Text(formatShortModelShared(model))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer(minLength: 4)
+                            if let ctxPct = usage.contextPercent {
+                                HStack(spacing: 4) {
+                                    terminalUsageMiniBar(percent: ctxPct, width: 24)
+                                    Text(usage.contextTokens > 0
+                                         ? "ctx \(ctxPct)% (\(formatCompactTokensShared(usage.contextTokens)))"
+                                         : "ctx \(ctxPct)%")
+                                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                        .foregroundStyle(Color(rgb: theme.textDim))
+                                        .lineLimit(1)
+                                }
+                            } else if usage.contextTokens > 0 {
+                                Text("\(formatCompactTokensShared(usage.contextTokens)) tok")
                                     .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                     .foregroundStyle(Color(rgb: theme.textDim))
                                     .lineLimit(1)
                             }
-                        } else if usage.contextTokens > 0 {
-                            Text("\(formatCompactTokensShared(usage.contextTokens)) tok")
-                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                .foregroundStyle(Color(rgb: theme.textDim))
-                        }
-                        ForEach(usage.quotaWindows.prefix(2)) { qw in
-                            HStack(spacing: 3.5) {
-                                terminalUsageMiniBar(percent: qw.usedPercent, width: 24)
-                                Text("\(qw.label) \(qw.usedPercent)%")
-                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
-                                    .lineLimit(1)
+                            if usage.quotaWindows.isEmpty {
+                                if isProbingUsage {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.75)
+                                } else {
+                                    Text(usageCmd)
+                                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                        )
+                                }
                             }
                         }
-                        if isProbingUsage {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.75)
-                        } else if usage.quotaWindows.isEmpty {
-                            Text(usageCmd)
-                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                .foregroundStyle(Color(rgb: theme.textFaint))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                                )
+                        if !usage.quotaWindows.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(usage.quotaWindows.prefix(2)) { qw in
+                                        let compactReset = qw.resetHint.map(formatCompactResetHint).flatMap { $0.isEmpty ? nil : $0 }
+                                        HStack(spacing: 3.5) {
+                                            terminalUsageMiniBar(percent: qw.usedPercent, width: 20)
+                                            Text("\(qw.label) \(qw.usedPercent)%")
+                                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                                .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                                .lineLimit(1)
+                                            if let rh = compactReset {
+                                                Text(rh)
+                                                    .font(.custom("JetBrainsMono-Regular", size: 9))
+                                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                    }
+                                    if isProbingUsage {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.72)
+                                    }
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 14)
@@ -4424,6 +4703,32 @@ struct TerminalAgentUsageBar: View {
     }
 }
 
+private func formatCompactResetHint(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let toks = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+    let isDuration = !toks.isEmpty && toks.allSatisfy { tok in
+        guard tok.count >= 2, let last = tok.last?.lowercased().first, ["d", "h", "m"].contains(last) else {
+            return false
+        }
+        return tok.dropLast().allSatisfy(\.isNumber)
+    }
+    if isDuration {
+        var out = ""
+        var kept = 0
+        for tok in toks {
+            let num = Int(tok.dropLast()) ?? 0
+            if num == 0 { continue }
+            let unit = tok.last!.lowercased()
+            out += "\(num)\(unit)"
+            kept += 1
+            if kept >= 2 { break }
+        }
+        if !out.isEmpty { return out }
+    }
+    return trimmed
+}
+
 private func formatCompactTokensShared(_ tokens: UInt64) -> String {
     if tokens >= 1_000_000 {
         return String(format: "%.1fM", Double(tokens) / 1_000_000.0)
@@ -4477,21 +4782,24 @@ struct TerminalAgentUsageHeaderPill: View {
     var body: some View {
         ZStack {
             if let usage, !usage.isEmpty {
-                let rows: [(String, Int)] = {
-                    var out: [(String, Int)] = []
+                let rows: [(String, Int, String?)] = {
+                    var out: [(String, Int, String?)] = []
                     if let ctxPct = usage.contextPercent {
-                        out.append(("ctx", ctxPct))
+                        let tokHint = usage.contextTokens > 0 ? formatCompactTokensShared(usage.contextTokens) : nil
+                        out.append(("ctx", ctxPct, tokHint))
                     }
                     for qw in usage.quotaWindows.prefix(2) {
-                        out.append((qw.label, qw.usedPercent))
+                        let rh = qw.resetHint.map(formatCompactResetHint).flatMap { $0.isEmpty ? nil : $0 }
+                        out.append((qw.label, qw.usedPercent, rh))
                     }
                     return out
                 }()
+                let hasAnyHint = rows.contains { $0.2 != nil }
                 let rowCount = rows.count
-                let rowH: CGFloat = rowCount >= 3 ? 7.5 : (rowCount == 2 ? 9.5 : 18.0)
-                let barW: CGFloat = rowCount >= 3 ? 26.0 : 28.0
+                let rowH: CGFloat = rowCount >= 3 ? 8.5 : (rowCount == 2 ? 10.0 : 18.0)
+                let barW: CGFloat = rowCount >= 3 ? 24.0 : 28.0
                 let barH: CGFloat = rowCount >= 3 ? 3.0 : (rowCount == 2 ? 3.5 : 4.0)
-                let fontSz: CGFloat = rowCount >= 3 ? 7.5 : (rowCount == 2 ? 8.5 : 9.5)
+                let fontSz: CGFloat = rowCount >= 3 ? 8.0 : (rowCount == 2 ? 8.5 : 9.5)
                 let rowGap: CGFloat = rowCount >= 3 ? 0.5 : (rowCount == 2 ? 1.5 : 0.0)
                 let pillBg = theme.dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
 
@@ -4522,6 +4830,7 @@ struct TerminalAgentUsageHeaderPill: View {
                             ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
                                 let lbl = item.0
                                 let pct = max(0, min(100, item.1))
+                                let hint = item.2
                                 let fillColor: Color = pct >= 90
                                     ? Color(rgb: theme.error)
                                     : (pct >= 70 ? Color(rgb: theme.blocked) : Color(rgb: theme.online))
@@ -4547,6 +4856,13 @@ struct TerminalAgentUsageHeaderPill: View {
                                         .foregroundStyle(pctColor)
                                         .frame(width: rowCount >= 2 ? 21 : 25, alignment: .trailing)
                                         .lineLimit(1)
+                                    if hasAnyHint {
+                                        Text(hint ?? "")
+                                            .font(.custom("JetBrainsMono-Regular", size: max(7.0, fontSz - 0.5)))
+                                            .foregroundStyle(Color(rgb: theme.textFaint))
+                                            .frame(minWidth: rowCount >= 2 ? 30 : 36, alignment: .trailing)
+                                            .lineLimit(1)
+                                    }
                                 }
                                 .frame(height: rowH)
                             }

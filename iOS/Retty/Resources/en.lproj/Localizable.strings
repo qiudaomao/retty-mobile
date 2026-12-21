@@ -239,7 +239,13 @@
 "settings.agent_notifications" = "Agent Notifications";
 "settings.agent_notifications_sub" = "Notify when an AI agent finishes or needs approval";
 "settings.live_activities" = "Live Activities";
-"settings.live_activities_sub" = "Show active & waiting agents on the Lock Screen and Dynamic Island";
+"settings.live_activities_sub" = "Show selected agent states on the Lock Screen and Dynamic Island";
+"settings.live_activities_states" = "Visible Statuses";
+"settings.live_activities_states_none" = "Select at least one status to display Live Activities";
+"settings.live_activities_state_working" = "Running";
+"settings.live_activities_state_blocked" = "Approval";
+"settings.live_activities_state_error" = "Error";
+"settings.live_activities_state_done" = "Finished";
 "notify.agent_blocked_title" = "%@ · Needs Approval";
 "notify.agent_done_title" = "%@ · Finished";
 "notify.agent_error_title" = "%@ · Error";

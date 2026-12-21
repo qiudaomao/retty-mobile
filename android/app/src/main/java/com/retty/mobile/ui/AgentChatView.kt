@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,6 +92,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -221,16 +223,24 @@ fun AgentChatView(
     var selectedSessionId by remember(paneKey) { mutableStateOf<String?>(null) }
     var selectedSessionPath by remember(paneKey) { mutableStateOf<String?>(null) }
     var selectedAgentKind by remember(paneKey) { mutableStateOf<String?>(null) }
+    var userSelectedSession by remember(paneKey) { mutableStateOf(false) }
     var isLoading by remember(paneKey) { mutableStateOf(false) }
     var isRefreshing by remember(paneKey) { mutableStateOf(false) }
     var isLoadingEarlier by remember(paneKey) { mutableStateOf(false) }
+    var loadEarlierError by remember(paneKey, selectedSessionPath) { mutableStateOf(false) }
     var followLatest by remember(paneKey) { mutableStateOf(defaultFollowLatest) }
-    var visibleTurnLimit by remember(paneKey, selectedSessionPath) { mutableStateOf(24) }
+    var userDisabledFollow by remember(paneKey) { mutableStateOf(false) }
+    var visibleTurnLimit by remember(paneKey, selectedSessionPath) { mutableStateOf(20) }
+    var pendingAnchor by remember(paneKey, selectedSessionPath) { mutableStateOf<Pair<String, Int>?>(null) }
+    var anchorToken by remember(paneKey, selectedSessionPath) { mutableIntStateOf(0) }
+    var lastAutoLoadMs by remember(paneKey, selectedSessionPath) { mutableLongStateOf(0L) }
     var lastSnapshotRev by remember(paneKey) { mutableStateOf<Long?>(null) }
     val refreshInFlight = remember(paneKey) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val listState = remember(paneKey, selectedSessionPath) { LazyListState() }
 
     LaunchedEffect(defaultFollowLatest) {
         followLatest = defaultFollowLatest
+        userDisabledFollow = !defaultFollowLatest
     }
     var errorMessage by remember(paneKey) { mutableStateOf<String?>(null) }
     var draftText by remember(paneKey) { mutableStateOf("") }
@@ -282,25 +292,44 @@ fun AgentChatView(
     }
 
     suspend fun performRefresh(forceReload: Boolean, initial: Boolean) {
-        if (!forceReload && !refreshInFlight.compareAndSet(false, true)) return
-        if (forceReload) {
+        var effForce = forceReload
+        if (!userSelectedSession &&
+            !agentKindHint.isNullOrEmpty() &&
+            !selectedAgentKind.isNullOrEmpty() &&
+            selectedAgentKind != agentKindHint
+        ) {
+            selectedSessionId = null
+            selectedSessionPath = null
+            selectedAgentKind = null
+            lastSnapshotRev = null
+            snapshot = null
+            TerminalAgentUsageCache.clearSession(pane.hostId, pane.blockId)
+            effForce = true
+        }
+        if (!effForce && !refreshInFlight.compareAndSet(false, true)) return
+        if (effForce) {
             refreshInFlight.set(true)
             lastSnapshotRev = null
         }
         if (initial) {
             isLoading = true
-        } else if (forceReload) {
+        } else if (effForce) {
             isRefreshing = true
         }
         try {
+            val effectiveKind = if (userSelectedSession) {
+                selectedAgentKind ?: agentKindHint
+            } else {
+                agentKindHint ?: selectedAgentKind
+            }
             val res = RettyNativeBridge.fetchAgentChatSnapshotIfChanged(
                 hostId = pane.hostId,
                 blockId = pane.blockId,
                 sessionId = selectedSessionId,
                 sessionPath = selectedSessionPath,
-                agentKind = selectedAgentKind ?: agentKindHint,
-                forceReload = forceReload,
-                knownRev = if (forceReload) null else lastSnapshotRev,
+                agentKind = effectiveKind,
+                forceReload = effForce,
+                knownRev = if (effForce) null else lastSnapshotRev,
             )
             res.onSuccess { snap ->
                 if (snap == null) {
@@ -317,7 +346,10 @@ fun AgentChatView(
                             .onSuccess { list -> if (list.isNotEmpty()) availableSessions = list }
                     }
                 }
-                if (selectedSessionPath == null && snap.sessionPath.isNotEmpty()) {
+                if (selectedSessionPath == null &&
+                    snap.sessionPath.isNotEmpty() &&
+                    (agentKindHint == null || snap.agent == agentKindHint)
+                ) {
                     selectedSessionId = snap.sessionId
                     selectedSessionPath = snap.sessionPath
                     selectedAgentKind = snap.agent
@@ -369,9 +401,23 @@ fun AgentChatView(
         }
     }
 
+    fun captureTurnAnchor(): Pair<String, Int>? {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val item = visible.firstOrNull { info ->
+            val k = info.key as? String
+            k != null &&
+                k != "chat_load_earlier" &&
+                k != "agent_chat_bottom" &&
+                k != "agent_live_activity"
+        } ?: return null
+        val key = item.key as? String ?: return null
+        return key to item.offset
+    }
+
     suspend fun loadEarlierHistory() {
         if (isLoadingEarlier) return
         isLoadingEarlier = true
+        loadEarlierError = false
         val prevCount = snapshot?.turns?.size ?: 0
         try {
             RettyNativeBridge.fetchAgentChatSnapshotIfChanged(
@@ -388,14 +434,39 @@ fun AgentChatView(
                     lastSnapshotRev = snap.snapshotRev
                     snap.snapshotRev?.let { TerminalAgentUsageCache.setRev(pane.hostId, pane.blockId, it) }
                     val added = (snap.turns.size - prevCount).coerceAtLeast(0)
-                    visibleTurnLimit += maxOf(24, added)
+                    val anchor = if (added > 0) captureTurnAnchor() else null
+                    if (added > 0) {
+                        visibleTurnLimit += minOf(16, added)
+                    }
                     if (snapshot != snap) {
                         snapshot = snap
                     }
+                    if (anchor != null) {
+                        pendingAnchor = anchor
+                        anchorToken++
+                    }
                 }
+            }.onFailure {
+                loadEarlierError = true
             }
         } finally {
             isLoadingEarlier = false
+        }
+    }
+
+    fun triggerLoadEarlierBatch() {
+        val snap = snapshot ?: return
+        if (isLoading || isLoadingEarlier || pendingAnchor != null) return
+        val startIdx = (snap.turns.size - visibleTurnLimit).coerceAtLeast(0)
+        if (startIdx > 0) {
+            val anchor = captureTurnAnchor()
+            visibleTurnLimit += 16
+            if (anchor != null) {
+                pendingAnchor = anchor
+                anchorToken++
+            }
+        } else if (snap.hasEarlierHistory) {
+            scope.launch { loadEarlierHistory() }
         }
     }
 
@@ -554,6 +625,23 @@ fun AgentChatView(
         }
     }
 
+    // Re-discover immediately if live detected agent disagrees with an auto-selected session
+    LaunchedEffect(paneKey, agentKindHint, isActive) {
+        if (isActive &&
+            !agentKindHint.isNullOrEmpty() &&
+            !userSelectedSession &&
+            !selectedAgentKind.isNullOrEmpty() &&
+            selectedAgentKind != agentKindHint
+        ) {
+            selectedSessionId = null
+            selectedSessionPath = null
+            selectedAgentKind = null
+            snapshot = null
+            TerminalAgentUsageCache.clearSession(pane.hostId, pane.blockId)
+            performRefresh(forceReload = true, initial = true)
+        }
+    }
+
     // Track whether this client initiated the current turn so post-turn `/usage` runs cleanly.
     var sentPromptThisTurn by remember(paneKey) { mutableStateOf(false) }
     var wasBusyForUsage by remember(paneKey) { mutableStateOf(isAgentBusy) }
@@ -650,6 +738,8 @@ fun AgentChatView(
             inlineVtCmdLabel = null
             selectedSessionId = null
             selectedSessionPath = null
+            selectedAgentKind = null
+            userSelectedSession = false
             snapshot = null
             pendingPrompts.clear()
             burstUntilMs = System.currentTimeMillis() + 12_000L
@@ -777,7 +867,6 @@ fun AgentChatView(
         }
     }
 
-    val listState = remember(paneKey, selectedSessionPath) { LazyListState() }
     val totalItemsCount by remember(listState) {
         derivedStateOf { listState.layoutInfo.totalItemsCount }
     }
@@ -803,6 +892,9 @@ fun AgentChatView(
                 if (!didInitialScroll) return@collect
                 if (nearBottom) {
                     pinnedToBottom = true
+                    if (!scrolling && defaultFollowLatest && !userDisabledFollow && !followLatest) {
+                        followLatest = true
+                    }
                 } else if (scrolling) {
                     pinnedToBottom = false
                 }
@@ -842,17 +934,88 @@ fun AgentChatView(
         }
     }
 
+    // Restore exact pixel scroll position after prepending earlier turns at the top
+    LaunchedEffect(listState, anchorToken) {
+        val anchor = pendingAnchor ?: return@LaunchedEffect
+        val snap = snapshot
+        if (snap != null) {
+            val curStartIdx = (snap.turns.size - visibleTurnLimit).coerceAtLeast(0)
+            val curVisible = if (curStartIdx > 0) snap.turns.subList(curStartIdx, snap.turns.size) else snap.turns
+            val turnIdx = curVisible.indexOfFirst { it.id == anchor.first }
+            if (turnIdx >= 0) {
+                val hasHeader = curStartIdx > 0 || snap.hasEarlierHistory
+                val listIdx = (if (hasHeader) 1 else 0) + turnIdx
+                val itemOffset = anchor.second
+                // LazyListState.scrollToItem requires a non-negative scrollOffset; when itemOffset > 0
+                // (item started below viewport top), scrollToItem(listIdx, 0) then scrollBy(-itemOffset).
+                runCatching { listState.scrollToItem(listIdx, (-itemOffset).coerceAtLeast(0)) }
+                if (itemOffset > 0) {
+                    runCatching { listState.scrollBy(-itemOffset.toFloat()) }
+                }
+            }
+        }
+        pendingAnchor = null
+    }
+
+    val hasMoreEarlier by rememberUpdatedState(
+        snapshot?.let { s -> (s.turns.size > visibleTurnLimit) || s.hasEarlierHistory } ?: false,
+    )
+    val latestIsLoadingEarlier by rememberUpdatedState(isLoadingEarlier)
+    val latestIsLoading by rememberUpdatedState(isLoading)
+    val latestPinnedToBottom by rememberUpdatedState(pinnedToBottom)
+    val latestPendingAnchor by rememberUpdatedState(pendingAnchor)
+
+    // Automatically lazy-load earlier history in small chunks as the user scrolls near the top
+    LaunchedEffect(listState, didInitialScroll) {
+        if (!didInitialScroll) return@LaunchedEffect
+        var prevIdx = listState.firstVisibleItemIndex
+        var prevOff = listState.firstVisibleItemScrollOffset
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
+        }.collect { (idx, off, scrolling) ->
+            val scrollingUp = idx < prevIdx || (idx == prevIdx && off < prevOff)
+            prevIdx = idx
+            prevOff = off
+            if (scrollingUp && scrolling) {
+                if (followLatest) followLatest = false
+                if (pinnedToBottom) pinnedToBottom = false
+            }
+            if (!hasMoreEarlier ||
+                latestIsLoading ||
+                latestIsLoadingEarlier ||
+                latestPinnedToBottom ||
+                latestPendingAnchor != null
+            ) {
+                return@collect
+            }
+            if (idx <= 2 && (scrollingUp || (idx == 0 && scrolling))) {
+                val now = System.currentTimeMillis()
+                if (now - lastAutoLoadMs >= 400L) {
+                    lastAutoLoadMs = now
+                    triggerLoadEarlierBatch()
+                }
+            }
+        }
+    }
+
     val liveSignature = remember(snapshot, pendingPrompts.size, isWorking) {
         val s = snapshot
         val last = s?.turns?.lastOrNull()
-        "${s?.turns?.size ?: 0}:${last?.timeline?.size ?: 0}:${last?.finalResponse?.length ?: 0}:${s?.liveTailLines?.lastOrNull() ?: ""}:${pendingPrompts.size}:$isWorking"
+        "${last?.id.orEmpty()}:${last?.timeline?.size ?: 0}:${last?.finalResponse?.length ?: 0}:${s?.liveTailLines?.lastOrNull() ?: ""}:${pendingPrompts.size}:$isWorking"
     }
 
     LaunchedEffect(listState, liveSignature) {
         if (!didInitialScroll || isLoadingEarlier) return@LaunchedEffect
         val count = listState.layoutInfo.totalItemsCount
-        if (count > 0 && (followLatest || pinnedToBottom || pendingPrompts.isNotEmpty())) {
-            if (pendingPrompts.isNotEmpty() || followLatest) pinnedToBottom = true
+        if (count > 0 && (followLatest || pendingPrompts.isNotEmpty())) {
+            if (pendingPrompts.isNotEmpty() && defaultFollowLatest && !userDisabledFollow) {
+                followLatest = true
+            }
+            pinnedToBottom = true
             withFrameNanos {}
             val latest = listState.layoutInfo.totalItemsCount
             if (latest > 0) {
@@ -1170,15 +1333,16 @@ fun AgentChatView(
                                 val isZh = lang.resolvedCode == "zh-Hans"
                                 val label = when {
                                     isLoadingEarlier -> if (isZh) "正在加载更早历史…" else "Loading earlier history…"
+                                    loadEarlierError -> if (isZh) "加载失败，点击重试" else "Failed to load — tap to retry"
                                     startIdx > 0 -> {
-                                        val step = minOf(startIdx, 24)
-                                        if (isZh) "显示更早 $step 轮（共 $startIdx 轮）" else "Show $step earlier ($startIdx hidden)"
+                                        val step = minOf(startIdx, 16)
+                                        if (isZh) "上滑或点击显示更早 $step 轮（共 $startIdx 轮）" else "Scroll up or tap for $step earlier ($startIdx hidden)"
                                     }
                                     else -> {
                                         val mb = snap.earlierBytes.toDouble() / (1024.0 * 1024.0)
                                         val sz = if (mb >= 1.0) String.format(java.util.Locale.US, "%.1f MB", mb)
                                         else "${maxOf(1L, snap.earlierBytes / 1024L)} KB"
-                                        if (isZh) "加载更早对话历史（约 $sz）" else "Load earlier history (~$sz)"
+                                        if (isZh) "上滑或点击加载更早历史（约 $sz）" else "Scroll up or tap to load earlier (~$sz)"
                                     }
                                 }
                                 Box(
@@ -1193,15 +1357,15 @@ fun AgentChatView(
                                             .background(rgbColor(theme.paneHeaderBg))
                                             .border(
                                                 0.8.dp,
-                                                if (isLoadingEarlier) rgbColor(theme.accent) else rgbColor(theme.border),
+                                                when {
+                                                    isLoadingEarlier -> rgbColor(theme.accent)
+                                                    loadEarlierError -> rgbColor(theme.error)
+                                                    else -> rgbColor(theme.border)
+                                                },
                                                 CircleShape,
                                             )
                                             .clickable(enabled = !isLoadingEarlier) {
-                                                if (startIdx > 0) {
-                                                    visibleTurnLimit += 24
-                                                } else if (snap.hasEarlierHistory) {
-                                                    scope.launch { loadEarlierHistory() }
-                                                }
+                                                triggerLoadEarlierBatch()
                                             }
                                             .padding(horizontal = 13.dp, vertical = 6.dp),
                                     ) {
@@ -1213,15 +1377,19 @@ fun AgentChatView(
                                             )
                                         } else {
                                             Icon(
-                                                imageVector = Icons.Rounded.History,
+                                                imageVector = if (loadEarlierError) Icons.Rounded.Refresh else Icons.Rounded.History,
                                                 contentDescription = null,
-                                                tint = rgbColor(theme.textDim),
+                                                tint = if (loadEarlierError) rgbColor(theme.error) else rgbColor(theme.textDim),
                                                 modifier = Modifier.size(14.dp),
                                             )
                                         }
                                         Text(
                                             text = label,
-                                            color = if (isLoadingEarlier) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                                            color = when {
+                                                isLoadingEarlier -> rgbColor(theme.accent)
+                                                loadEarlierError -> rgbColor(theme.error)
+                                                else -> rgbColor(theme.textDim)
+                                            },
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                         )
@@ -1409,6 +1577,7 @@ fun AgentChatView(
                                 )
                                 .clickable {
                                     followLatest = !followLatest
+                                    userDisabledFollow = !followLatest
                                     if (followLatest) {
                                         pinnedToBottom = true
                                         val count = listState.layoutInfo.totalItemsCount
@@ -1436,6 +1605,9 @@ fun AgentChatView(
                                     .background(rgbColor(theme.paneHeaderBg))
                                     .border(0.8.dp, rgbColor(theme.border), CircleShape)
                                     .clickable {
+                                        if (defaultFollowLatest && !userDisabledFollow) {
+                                            followLatest = true
+                                        }
                                         pinnedToBottom = true
                                         val count = listState.layoutInfo.totalItemsCount
                                         if (count > 0) {
@@ -1690,22 +1862,46 @@ fun AgentChatView(
             }
         }
 
-        // 4. Bottom Pill Composer (Staged Attachments + Attach/Session Menu + Multiline Input + Send/Stop)
+        // 4. Taller 2-Row Composer Card (Centered max 720.dp on Tablet; full width on Phone)
         val trimmedDraft = draftText.trim()
         val canSend = (trimmedDraft.isNotEmpty() || pendingAttachments.isNotEmpty()) && !isSending
         val imeOpen = composerFocused || WindowInsets.ime.getBottom(density) > 0
-        val composerShape = RoundedCornerShape(if (pendingAttachments.isEmpty()) 24.dp else 18.dp)
+        val composerShape = RoundedCornerShape(18.dp)
+        val usageSummary = snapshot?.usage
+        val isZh = lang.resolvedCode == "zh-Hans"
+        val modelCmd = if (activeAgentKey == "opencode") "/models" else "/model"
+        val modelText = (usageSummary?.model ?: snapshot?.model)?.let { formatShortModelNameKt(it) }
+        val thinkingText = usageSummary?.thinkingLevel
+        val modeText = usageSummary?.modeLabel
+        var effortMenuExpanded by remember { mutableStateOf(false) }
 
+        fun openInteractiveSlash(cmd: String) {
+            inlineVtOpen = true
+            inlineVtCmdLabel = cmd
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            burstUntilMs = System.currentTimeMillis() + 20_000L
+            scope.launch {
+                RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, cmd)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp)
+                .widthIn(max = 720.dp)
                 .shadow(4.dp, composerShape)
                 .clip(composerShape)
                 .background(rgbColor(theme.paneHeaderBg))
                 .border(0.8.dp, rgbColor(theme.border), composerShape)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (pendingAttachments.isNotEmpty()) {
                 Column(
@@ -1848,15 +2044,47 @@ fun AgentChatView(
                 }
             }
 
+            // Top row inside composer card: full-width multiline input
+            BasicTextField(
+                value = draftText,
+                onValueChange = { draftText = it },
+                maxLines = 6,
+                textStyle = TextStyle(
+                    color = rgbColor(theme.text),
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                ),
+                cursorBrush = SolidColor(rgbColor(theme.accent)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 36.dp)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .onFocusChanged { composerFocused = it.isFocused },
+                decorationBox = { inner ->
+                    if (draftText.isEmpty()) {
+                        Text(
+                            text = L10n.fmt("chat.message_agent_placeholder", lang, activeAgentName),
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                },
+            )
+
+            // Bottom toolbar inside composer card:
+            // Left: + (attach/session), Inline VT, Mode pill; Right: Model, Thinking, Keyboard hide, Send/Stop
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
                             .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
                             .clickable { attachMenuExpanded = true },
@@ -1866,7 +2094,7 @@ fun AgentChatView(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = null,
                             tint = rgbColor(theme.text),
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     DropdownMenu(
@@ -1880,7 +2108,7 @@ fun AgentChatView(
                                     Icon(Icons.Rounded.ContentPaste, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        if (lang.resolvedCode == "zh-Hans") "粘贴剪贴板图片" else "Paste Clipboard Image",
+                                        if (isZh) "粘贴剪贴板图片" else "Paste Clipboard Image",
                                         color = rgbColor(theme.text),
                                         fontSize = 13.5.sp,
                                     )
@@ -1924,7 +2152,7 @@ fun AgentChatView(
                                     Icon(Icons.Rounded.SwapHoriz, null, tint = rgbColor(theme.textDim), modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        if (lang.resolvedCode == "zh-Hans") "切换会话" else "Switch Session",
+                                        if (isZh) "切换会话" else "Switch Session",
                                         color = rgbColor(theme.text),
                                         fontSize = 13.5.sp,
                                     )
@@ -1952,6 +2180,7 @@ fun AgentChatView(
                                 selectedSessionId = null
                                 selectedSessionPath = null
                                 selectedAgentKind = null
+                                userSelectedSession = false
                                 scope.launch { performRefresh(forceReload = true, initial = false) }
                             },
                         )
@@ -1996,6 +2225,7 @@ fun AgentChatView(
                                         selectedSessionId = cand.id
                                         selectedSessionPath = cand.path
                                         selectedAgentKind = cand.agent
+                                        userSelectedSession = true
                                         didAutoExpandTurnId = null
                                         expandedTurnIds.clear()
                                         snapshot = null
@@ -2008,140 +2238,264 @@ fun AgentChatView(
                     }
                 }
 
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (inlineVtOpen) rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.24f else 0.16f)
-                        else if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
-                    )
-                    .clickable {
-                        inlineVtOpen = !inlineVtOpen
-                        if (inlineVtOpen) {
-                            burstUntilMs = System.currentTimeMillis() + 20_000L
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = "Inline VT",
-                    tint = if (inlineVtOpen) rgbColor(theme.accent) else rgbColor(theme.textDim),
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            BasicTextField(
-                value = draftText,
-                onValueChange = { draftText = it },
-                maxLines = 5,
-                textStyle = TextStyle(
-                    color = rgbColor(theme.text),
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                ),
-                cursorBrush = SolidColor(rgbColor(theme.accent)),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 7.dp, horizontal = 4.dp)
-                    .onFocusChanged { composerFocused = it.isFocused },
-                decorationBox = { inner ->
-                    if (draftText.isEmpty()) {
-                        Text(
-                            text = L10n.fmt("chat.message_agent_placeholder", lang, activeAgentName),
-                            color = rgbColor(theme.textFaint),
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    inner()
-                },
-            )
-
-            if (imeOpen) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
-                        .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
+                        .background(
+                            if (inlineVtOpen) rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.24f else 0.16f)
+                            else if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
+                        )
                         .clickable {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
+                            inlineVtOpen = !inlineVtOpen
+                            if (inlineVtOpen) {
+                                burstUntilMs = System.currentTimeMillis() + 20_000L
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.KeyboardHide,
-                        contentDescription = null,
-                        tint = rgbColor(theme.textDim),
-                        modifier = Modifier.size(17.dp),
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = "Inline VT",
+                        tint = if (inlineVtOpen) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
-            }
 
-            when {
-                canSend -> {
-                    Box(
+                if (!modeText.isNullOrBlank()) {
+                    Text(
+                        text = modeText,
+                        color = rgbColor(theme.blocked),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(rgbColor(theme.accent))
-                            .clickable { submitPrompt() },
-                        contentAlignment = Alignment.Center,
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                            .clickable {
+                                burstUntilMs = System.currentTimeMillis() + 5_000L
+                                sendQuickInput(if (activeAgentKey == "opencode") "tab" else "shift_tab")
+                            }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                // Model selector pill -> opens inline `/model` picker
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 136.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f))
+                        .clickable { openInteractiveSlash(modelCmd) }
+                        .padding(horizontal = 6.dp, vertical = 3.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = modelText ?: if (isZh) "模型" else "Model",
+                        color = rgbColor(theme.textDim),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textFaint),
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+
+                // Thinking / Effort pill
+                Box {
+                    Text(
+                        text = "✦ ${thinkingText ?: if (isZh) "思考" else "Think"}",
+                        color = if (thinkingText != null) rgbColor(theme.accent) else rgbColor(theme.textFaint),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (thinkingText != null) {
+                                    rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.18f else 0.12f)
+                                } else if (theme.dark) {
+                                    Color.White.copy(alpha = 0.06f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.05f)
+                                },
+                            )
+                            .clickable {
+                                when (activeAgentKey) {
+                                    "pi", "omp" -> {
+                                        burstUntilMs = System.currentTimeMillis() + 5_000L
+                                        sendQuickInput("shift_tab")
+                                    }
+                                    "claude", "hermes" -> effortMenuExpanded = true
+                                    else -> openInteractiveSlash(modelCmd)
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 3.5.dp),
+                    )
+                    val isHermes = activeAgentKey == "hermes"
+                    DropdownMenu(
+                        expanded = effortMenuExpanded,
+                        onDismissRequest = { effortMenuExpanded = false },
+                        modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp),
+                        val effortOptions = if (isHermes) {
+                            listOf(
+                                "none" to if (isZh) "关闭 (Off)" else "Off",
+                                "low" to if (isZh) "低 (Low)" else "Low",
+                                "medium" to if (isZh) "中 (Medium)" else "Medium",
+                                "high" to if (isZh) "高 (High)" else "High",
+                                "xhigh" to if (isZh) "极高 (XHigh)" else "XHigh",
+                                "max" to if (isZh) "最高 (Max)" else "Max",
+                            )
+                        } else {
+                            listOf(
+                                "low" to if (isZh) "低 (Low)" else "Low",
+                                "medium" to if (isZh) "中 (Medium)" else "Medium",
+                                "high" to if (isZh) "高 (High)" else "High",
+                                "max" to if (isZh) "最高 (Max)" else "Max",
+                            )
+                        }
+                        effortOptions.forEach { (arg, lbl) ->
+                            DropdownMenuItem(
+                                text = { Text(lbl, color = rgbColor(theme.text), fontSize = 13.sp) },
+                                onClick = {
+                                    effortMenuExpanded = false
+                                    burstUntilMs = System.currentTimeMillis() + 5_000L
+                                    val effortCmd = if (isHermes) "/reasoning $arg" else "/effort $arg"
+                                    scope.launch {
+                                        RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, effortCmd)
+                                    }
+                                },
+                            )
+                        }
+                        HorizontalDivider(color = rgbColor(theme.borderSubtle))
+                        if (!isHermes) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isZh) "切换模式 (⇧Tab)" else "Cycle Mode (⇧Tab)",
+                                        color = rgbColor(theme.textDim),
+                                        fontSize = 12.5.sp,
+                                    )
+                                },
+                                onClick = {
+                                    effortMenuExpanded = false
+                                    burstUntilMs = System.currentTimeMillis() + 5_000L
+                                    sendQuickInput("shift_tab")
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (isHermes) {
+                                        if (isZh) "打开 /reasoning…" else "Open /reasoning…"
+                                    } else {
+                                        if (isZh) "打开 /effort 选择器…" else "Open /effort picker…"
+                                    },
+                                    color = rgbColor(theme.textDim),
+                                    fontSize = 12.5.sp,
+                                )
+                            },
+                            onClick = {
+                                effortMenuExpanded = false
+                                openInteractiveSlash(if (isHermes) "/reasoning" else "/effort")
+                            },
                         )
                     }
                 }
-                isWorking -> {
+
+                if (imeOpen) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .background(rgbColor(theme.error))
+                            .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
                             .clickable {
-                                scope.launch {
-                                    RettyNativeBridge.interruptAgentChat(pane.hostId, pane.sessionId, pane.blockId)
-                                    onToast(L10n.tr("chat.interrupt_sent", lang))
-                                }
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                             },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = L10n.tr("chat.stop_agent", lang),
-                            tint = Color.White,
+                            imageVector = Icons.Rounded.KeyboardHide,
+                            contentDescription = null,
+                            tint = rgbColor(theme.textDim),
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 }
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (theme.dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = null,
-                            tint = rgbColor(theme.textFaint),
-                            modifier = Modifier.size(17.dp),
-                        )
+
+                when {
+                    canSend -> {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(rgbColor(theme.accent))
+                                .clickable { submitPrompt() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowUpward,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    isWorking -> {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(rgbColor(theme.error))
+                                .clickable {
+                                    scope.launch {
+                                        RettyNativeBridge.interruptAgentChat(pane.hostId, pane.sessionId, pane.blockId)
+                                        onToast(L10n.tr("chat.interrupt_sent", lang))
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = L10n.tr("chat.stop_agent", lang),
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(if (theme.dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowUpward,
+                                contentDescription = null,
+                                tint = rgbColor(theme.textFaint),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
-            }
+        }
         }
 
-        val usageSummary = snapshot?.usage
         if (showUsageFooter) {
             val usageCmd = when (activeAgentKey) {
                 "codex" -> "/status"
@@ -2149,41 +2503,13 @@ fun AgentChatView(
                 "omp", "pi" -> "/session"
                 else -> "/usage"
             }
-            val modelCmd = if (activeAgentKey == "opencode") "/models" else "/model"
-            fun openInteractiveSlash(cmd: String) {
-                inlineVtOpen = true
-                inlineVtCmdLabel = cmd
-                focusManager.clearFocus()
-                keyboardController?.hide()
-                burstUntilMs = System.currentTimeMillis() + 20_000L
-                scope.launch {
-                    RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, cmd)
-                }
-            }
             AgentUsageFooterStrip(
                 usage = usageSummary,
-                fallbackModel = snapshot?.model,
                 agentKey = activeAgentKey,
                 usageCmdHint = usageCmd,
                 hasForegroundAgent = agentKindHint != null,
                 isProbingUsage = isProbingUsage,
                 theme = theme,
-                lang = lang,
-                onTapModel = { openInteractiveSlash(modelCmd) },
-                onTapModeCycle = {
-                    burstUntilMs = System.currentTimeMillis() + 5_000L
-                    sendQuickInput(if (activeAgentKey == "opencode") "tab" else "shift_tab")
-                },
-                onSelectEffort = { lvl ->
-                    burstUntilMs = System.currentTimeMillis() + 5_000L
-                    val effortCmd = if (activeAgentKey == "hermes") "/reasoning $lvl" else "/effort $lvl"
-                    scope.launch {
-                        RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, effortCmd)
-                    }
-                },
-                onOpenEffortPicker = {
-                    openInteractiveSlash(if (activeAgentKey == "hermes") "/reasoning" else "/effort")
-                },
                 onTapUsage = {
                     if (!isAgentBusy && !isProbingUsage && agentKindHint != null) {
                         scope.launch {
@@ -3805,279 +4131,159 @@ private fun AgentQueuedMessagesCard(
     }
 }
 
+private fun formatCompactResetHintKt(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val toks = trimmed.split(Regex("\\s+"))
+    val isDuration = toks.isNotEmpty() && toks.all { tok ->
+        tok.length >= 2 &&
+            tok.last().lowercaseChar() in listOf('d', 'h', 'm') &&
+            tok.dropLast(1).all { it.isDigit() }
+    }
+    if (isDuration) {
+        val sb = StringBuilder()
+        var kept = 0
+        for (tok in toks) {
+            val num = tok.dropLast(1).toLongOrNull() ?: 0L
+            if (num == 0L) continue
+            sb.append(num).append(tok.last().lowercaseChar())
+            kept += 1
+            if (kept >= 2) break
+        }
+        if (sb.isNotEmpty()) return sb.toString()
+    }
+    return trimmed
+}
+
 @Composable
 private fun AgentUsageFooterStrip(
     usage: AgentUsageSummary?,
-    fallbackModel: String?,
     agentKey: String,
     usageCmdHint: String,
     hasForegroundAgent: Boolean = true,
     isProbingUsage: Boolean = false,
     theme: ThemePalette,
-    lang: AppLanguage,
-    onTapModel: () -> Unit,
-    onTapModeCycle: () -> Unit,
-    onSelectEffort: (String) -> Unit,
-    onOpenEffortPicker: () -> Unit,
     onTapUsage: () -> Unit,
 ) {
-    val isZh = lang.resolvedCode == "zh-Hans"
-    val modelText = (usage?.model ?: fallbackModel)?.let { formatShortModelNameKt(it) }
-    val thinkingText = usage?.thinkingLevel
-    val modeText = usage?.modeLabel
     val hasUsageMetrics = usage != null && (
         !usage.planLabel.isNullOrBlank() ||
             usage.contextPercent != null ||
             usage.contextTokens > 0L ||
             usage.quotaWindows.isNotEmpty()
         )
-    var effortMenuExpanded by remember { mutableStateOf(false) }
+    val supportsSlashUsage = agentKey == "agy" || agentKey == "claude" || agentKey == "codex"
+    if (!hasForegroundAgent || (!hasUsageMetrics && !supportsSlashUsage)) return
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 12.dp)
             .padding(bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 720.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(
+                    if (isProbingUsage) {
+                        rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f)
+                    } else {
+                        Color.Transparent
+                    },
+                )
+                .clickable(enabled = !isProbingUsage) { onTapUsage() }
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (!modeText.isNullOrBlank()) {
+            if (!usage?.planLabel.isNullOrBlank()) {
                 Text(
-                    text = modeText,
-                    color = rgbColor(theme.blocked),
+                    text = usage!!.planLabel!!,
+                    color = rgbColor(theme.accent),
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.5.dp))
-                        .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.22f else 0.14f))
-                        .clickable { onTapModeCycle() }
-                        .padding(horizontal = 5.5.dp, vertical = 2.dp),
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
             }
-
-            // Model selector pill -> opens inline `/model` picker
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(if (theme.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f))
-                    .clickable { onTapModel() }
-                    .padding(horizontal = 5.5.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = modelText ?: if (isZh) "模型" else "Model",
-                    color = rgbColor(theme.textDim),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = rgbColor(theme.textFaint),
-                    modifier = Modifier.size(12.dp),
-                )
-            }
-
-            // Thinking / Effort pill
-            Box {
-                Text(
-                    text = "✦ ${thinkingText ?: if (isZh) "思考" else "Think"}",
-                    color = if (thinkingText != null) rgbColor(theme.accent) else rgbColor(theme.textFaint),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(
-                            if (thinkingText != null) {
-                                rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.18f else 0.12f)
-                            } else if (theme.dark) {
-                                Color.White.copy(alpha = 0.06f)
-                            } else {
-                                Color.Black.copy(alpha = 0.05f)
-                            },
-                        )
-                        .clickable {
-                            when (agentKey) {
-                                "pi", "omp" -> onTapModeCycle()
-                                "claude", "hermes" -> effortMenuExpanded = true
-                                else -> onTapModel()
-                            }
-                        }
-                        .padding(horizontal = 5.5.dp, vertical = 2.dp),
-                )
-                val isHermes = agentKey == "hermes"
-                DropdownMenu(
-                    expanded = effortMenuExpanded,
-                    onDismissRequest = { effortMenuExpanded = false },
-                    modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
+            val ctxPct = usage?.contextPercent
+            val ctxTokens = usage?.contextTokens ?: 0L
+            if (ctxPct != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val effortOptions = if (isHermes) {
-                        listOf(
-                            "none" to if (isZh) "关闭 (Off)" else "Off",
-                            "low" to if (isZh) "低 (Low)" else "Low",
-                            "medium" to if (isZh) "中 (Medium)" else "Medium",
-                            "high" to if (isZh) "高 (High)" else "High",
-                            "xhigh" to if (isZh) "极高 (XHigh)" else "XHigh",
-                            "max" to if (isZh) "最高 (Max)" else "Max",
-                        )
-                    } else {
-                        listOf(
-                            "low" to if (isZh) "低 (Low)" else "Low",
-                            "medium" to if (isZh) "中 (Medium)" else "Medium",
-                            "high" to if (isZh) "高 (High)" else "High",
-                            "max" to if (isZh) "最高 (Max)" else "Max",
-                        )
-                    }
-                    effortOptions.forEach { (arg, lbl) ->
-                        DropdownMenuItem(
-                            text = { Text(lbl, color = rgbColor(theme.text), fontSize = 13.sp) },
-                            onClick = {
-                                effortMenuExpanded = false
-                                onSelectEffort(arg)
-                            },
-                        )
-                    }
-                    HorizontalDivider(color = rgbColor(theme.borderSubtle))
-                    if (!isHermes) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (isZh) "切换模式 (⇧Tab)" else "Cycle Mode (⇧Tab)",
-                                    color = rgbColor(theme.textDim),
-                                    fontSize = 12.5.sp,
-                                )
-                            },
-                            onClick = {
-                                effortMenuExpanded = false
-                                onTapModeCycle()
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (isHermes) {
-                                    if (isZh) "打开 /reasoning…" else "Open /reasoning…"
-                                } else {
-                                    if (isZh) "打开 /effort 选择器…" else "Open /effort picker…"
-                                },
-                                color = rgbColor(theme.textDim),
-                                fontSize = 12.5.sp,
-                            )
-                        },
-                        onClick = {
-                            effortMenuExpanded = false
-                            onOpenEffortPicker()
-                        },
-                    )
-                }
-            }
-        }
-
-        // Separate Usage / Quota tap target (only shown when a foreground agent is running)
-        val supportsSlashUsage = agentKey == "agy" || agentKey == "claude" || agentKey == "codex"
-        if (hasForegroundAgent && (hasUsageMetrics || supportsSlashUsage)) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(
-                        if (isProbingUsage) {
-                            rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f)
-                        } else {
-                            Color.Transparent
-                        },
-                    )
-                    .clickable(enabled = !isProbingUsage) { onTapUsage() }
-                    .padding(horizontal = 3.dp, vertical = 1.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (!usage?.planLabel.isNullOrBlank()) {
+                    UsageMiniProgressBar(percent = ctxPct, widthDp = 22f, theme = theme)
                     Text(
-                        text = usage!!.planLabel!!,
-                        color = rgbColor(theme.accent),
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
-                val ctxPct = usage?.contextPercent
-                val ctxTokens = usage?.contextTokens ?: 0L
-                if (ctxPct != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        UsageMiniProgressBar(percent = ctxPct, widthDp = 28f, theme = theme)
-                        Text(
-                            text = if (ctxTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(ctxTokens)})" else "ctx $ctxPct%",
-                            color = rgbColor(theme.textDim),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 9.5.sp,
-                            maxLines = 1,
-                        )
-                    }
-                } else if (ctxTokens > 0L) {
-                    Text(
-                        text = "${formatCompactTokensKt(ctxTokens)} tok",
+                        text = if (ctxTokens > 0L) "ctx $ctxPct% ${formatCompactTokensKt(ctxTokens)}" else "ctx $ctxPct%",
                         color = rgbColor(theme.textDim),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 9.5.sp,
                         maxLines = 1,
                     )
                 }
-                (usage?.quotaWindows ?: emptyList()).take(2).forEach { qw ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                    ) {
-                        UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 22f, theme = theme)
+            } else if (ctxTokens > 0L) {
+                Text(
+                    text = "${formatCompactTokensKt(ctxTokens)} tok",
+                    color = rgbColor(theme.textDim),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                )
+            }
+            (usage?.quotaWindows ?: emptyList()).take(2).forEach { qw ->
+                val compactReset = qw.resetHint?.let { formatCompactResetHintKt(it) }?.takeIf { it.isNotEmpty() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                ) {
+                    UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 20f, theme = theme)
+                    Text(
+                        text = "${qw.label} ${qw.usedPercent}%",
+                        color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                    )
+                    if (compactReset != null) {
                         Text(
-                            text = "${qw.label} ${qw.usedPercent}%",
-                            color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
+                            text = compactReset,
+                            color = rgbColor(theme.textFaint),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
                             maxLines = 1,
                         )
                     }
                 }
-                if (isProbingUsage) {
-                    Text(
-                        text = "...",
-                        color = rgbColor(theme.accent),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.5.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                } else if (usage == null || usage.quotaWindows.isEmpty()) {
-                    Text(
-                        text = usageCmdHint,
-                        color = rgbColor(theme.textFaint),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.5.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
+            }
+            if (isProbingUsage) {
+                Text(
+                    text = "...",
+                    color = rgbColor(theme.accent),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            } else if (usage == null || usage.quotaWindows.isEmpty()) {
+                Text(
+                    text = usageCmdHint,
+                    color = rgbColor(theme.textFaint),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
             }
         }
     }
@@ -4351,75 +4557,150 @@ fun TerminalAgentUsageBar(
                 thickness = 0.5.dp,
                 color = rgbColor(theme.border).copy(alpha = if (theme.dark) 0.5f else 0.7f),
             )
-            Box(modifier = Modifier.padding(top = 5.dp)) {
-                AgentUsageFooterStrip(
-                    usage = currentUsage,
-                    fallbackModel = currentUsage.model,
-                    agentKey = agentKind,
-                    usageCmdHint = usageCmd,
-                    hasForegroundAgent = true,
-                    isProbingUsage = isProbingUsage,
-                    theme = theme,
-                    lang = AppLanguage.SYSTEM,
-                    onTapModel = {
-                        scope.launch {
-                            RettyNativeBridge.sendAgentChatPrompt(
-                                hostId,
-                                sessionId,
-                                blockId,
-                                if (agentKind == "opencode") "/models" else "/model",
+            val onTapTerminalUsage: () -> Unit = {
+                if (!latestIsWorking && !isProbingUsage) {
+                    scope.launch {
+                        isProbingUsage = true
+                        try {
+                            RettyNativeBridge.probeAgentChatUsage(
+                                hostId = hostId,
+                                sessionId = sessionId,
+                                blockId = blockId,
+                                agentKind = agentKind,
+                                activeModel = currentUsage.model,
+                                manual = true,
+                            ).getOrNull()?.let { fresh ->
+                                val merged = currentUsage.mergingQuota(fresh)
+                                if (!merged.isEmpty) {
+                                    TerminalAgentUsageCache.set(hostId, blockId, merged)
+                                    usage = merged
+                                }
+                            }
+                            pollOnce()
+                        } finally {
+                            isProbingUsage = false
+                        }
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !isProbingUsage) { onTapTerminalUsage() }
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (!currentUsage.planLabel.isNullOrBlank()) {
+                        Text(
+                            text = currentUsage.planLabel,
+                            color = rgbColor(theme.accent),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                    if (!currentUsage.model.isNullOrBlank()) {
+                        Text(
+                            text = formatShortModelNameKt(currentUsage.model),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    val ctxPct = currentUsage.contextPercent
+                    val ctxTokens = currentUsage.contextTokens
+                    if (ctxPct != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            UsageMiniProgressBar(percent = ctxPct, widthDp = 24f, theme = theme)
+                            Text(
+                                text = if (ctxTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(ctxTokens)})" else "ctx $ctxPct%",
+                                color = rgbColor(theme.textDim),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
                             )
                         }
-                    },
-                    onTapModeCycle = {
-                        scope.launch {
-                            RettyNativeBridge.sendAgentQuickInput(
-                                hostId,
-                                sessionId,
-                                blockId,
-                                if (agentKind == "opencode") "tab" else "shift_tab",
-                            )
-                        }
-                    },
-                    onSelectEffort = { lvl ->
-                        val effortCmd = if (agentKind == "hermes") "/reasoning $lvl" else "/effort $lvl"
-                        scope.launch {
-                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, effortCmd)
-                        }
-                    },
-                    onOpenEffortPicker = {
-                        val pickerCmd = if (agentKind == "hermes") "/reasoning" else "/effort"
-                        scope.launch {
-                            RettyNativeBridge.sendAgentChatPrompt(hostId, sessionId, blockId, pickerCmd)
-                        }
-                    },
-                    onTapUsage = {
-                        if (!latestIsWorking && !isProbingUsage) {
-                            scope.launch {
-                                isProbingUsage = true
-                                try {
-                                    RettyNativeBridge.probeAgentChatUsage(
-                                        hostId = hostId,
-                                        sessionId = sessionId,
-                                        blockId = blockId,
-                                        agentKind = agentKind,
-                                        activeModel = currentUsage.model,
-                                        manual = true,
-                                    ).getOrNull()?.let { fresh ->
-                                        val merged = currentUsage.mergingQuota(fresh)
-                                        if (!merged.isEmpty) {
-                                            TerminalAgentUsageCache.set(hostId, blockId, merged)
-                                            usage = merged
-                                        }
-                                    }
-                                    pollOnce()
-                                } finally {
-                                    isProbingUsage = false
+                    } else if (ctxTokens > 0L) {
+                        Text(
+                            text = "${formatCompactTokensKt(ctxTokens)} tok",
+                            color = rgbColor(theme.textDim),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    if (currentUsage.quotaWindows.isEmpty()) {
+                        Text(
+                            text = if (isProbingUsage) "..." else usageCmd,
+                            color = if (isProbingUsage) rgbColor(theme.accent) else rgbColor(theme.textFaint),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                if (currentUsage.quotaWindows.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        currentUsage.quotaWindows.take(2).forEach { qw ->
+                            val compactReset = qw.resetHint?.let { formatCompactResetHintKt(it) }?.takeIf { it.isNotEmpty() }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                            ) {
+                                UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 20f, theme = theme)
+                                Text(
+                                    text = "${qw.label} ${qw.usedPercent}%",
+                                    color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1,
+                                )
+                                if (compactReset != null) {
+                                    Text(
+                                        text = compactReset,
+                                        color = rgbColor(theme.textFaint),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                         }
-                    },
-                )
+                        if (isProbingUsage) {
+                            Text(
+                                text = "...",
+                                color = rgbColor(theme.accent),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -4507,29 +4788,36 @@ fun TerminalAgentUsageHeaderPill(
     val currentUsage = usage
     if (currentUsage != null && !currentUsage.isEmpty) {
         val rows = buildList {
-            currentUsage.contextPercent?.let { add("ctx" to it) }
-            currentUsage.quotaWindows.take(2).forEach { qw -> add(qw.label to qw.usedPercent) }
+            currentUsage.contextPercent?.let { pct ->
+                val tokHint = if (currentUsage.contextTokens > 0L) formatCompactTokensKt(currentUsage.contextTokens) else null
+                add(Triple("ctx", pct, tokHint))
+            }
+            currentUsage.quotaWindows.take(2).forEach { qw ->
+                val rh = qw.resetHint?.let { formatCompactResetHintKt(it) }?.takeIf { it.isNotEmpty() }
+                add(Triple(qw.label, qw.usedPercent, rh))
+            }
         }
+        val hasAnyHint = rows.any { it.third != null }
         val rowCount = rows.size
         val rowHDp = when {
-            rowCount >= 3 -> 7.5.dp
-            rowCount == 2 -> 9.5.dp
+            rowCount >= 3 -> 8.5.dp
+            rowCount == 2 -> 10.dp
             else -> 18.dp
         }
-        val barWDp = if (rowCount >= 3) 26.dp else 28.dp
+        val barWDp = if (rowCount >= 3) 24.dp else 28.dp
         val barHDp = when {
             rowCount >= 3 -> 3.dp
             rowCount == 2 -> 3.5.dp
             else -> 4.dp
         }
         val fontSp = when {
-            rowCount >= 3 -> 7.5.sp
+            rowCount >= 3 -> 8.sp
             rowCount == 2 -> 8.5.sp
             else -> 9.5.sp
         }
         val lineHeightSp = when {
-            rowCount >= 3 -> 7.5.sp
-            rowCount == 2 -> 9.5.sp
+            rowCount >= 3 -> 8.5.sp
+            rowCount == 2 -> 10.sp
             else -> 12.sp
         }
         val rowGapDp = when {
@@ -4574,11 +4862,11 @@ fun TerminalAgentUsageHeaderPill(
                         }
                     }
                 }
-                .padding(horizontal = 5.5.dp, vertical = if (rowCount >= 3) 1.dp else 2.dp),
+                .padding(horizontal = 6.dp, vertical = if (rowCount >= 3) 1.dp else 2.dp),
             verticalArrangement = Arrangement.spacedBy(rowGapDp),
         ) {
             if (rows.isNotEmpty()) {
-                rows.forEach { (lbl, rawPct) ->
+                rows.forEach { (lbl, rawPct, hint) ->
                     val pct = rawPct.coerceIn(0, 100)
                     val fillColor = when {
                         pct >= 90 -> rgbColor(theme.error)
@@ -4628,6 +4916,18 @@ fun TerminalAgentUsageHeaderPill(
                             textAlign = TextAlign.End,
                             modifier = Modifier.width(if (rowCount >= 2) 21.dp else 25.dp),
                         )
+                        if (hasAnyHint) {
+                            Text(
+                                text = hint ?: "",
+                                color = rgbColor(theme.textFaint),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = (fontSp.value - 0.5f).coerceAtLeast(7f).sp,
+                                lineHeight = lineHeightSp,
+                                maxLines = 1,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.widthIn(min = if (rowCount >= 2) 30.dp else 36.dp),
+                            )
+                        }
                     }
                 }
             } else {

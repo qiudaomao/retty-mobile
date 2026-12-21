@@ -84,6 +84,7 @@ struct SyncedPreferences: Codable, Equatable {
     let terminalInputField: Bool?
     let agentNotifications: Bool?
     let liveActivitiesEnabled: Bool?
+    let liveActivityStates: [String]?
     let fitWidthOnPhone: Bool
     let paneIconCutout: Bool
     let verticalTabs: Bool?

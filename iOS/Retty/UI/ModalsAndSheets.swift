@@ -906,6 +906,32 @@ struct SettingsSheet: View {
                                 SettingsIconBadge(systemName: "platter.filled.top.iphone", color: .cyan)
                             }
                         }
+
+                        if vm.liveActivitiesEnabled {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L10n.tr("settings.live_activities_states", lang: lang))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+
+                                VStack(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        liveActivityStatusChip(.working, lang: lang)
+                                        liveActivityStatusChip(.blocked, lang: lang)
+                                    }
+                                    HStack(spacing: 8) {
+                                        liveActivityStatusChip(.error, lang: lang)
+                                        liveActivityStatusChip(.done, lang: lang)
+                                    }
+                                }
+
+                                if vm.liveActivityStates.isEmpty {
+                                    Text(L10n.tr("settings.live_activities_states_none", lang: lang))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
                     }
 
                     Toggle(isOn: $vm.fitWidthOnPhone) {
@@ -1040,6 +1066,51 @@ struct SettingsSheet: View {
                 fontSlider = Double(ws.fontSize)
             }
         }
+    }
+
+    @ViewBuilder
+    private func liveActivityStatusChip(_ status: LiveActivityStatus, lang: AppLanguage) -> some View {
+        let isSelected = vm.liveActivityStates.contains(status)
+        let tint: Color = {
+            switch status {
+            case .working: return .blue
+            case .blocked: return .orange
+            case .error: return .red
+            case .done: return .green
+            }
+        }()
+
+        Button {
+            vm.toggleLiveActivityStatus(status)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: status.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isSelected ? tint : .secondary)
+                Text(status.label(lang: lang))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 2)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(isSelected ? tint : Color.secondary.opacity(0.5))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? tint.opacity(0.14) : Color(.tertiarySystemFill))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isSelected ? tint.opacity(0.45) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 

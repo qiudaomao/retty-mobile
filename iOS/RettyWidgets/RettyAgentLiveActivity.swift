@@ -101,6 +101,9 @@ struct RettyAgentLiveActivity: Widget {
                         if st.workingCount > 0 {
                             countPill(icon: "sparkles", count: st.workingCount, color: .blue)
                         }
+                        if st.blockedCount == 0 && st.workingCount == 0 && st.doneCount > 0 {
+                            countPill(icon: "checkmark.circle.fill", count: st.doneCount, color: .green)
+                        }
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {

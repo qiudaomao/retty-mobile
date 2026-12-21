@@ -239,7 +239,13 @@
 "settings.agent_notifications" = "에이전트 알림";
 "settings.agent_notifications_sub" = "AI 에이전트가 완료되거나 승인 대기 중일 때 알림";
 "settings.live_activities" = "실시간 현황 (Live Activity)";
-"settings.live_activities_sub" = "잠금 화면 및 Dynamic Island에 실행/대기 중인 에이전트 표시";
+"settings.live_activities_sub" = "잠금 화면 및 Dynamic Island에 선택한 상태의 에이전트 표시";
+"settings.live_activities_states" = "표시할 상태";
+"settings.live_activities_states_none" = "실시간 현황을 표시하려면 하나 이상의 상태를 선택하세요";
+"settings.live_activities_state_working" = "실행 중";
+"settings.live_activities_state_blocked" = "승인 필요";
+"settings.live_activities_state_error" = "오류";
+"settings.live_activities_state_done" = "완료됨";
 "notify.agent_blocked_title" = "%@ · 승인 필요";
 "notify.agent_done_title" = "%@ · 완료됨";
 "notify.agent_error_title" = "%@ · 오류";

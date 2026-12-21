@@ -239,7 +239,13 @@
 "settings.agent_notifications" = "Agent 通知";
 "settings.agent_notifications_sub" = "AI エージェントが完了または承認待ちのときに通知";
 "settings.live_activities" = "ライブアクティビティ";
-"settings.live_activities_sub" = "ロック画面と Dynamic Island に実行中・待機中のエージェントを表示";
+"settings.live_activities_sub" = "ロック画面と Dynamic Island に選択した状態のエージェントを表示";
+"settings.live_activities_states" = "表示するステータス";
+"settings.live_activities_states_none" = "ライブアクティビティを表示するには1つ以上選択してください";
+"settings.live_activities_state_working" = "実行中";
+"settings.live_activities_state_blocked" = "承認待ち";
+"settings.live_activities_state_error" = "エラー";
+"settings.live_activities_state_done" = "完了";
 "notify.agent_blocked_title" = "%@ · 承認待ち";
 "notify.agent_done_title" = "%@ · 完了";
 "notify.agent_error_title" = "%@ · エラー";

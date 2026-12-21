@@ -1205,7 +1205,18 @@ impl MobileEngine {
                         .iter()
                         .find(|h| h.config.id == host_id)
                         .and_then(|h| h.blocks.get(&block_id));
-                    let cwd = block.and_then(|b| b.pwd.clone());
+                    let term_pwd = self
+                        .backend
+                        .terminal_state(&host_id, &block_id)
+                        .and_then(|t| t.pwd());
+                    let cwd = block
+                        .and_then(|b| b.pwd.as_deref())
+                        .and_then(retty_core::state::host::normalize_pwd_path)
+                        .or_else(|| {
+                            term_pwd
+                                .as_deref()
+                                .and_then(retty_core::state::host::normalize_pwd_path)
+                        });
                     let detected = detect_pane_agent(block);
                     let ptitle = block.and_then(|b| {
                         b.task_title()
@@ -1256,10 +1267,10 @@ impl MobileEngine {
                 let cache = self.transcript_cache.clone();
                 let snap = self.backend.rt.block_on(async move {
                     let mut available = Vec::new();
-                    let (resolved_id, resolved_path, resolved_agent, resolved_title) =
+                    let resolved: Option<(String, String, AgentKind, String)> =
                         if let Some(p) = session_path.filter(|s| !s.trim().is_empty()) {
                             let id = session_id.unwrap_or_else(|| p.clone());
-                            (id, p, hint, fallback_title)
+                            Some((id, p, hint, fallback_title.clone()))
                         } else {
                             available = discover_host_sessions(
                                 &backend,
@@ -1270,32 +1281,78 @@ impl MobileEngine {
                                 &screen_fps,
                             )
                             .await?;
-                            let best = available.first().ok_or_else(|| {
-                                anyhow!(
-                                    "No Claude Code, Codex, or Antigravity sessions found on this host"
-                                )
-                            })?;
-                            (
-                                best.id.clone(),
-                                best.path.clone(),
-                                best.agent,
-                                best.title.clone(),
-                            )
+                            let has_target_cwd =
+                                cwd.as_deref().is_some_and(|s| !s.trim().is_empty());
+                            let agent_ok =
+                                |c: &retty_core::agent_chat::AgentSessionCandidate| -> bool {
+                                    hint == AgentKind::Unknown || c.agent == hint
+                                };
+                            let picked = if let Some(ref want_sid) = session_id {
+                                available.iter().find(|c| &c.id == want_sid)
+                            } else if has_target_cwd {
+                                // Never auto-bind a pane to a transcript whose known workspace
+                                // belongs to a different project or a different agent kind.
+                                available
+                                    .iter()
+                                    .find(|c| agent_ok(c) && c.cwd_match)
+                                    .or_else(|| {
+                                        available.iter().find(|c| agent_ok(c) && c.cwd.is_none())
+                                    })
+                            } else {
+                                available.iter().find(|c| agent_ok(c))
+                            };
+                            picked.cloned().map(|best| {
+                                let ft = if best.title.trim().is_empty() {
+                                    fallback_title.clone()
+                                } else {
+                                    best.title
+                                };
+                                (best.id, best.path, best.agent, ft)
+                            })
                         };
 
-                    let mut conv = fetch_transcript_snapshot_with_options(
-                        &backend,
-                        &cache,
-                        &host_id,
-                        &resolved_id,
-                        &resolved_path,
+                    let mut conv = if let Some((
+                        resolved_id,
+                        resolved_path,
                         resolved_agent,
-                        &resolved_title,
-                        is_working,
-                        force_reload,
-                        load_earlier,
-                    )
-                    .await?;
+                        resolved_title,
+                    )) = resolved
+                    {
+                        fetch_transcript_snapshot_with_options(
+                            &backend,
+                            &cache,
+                            &host_id,
+                            &resolved_id,
+                            &resolved_path,
+                            resolved_agent,
+                            &resolved_title,
+                            is_working,
+                            force_reload,
+                            load_earlier,
+                        )
+                        .await?
+                    } else {
+                        retty_core::agent_chat::AgentConversationSnapshot {
+                            session_id: String::new(),
+                            session_path: String::new(),
+                            agent: hint,
+                            driver: retty_core::agent_chat::AgentChatDriverKind::TranscriptPty,
+                            title: fallback_title,
+                            model: None,
+                            cwd: cwd.clone(),
+                            file_bytes: 0,
+                            total_steps: 0,
+                            turns: Vec::new(),
+                            available_sessions: Vec::new(),
+                            live_tail_lines: Vec::new(),
+                            tasks: Vec::new(),
+                            usage: None,
+                            vt_screen_lines: Vec::new(),
+                            pending_approval: None,
+                            has_earlier_history: false,
+                            earlier_bytes: 0,
+                        }
+                    };
                     if !available.is_empty() {
                         conv.available_sessions = available;
                     }
@@ -1325,7 +1382,16 @@ impl MobileEngine {
                             status_msg.as_deref(),
                         );
                     }
-                    cache.merge_and_cache_quota(&host_id, conv.agent, &mut conv.usage);
+                    let quota_model = conv
+                        .model
+                        .clone()
+                        .or_else(|| conv.usage.as_ref().and_then(|u| u.model.clone()));
+                    cache.merge_and_cache_quota(
+                        &host_id,
+                        conv.agent,
+                        quota_model.as_deref(),
+                        &mut conv.usage,
+                    );
                     Ok::<_, anyhow::Error>(conv)
                 })?;
 
