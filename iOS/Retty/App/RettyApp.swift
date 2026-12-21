@@ -288,6 +288,11 @@ struct RettyRootView: View {
         .sheet(isPresented: $vm.hostDialogOpen) {
             HostConfigSheet(editing: vm.editingHost, vm: vm)
         }
+        .sheet(item: $vm.installGuideHost) { host in
+            ServerInstallGuideSheet(host: host, vm: vm)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $vm.waitingSheetOpen) {
             WaitingAgentsSheet(vm: vm, isCompact: isCompact)
                 .presentationDetents([.medium, .large])
@@ -311,14 +316,11 @@ struct RettyRootView: View {
         .onAppear {
             if !started {
                 started = true
-                let osDark = UIScreen.main.traitCollection.userInterfaceStyle == .dark
-                vm.start(systemDark: osDark)
+                vm.start(systemDark: colorScheme == .dark)
             }
         }
         .onChange(of: colorScheme) { newScheme in
-            if vm.workspace.appearance == "auto" {
-                vm.updateSystemDark(newScheme == .dark)
-            }
+            vm.updateSystemDark(newScheme == .dark)
         }
     }
 }

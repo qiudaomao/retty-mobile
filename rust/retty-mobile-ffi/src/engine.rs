@@ -302,6 +302,15 @@ pub enum MobileCommand {
         #[serde(default)]
         max_dim: Option<u32>,
     },
+    StartServerInstall {
+        host_id: String,
+    },
+    GetServerInstallStatus {
+        task_id: u64,
+    },
+    CancelServerInstall {
+        task_id: u64,
+    },
 }
 
 fn parse_backend(s: &str) -> HostBackend {
@@ -1635,6 +1644,21 @@ impl MobileEngine {
                     "height": height,
                 });
                 return Ok(val.to_string());
+            }
+            MobileCommand::StartServerInstall { host_id } => {
+                let task_id = self.backend.start_ssh_server_install(&host_id)?;
+                return Ok(task_id.to_string());
+            }
+            MobileCommand::GetServerInstallStatus { task_id } => {
+                let snap = self
+                    .backend
+                    .server_install_task(task_id)
+                    .ok_or_else(|| anyhow!("Install task not found"))?;
+                return Ok(serde_json::to_string(&snap)?);
+            }
+            MobileCommand::CancelServerInstall { task_id } => {
+                self.backend.cancel_ssh_server_install(task_id);
+                return Ok("ok".to_string());
             }
         }
         Ok(String::new())

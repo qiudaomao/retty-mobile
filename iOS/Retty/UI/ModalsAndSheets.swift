@@ -1757,3 +1757,416 @@ private struct ActivityShareView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+
+private struct ServerInstallStatus: Codable, Equatable {
+    let taskId: UInt64
+    let hostId: String
+    let running: Bool
+    let succeeded: Bool?
+    let exitCode: Int32?
+    let log: String
+
+    enum CodingKeys: String, CodingKey {
+        case running, succeeded, log
+        case taskId = "task_id"
+        case hostId = "host_id"
+        case exitCode = "exit_code"
+    }
+}
+
+struct ServerInstallGuideSheet: View {
+    let host: HostState
+    @ObservedObject var vm: RettyViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var copiedKey: String? = nil
+    @State private var installTaskId: UInt64? = nil
+    @State private var installStatus: ServerInstallStatus? = nil
+    @State private var installStartError: String? = nil
+    @State private var pollTask: Task<Void, Never>? = nil
+
+    private var isHerdr: Bool {
+        host.backend.lowercased().contains("herdr")
+    }
+
+    private var serverName: String {
+        isHerdr ? "herdr-core" : "Rex Server"
+    }
+
+    private var effectiveUrl: String {
+        host.activeUrl ?? host.url
+    }
+
+    private var canSshInstall: Bool {
+        effectiveUrl.lowercased().hasPrefix("ssh://")
+    }
+
+    private var hostNowOnline: Bool {
+        vm.workspace.hosts.first(where: { $0.id == host.id })?.status == "online"
+    }
+
+    private var guideURLString: String {
+        isHerdr ? "https://herdr.dev/" : "https://www.superlogical.com/rex/docs/installation"
+    }
+
+    private var unixCommand: String {
+        isHerdr
+            ? "curl -fsSL https://releases.herdr.dev/core/install.sh | sh"
+            : "curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh && rex server install"
+    }
+
+    private var windowsCommand: String {
+        isHerdr
+            ? "irm https://releases.herdr.dev/core/install.ps1 | iex"
+            : "winget source add --name rex --arg https://pkgs.superlogical.com/rex/winget --type Microsoft.Rest --explicit; winget install Superlogical.RexServer --source rex --installer-type msi; rex server install"
+    }
+
+    var body: some View {
+        let theme = vm.theme
+        let isZh = vm.appLanguage.resolvedCode == "zh-Hans"
+        let isRunning = installStatus?.running == true
+        let isSucceeded = installStatus?.succeeded == true
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(isHerdr
+                             ? (isZh ? "目标主机未安装 herdr-core" : "herdr-core Is Not Installed")
+                             : (isZh ? "目标主机未安装 Rex Server" : "Rex Server Is Not Installed"))
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.text))
+
+                        Text(effectiveUrl)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+
+                        Text(isZh
+                             ? "已通过 SSH 连接至 \(host.label)，但未在该主机上找到 \(serverName)。你可以直接通过 SSH 一键安装，或参考官网指南手动安装后重新连接。"
+                             : "SSH connected to \(host.label), but \(serverName) was not found on this host. Install it directly over SSH below, or follow the official guide and reconnect.")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Color(rgb: theme.textDim))
+                            .padding(.top, 2)
+                    }
+
+                    if let startErr = installStartError, !startErr.isEmpty {
+                        Text(startErr)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color(rgb: theme.error))
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(rgb: theme.error, alpha: 0.12)))
+                    }
+
+                    if let st = installStatus {
+                        installTerminalLogCard(status: st, isZh: isZh, theme: theme)
+                    } else {
+                        commandCard(
+                            title: "Linux / macOS",
+                            command: unixCommand,
+                            key: "unix",
+                            isZh: isZh,
+                            theme: theme
+                        )
+
+                        commandCard(
+                            title: "Windows (PowerShell)",
+                            command: windowsCommand,
+                            key: "win",
+                            isZh: isZh,
+                            theme: theme
+                        )
+                    }
+
+                    VStack(spacing: 10) {
+                        if canSshInstall && !isRunning && !isSucceeded {
+                            Button {
+                                startSshInstall()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "terminal")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(installStatus != nil
+                                         ? (isZh ? "重试 SSH 安装" : "Retry over SSH")
+                                         : (isZh ? "通过 SSH 一键安装" : "Install over SSH"))
+                                }
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Color(rgb: theme.accent)))
+                            }
+                            .buttonStyle(.plain)
+                        } else if isRunning {
+                            Button {
+                                cancelSshInstall()
+                            } label: {
+                                Text(isZh ? "取消安装" : "Cancel Install")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color(rgb: theme.error))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(rgb: theme.error, alpha: 0.14)))
+                            }
+                            .buttonStyle(.plain)
+                        } else if isSucceeded && hostNowOnline {
+                            Button {
+                                dismiss()
+                            } label: {
+                                Text(isZh ? "完成" : "Done")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(rgb: theme.accent)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            if let url = URL(string: guideURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(isZh ? "打开官网安装指南" : "Open Official Install Guide")
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(canSshInstall ? Color(rgb: theme.text) : .white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Color(rgb: canSshInstall ? theme.sidebarHover : theme.accent))
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        if !isRunning && !hostNowOnline {
+                            Button {
+                                vm.reconnectHost(host.id)
+                                dismiss()
+                            } label: {
+                                Text(isZh ? "重新连接" : "Reconnect")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(Color(rgb: theme.text))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(Color(rgb: theme.sidebarHover))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(18)
+            }
+            .background(Color(rgb: theme.paneBg).ignoresSafeArea())
+            .navigationTitle(isZh ? "安装指南" : "Install Guide")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isZh ? "关闭" : "Close") {
+                        cancelSshInstall()
+                        dismiss()
+                    }
+                }
+            }
+            .onDisappear {
+                pollTask?.cancel()
+                pollTask = nil
+                if installStatus?.running == true, let tid = installTaskId {
+                    _ = RettyBridge.shared.dispatch(["type": "cancel_server_install", "task_id": tid])
+                }
+            }
+        }
+    }
+
+    private func startSshInstall() {
+        installStartError = nil
+        let raw = RettyBridge.shared.dispatch(["type": "start_server_install", "host_id": host.id])
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            installStartError = "Failed to start SSH installer"
+            return
+        }
+        guard (obj["ok"] as? Bool) == true,
+              let valStr = obj["value"] as? String,
+              let tid = UInt64(valStr) else {
+            installStartError = (obj["error"] as? String) ?? "Failed to start SSH installer"
+            return
+        }
+        installTaskId = tid
+        pollInstallStatus(taskId: tid)
+        pollTask?.cancel()
+        pollTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if Task.isCancelled { break }
+                let stillRunning = await MainActor.run { () -> Bool in
+                    self.pollInstallStatus(taskId: tid)
+                    return self.installStatus?.running ?? false
+                }
+                if !stillRunning { break }
+            }
+        }
+    }
+
+    private func pollInstallStatus(taskId: UInt64) {
+        let raw = RettyBridge.shared.dispatch(["type": "get_server_install_status", "task_id": taskId])
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["ok"] as? Bool) == true,
+              let jsonStr = obj["value"] as? String,
+              let innerData = jsonStr.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ServerInstallStatus.self, from: innerData) else {
+            return
+        }
+        installStatus = decoded
+    }
+
+    private func cancelSshInstall() {
+        pollTask?.cancel()
+        pollTask = nil
+        if let tid = installTaskId {
+            _ = RettyBridge.shared.dispatch(["type": "cancel_server_install", "task_id": tid])
+            pollInstallStatus(taskId: tid)
+        }
+    }
+
+    @ViewBuilder
+    private func installTerminalLogCard(
+        status: ServerInstallStatus,
+        isZh: Bool,
+        theme: ThemePalette
+    ) -> some View {
+        let statusColor: UInt32 = {
+            if status.running { return theme.blocked }
+            if status.succeeded == true { return theme.online }
+            return theme.error
+        }()
+        let statusLabel: String = {
+            if status.running { return isZh ? "正在通过 SSH 安装…" : "Installing over SSH…" }
+            if status.succeeded == true {
+                return hostNowOnline
+                    ? (isZh ? "安装成功并已连接 ✓" : "Installed & Connected ✓")
+                    : (isZh ? "安装完成 · 正在重连…" : "Installed · Reconnecting…")
+            }
+            if let code = status.exitCode {
+                return isZh ? "安装失败（退出码 \(code)）" : "Install failed (exit \(code))"
+            }
+            return isZh ? "安装已中止" : "Install stopped"
+        }()
+        let isCopied = copiedKey == "log"
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color(rgb: statusColor))
+                    .frame(width: 8, height: 8)
+                Text(statusLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(rgb: statusColor))
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = status.log
+                    copiedKey = "log"
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        if copiedKey == "log" { copiedKey = nil }
+                    }
+                } label: {
+                    Text(isCopied ? (isZh ? "已复制 ✓" : "Copied ✓") : (isZh ? "复制日志" : "Copy Log"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color(rgb: isCopied ? theme.online : 0xC8CDD6))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color(rgb: 0x252A34)))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(rgb: 0x171A21))
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(status.log.isEmpty ? " " : status.log)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(Color(rgb: 0xD7DCE4))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Color.clear
+                            .frame(height: 1)
+                            .id("install-log-bottom")
+                    }
+                    .padding(10)
+                }
+                .frame(height: 220)
+                .background(Color(rgb: 0x0F1116))
+                .onChange(of: status.log.count) { _ in
+                    proxy.scrollTo("install-log-bottom", anchor: .bottom)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color(rgb: 0x2B303B), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func commandCard(
+        title: String,
+        command: String,
+        key: String,
+        isZh: Bool,
+        theme: ThemePalette
+    ) -> some View {
+        let isCopied = copiedKey == key
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(rgb: theme.textDim))
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = command
+                    copiedKey = key
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        if copiedKey == key { copiedKey = nil }
+                    }
+                } label: {
+                    Text(isCopied ? (isZh ? "已复制 ✓" : "Copied ✓") : (isZh ? "复制" : "Copy"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(rgb: isCopied ? theme.online : theme.accent))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color(rgb: theme.sidebarHover)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(command)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Color(rgb: theme.text))
+                .textSelection(.enabled)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(rgb: theme.sidebarBg))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color(rgb: theme.borderSubtle), lineWidth: 1)
+                )
+        )
+    }
+}

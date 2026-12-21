@@ -127,6 +127,7 @@ pub struct HostDto {
     pub has_private_key: bool,
     pub status: &'static str,
     pub error: Option<String>,
+    pub missing_server: bool,
     pub sessions: Vec<SessionDto>,
     pub blocks: HashMap<String, BlockDto>,
 }
@@ -429,6 +430,10 @@ pub fn build_workspace_dto(cfg: &AppConfig, snaps: &[HostSnapshot]) -> MobileWor
             has_private_key,
             status,
             error: snap.error.clone(),
+            missing_server: snap
+                .error
+                .as_deref()
+                .is_some_and(retty_core::state::host::is_server_not_installed_error),
             sessions: sessions_dto,
             blocks: blocks_dto,
         });

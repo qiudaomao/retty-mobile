@@ -52,11 +52,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,9 +84,14 @@ import com.retty.mobile.BuildConfig
 import com.retty.mobile.model.HostState
 import com.retty.mobile.model.ThemePalette
 import com.retty.mobile.model.rgbColor
+import com.retty.mobile.nativebridge.RettyNativeBridge
 import com.retty.mobile.update.ApkUpdater
 import com.retty.mobile.update.UpdateStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 private data class JumpHopRowDraft(
     val id: Int,
@@ -2483,5 +2490,499 @@ fun RecentUpdatesSheet(
                 }
             }
         }
+    }
+}
+
+private data class ServerInstallStatusDto(
+    val taskId: Long,
+    val hostId: String,
+    val running: Boolean,
+    val succeeded: Boolean?,
+    val exitCode: Int?,
+    val log: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): ServerInstallStatusDto = ServerInstallStatusDto(
+            taskId = obj.optLong("task_id", 0L),
+            hostId = obj.optString("host_id", ""),
+            running = obj.optBoolean("running", false),
+            succeeded = if (obj.isNull("succeeded")) null else obj.optBoolean("succeeded"),
+            exitCode = if (obj.isNull("exit_code")) null else obj.optInt("exit_code"),
+            log = obj.optString("log", ""),
+        )
+    }
+}
+
+@Composable
+fun ServerInstallGuideDialog(
+    host: HostState,
+    state: UiState,
+    viewModel: RettyViewModel,
+    onDismiss: () -> Unit,
+) {
+    val theme = state.theme
+    val isZh = state.appLanguage.resolvedCode == "zh-Hans"
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isHerdr = host.backend.lowercase().contains("herdr")
+    val serverName = if (isHerdr) "herdr-core" else "Rex Server"
+    val effectiveUrl = host.activeUrl ?: host.url
+    val canSshInstall = effectiveUrl.lowercase().startsWith("ssh://")
+    val hostNowOnline = state.workspace.hosts.firstOrNull { it.id == host.id }?.status == "online"
+    val guideUrl = if (isHerdr) "https://herdr.dev/" else "https://www.superlogical.com/rex/docs/installation"
+    val unixCmd = if (isHerdr) {
+        "curl -fsSL https://releases.herdr.dev/core/install.sh | sh"
+    } else {
+        "curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh && rex server install"
+    }
+    val winCmd = if (isHerdr) {
+        "irm https://releases.herdr.dev/core/install.ps1 | iex"
+    } else {
+        "winget source add --name rex --arg https://pkgs.superlogical.com/rex/winget --type Microsoft.Rest --explicit; winget install Superlogical.RexServer --source rex --installer-type msi; rex server install"
+    }
+    var copiedKey by remember { mutableStateOf<String?>(null) }
+    var installTaskId by remember { mutableStateOf<Long?>(null) }
+    var installStatus by remember { mutableStateOf<ServerInstallStatusDto?>(null) }
+    var installStartError by remember { mutableStateOf<String?>(null) }
+
+    val isRunning = installStatus?.running == true
+    val isSucceeded = installStatus?.succeeded == true
+
+    suspend fun pollInstallStatusOnce(taskId: Long): ServerInstallStatusDto? {
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject()
+                    .put("type", "get_server_install_status")
+                    .put("task_id", taskId)
+                    .toString()
+                val outer = JSONObject(RettyNativeBridge.nativeDispatch(payload))
+                if (!outer.optBoolean("ok", false)) return@runCatching null
+                val innerStr = outer.optString("value", "")
+                if (innerStr.isBlank()) return@runCatching null
+                ServerInstallStatusDto.fromJson(JSONObject(innerStr))
+            }.getOrNull()
+        }
+    }
+
+    fun startSshInstall() {
+        installStartError = null
+        scope.launch {
+            val started = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = JSONObject()
+                        .put("type", "start_server_install")
+                        .put("host_id", host.id)
+                        .toString()
+                    val outer = JSONObject(RettyNativeBridge.nativeDispatch(payload))
+                    if (!outer.optBoolean("ok", false)) {
+                        error(outer.optString("error", "Failed to start SSH installer"))
+                    }
+                    outer.optString("value", "").toLongOrNull()
+                        ?: error("Invalid install task id")
+                }
+            }
+            started.onSuccess { tid ->
+                installTaskId = tid
+                pollInstallStatusOnce(tid)?.let { installStatus = it }
+            }.onFailure { err ->
+                installStartError = err.message ?: "Failed to start SSH installer"
+            }
+        }
+    }
+
+    fun cancelSshInstall() {
+        val tid = installTaskId ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = JSONObject()
+                        .put("type", "cancel_server_install")
+                        .put("task_id", tid)
+                        .toString()
+                    RettyNativeBridge.nativeDispatch(payload)
+                }
+            }
+            pollInstallStatusOnce(tid)?.let { installStatus = it }
+        }
+    }
+
+    LaunchedEffect(installTaskId) {
+        val tid = installTaskId ?: return@LaunchedEffect
+        while (true) {
+            val st = pollInstallStatusOnce(tid)
+            if (st != null) {
+                installStatus = st
+                if (!st.running) break
+            }
+            delay(200L)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val tid = installTaskId
+            if (tid != null && installStatus?.running == true) {
+                runCatching {
+                    val payload = JSONObject()
+                        .put("type", "cancel_server_install")
+                        .put("task_id", tid)
+                        .toString()
+                    RettyNativeBridge.nativeDispatch(payload)
+                }
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!isRunning) onDismiss() }) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(rgbColor(theme.paneBg))
+                .border(1.dp, rgbColor(theme.border), RoundedCornerShape(16.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = if (isHerdr) {
+                    if (isZh) "目标主机未安装 herdr-core" else "herdr-core Is Not Installed"
+                } else {
+                    if (isZh) "目标主机未安装 Rex Server" else "Rex Server Is Not Installed"
+                },
+                color = rgbColor(theme.text),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+
+            Text(
+                text = effectiveUrl,
+                color = rgbColor(theme.textDim),
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+
+            Text(
+                text = if (isZh) {
+                    "已通过 SSH 连接至 ${host.label}，但未在该主机上找到 $serverName。你可以直接通过 SSH 一键安装，或参考官网指南手动安装后重新连接。"
+                } else {
+                    "SSH connected to ${host.label}, but $serverName was not found on this host. Install it directly over SSH below, or follow the official guide and reconnect."
+                },
+                color = rgbColor(theme.textDim),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+
+            if (!installStartError.isNullOrBlank()) {
+                Text(
+                    text = installStartError!!,
+                    color = rgbColor(theme.error),
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(rgbColor(theme.error).copy(alpha = 0.12f))
+                        .padding(10.dp),
+                )
+            }
+
+            if (installStatus != null) {
+                ServerInstallTerminalLogBox(
+                    status = installStatus!!,
+                    hostNowOnline = hostNowOnline,
+                    copied = copiedKey == "log",
+                    isZh = isZh,
+                    theme = theme,
+                    onCopy = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Install Log", installStatus?.log.orEmpty()))
+                        copiedKey = "log"
+                    },
+                )
+            } else {
+                ServerInstallCommandBox(
+                    title = "Linux / macOS",
+                    command = unixCmd,
+                    copied = copiedKey == "unix",
+                    isZh = isZh,
+                    theme = theme,
+                    onCopy = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Install Command", unixCmd))
+                        copiedKey = "unix"
+                    },
+                )
+
+                ServerInstallCommandBox(
+                    title = "Windows (PowerShell)",
+                    command = winCmd,
+                    copied = copiedKey == "win",
+                    isZh = isZh,
+                    theme = theme,
+                    onCopy = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Install Command", winCmd))
+                        copiedKey = "win"
+                    },
+                )
+            }
+
+            if (canSshInstall) {
+                if (isRunning) {
+                    Button(
+                        onClick = { cancelSshInstall() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = rgbColor(theme.error),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (isZh) "取消安装" else "Cancel Install",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else if (isSucceeded) {
+                    Button(
+                        onClick = { onDismiss() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = rgbColor(theme.online),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (isZh) "完成" else "Done",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = { startSshInstall() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = rgbColor(theme.accent),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (installStatus == null) {
+                                if (isZh) "通过 SSH 一键安装" else "Install over SSH"
+                            } else {
+                                if (isZh) "重试 SSH 安装" else "Retry Install over SSH"
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(guideUrl)))
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = if (isZh) "打开官网安装指南 ↗" else "Open Official Install Guide ↗",
+                    color = rgbColor(theme.accent),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.reconnectHost(host.id)
+                        onDismiss()
+                    },
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = if (isZh) "重新连接" else "Reconnect",
+                        color = rgbColor(theme.text),
+                        fontSize = 13.sp,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (isRunning) cancelSshInstall()
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = if (isZh) "关闭" else "Close",
+                        color = rgbColor(theme.textDim),
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerInstallTerminalLogBox(
+    status: ServerInstallStatusDto,
+    hostNowOnline: Boolean,
+    copied: Boolean,
+    isZh: Boolean,
+    theme: ThemePalette,
+    onCopy: () -> Unit,
+) {
+    val logScrollState = rememberScrollState()
+    LaunchedEffect(status.log.length) {
+        logScrollState.scrollTo(logScrollState.maxValue)
+    }
+
+    val statusColor = when {
+        status.running -> rgbColor(theme.blocked)
+        status.succeeded == true -> rgbColor(theme.online)
+        else -> rgbColor(theme.error)
+    }
+    val statusLabel = when {
+        status.running -> if (isZh) "正在通过 SSH 安装…" else "Installing over SSH…"
+        status.succeeded == true -> if (hostNowOnline) {
+            if (isZh) "安装成功并已连接 ✓" else "Installed & Connected ✓"
+        } else {
+            if (isZh) "安装完成 · 正在重连…" else "Installed · Reconnecting…"
+        }
+        status.exitCode != null -> if (isZh) {
+            "安装失败（退出码 ${status.exitCode}）"
+        } else {
+            "Install failed (exit ${status.exitCode})"
+        }
+        else -> if (isZh) "安装已中止" else "Install stopped"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF0F1116))
+            .border(1.dp, Color(0xFF2B303B), RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF171A21))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusColor),
+                )
+                Text(
+                    text = statusLabel,
+                    color = statusColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = if (copied) (if (isZh) "已复制 ✓" else "Copied ✓") else (if (isZh) "复制日志" else "Copy Log"),
+                color = if (copied) rgbColor(theme.online) else Color(0xFFC8CDD6),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF252A34))
+                    .clickable(onClick = onCopy)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .verticalScroll(logScrollState)
+                .padding(10.dp),
+        ) {
+            Text(
+                text = status.log.ifEmpty { " " },
+                color = Color(0xFFD7DCE4),
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerInstallCommandBox(
+    title: String,
+    command: String,
+    copied: Boolean,
+    isZh: Boolean,
+    theme: ThemePalette,
+    onCopy: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(rgbColor(theme.sidebarBg))
+            .border(1.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                color = rgbColor(theme.textDim),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = if (copied) (if (isZh) "已复制 ✓" else "Copied ✓") else (if (isZh) "复制" else "Copy"),
+                color = rgbColor(if (copied) theme.online else theme.accent),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(rgbColor(theme.sidebarHover))
+                    .clickable(onClick = onCopy)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+        Text(
+            text = command,
+            color = rgbColor(theme.text),
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+            fontFamily = FontFamily.Monospace,
+        )
     }
 }

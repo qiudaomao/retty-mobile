@@ -185,18 +185,35 @@ fun SidebarPane(
                     if (!collapsed) {
                         if (host.status != "online" && timedOut && !host.error.isNullOrBlank()) {
                             item(key = "host_err_${host.id}") {
-                                Text(
-                                    text = host.error,
-                                    color = rgbColor(theme.error),
-                                    fontSize = 11.5.sp,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
+                                Column(
                                     modifier = Modifier.padding(
                                         start = if (isCompact) 14.dp else 26.dp,
                                         end = 10.dp,
                                         bottom = 6.dp,
                                     ),
-                                )
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = host.error,
+                                        color = rgbColor(theme.error),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (host.missingServer) {
+                                        Text(
+                                            text = if (lang.resolvedCode == "zh-Hans") "安装指南 ↗" else "Install Guide ↗",
+                                            color = rgbColor(theme.accent),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(rgbColor(theme.accent).copy(alpha = 0.14f))
+                                                .clickable { viewModel.openInstallGuide(host) }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
 

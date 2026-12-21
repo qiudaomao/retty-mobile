@@ -173,6 +173,7 @@ data class HostState(
     val hasPrivateKey: Boolean,
     val status: String, // "online", "connecting", "offline"
     val error: String?,
+    val missingServer: Boolean = false,
     val sessions: List<SessionState>,
     val blocks: Map<String, BlockMetaState>,
 )
@@ -328,6 +329,7 @@ data class WorkspaceSnapshot(
                     hasPrivateKey = o.optBoolean("has_private_key", false),
                     status = o.optString("status", "offline"),
                     error = o.optNonNullString("error"),
+                    missingServer = o.optBoolean("missing_server", false),
                     sessions = parseSessions(o.optJSONArray("sessions")),
                     blocks = blocksMap,
                 )

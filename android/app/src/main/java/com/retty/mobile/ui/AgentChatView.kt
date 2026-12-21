@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -109,7 +110,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -253,6 +256,7 @@ fun AgentChatView(
     var attachMenuExpanded by remember(paneKey) { mutableStateOf(false) }
     var tasksExpandedOverride by remember(paneKey) { mutableStateOf<Boolean?>(null) }
     var inlineVtOpen by remember(paneKey) { mutableStateOf(false) }
+    var liveActivityExpanded by remember(paneKey) { mutableStateOf(false) }
     var inlineVtCmdLabel by remember(paneKey) { mutableStateOf<String?>(null) }
     var uploadStatusText by remember(paneKey) { mutableStateOf<String?>(null) }
     var workspaceFiles by remember(paneKey) { mutableStateOf<List<String>>(emptyList()) }
@@ -270,6 +274,12 @@ fun AgentChatView(
     val isWorking = statusState == "working"
     val isBlocked = statusState == "blocked"
     val isAgentBusy = isWorking || isBlocked
+
+    LaunchedEffect(isWorking) {
+        if (!isWorking) {
+            liveActivityExpanded = false
+        }
+    }
     val agentKindHint = blockMeta?.agentChatKind
 
     val activeAgentName = remember(snapshot?.agent, agentKindHint, lang) {
@@ -1514,48 +1524,91 @@ fun AgentChatView(
                             }
                         }
 
-                        if (isWorking && snap.liveTailLines.isNotEmpty()) {
+                        if (isWorking && !inlineVtOpen) {
                             item(key = "agent_live_activity") {
+                                val lastLine = snap.liveTailLines.lastOrNull().orEmpty()
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(11.dp))
                                         .background(rgbColor(theme.paneHeaderBg))
-                                        .border(0.8.dp, rgbColor(theme.working).copy(alpha = 0.30f), RoundedCornerShape(12.dp))
-                                        .clickable { onSwitchToTerminal() }
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        .border(0.8.dp, rgbColor(theme.working).copy(alpha = 0.30f), RoundedCornerShape(11.dp))
+                                        .padding(horizontal = 11.dp, vertical = 7.5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(11.dp),
-                                            strokeWidth = 1.6.dp,
-                                            color = rgbColor(theme.working),
-                                        )
-                                        Spacer(Modifier.width(7.dp))
-                                        Text(
-                                            text = L10n.tr("chat.live_terminal_activity", lang),
-                                            color = rgbColor(theme.working),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Spacer(Modifier.weight(1f))
-                                        Icon(
-                                            imageVector = Icons.Rounded.Terminal,
-                                            contentDescription = null,
-                                            tint = rgbColor(theme.textFaint),
-                                            modifier = Modifier.size(13.dp),
-                                        )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { liveActivityExpanded = !liveActivityExpanded },
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(11.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = rgbColor(theme.working),
+                                            )
+                                            Text(
+                                                text = L10n.tr("chat.live_terminal_activity", lang),
+                                                color = rgbColor(theme.working),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                            )
+                                            if (!liveActivityExpanded && lastLine.isNotEmpty()) {
+                                                Text(
+                                                    text = lastLine,
+                                                    color = rgbColor(theme.textDim),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            } else {
+                                                Spacer(Modifier.weight(1f))
+                                            }
+                                            Icon(
+                                                imageVector = if (liveActivityExpanded) {
+                                                    Icons.Rounded.KeyboardArrowDown
+                                                } else {
+                                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                                                },
+                                                contentDescription = null,
+                                                tint = rgbColor(theme.textFaint),
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onSwitchToTerminal() },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Terminal,
+                                                contentDescription = null,
+                                                tint = rgbColor(theme.textDim),
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
                                     }
-                                    snap.liveTailLines.takeLast(3).forEach { line ->
-                                        Text(
-                                            text = line,
-                                            color = rgbColor(theme.textDim),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                    if (liveActivityExpanded && snap.liveTailLines.isNotEmpty()) {
+                                        snap.liveTailLines.takeLast(5).forEach { line ->
+                                            Text(
+                                                text = line,
+                                                color = rgbColor(theme.textDim),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2061,35 +2114,93 @@ fun AgentChatView(
                 }
             }
 
-            // Top row inside composer card: full-width multiline input
-            BasicTextField(
-                value = draftText,
-                onValueChange = { draftText = it },
-                maxLines = 6,
-                textStyle = TextStyle(
-                    color = rgbColor(theme.text),
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                ),
-                cursorBrush = SolidColor(rgbColor(theme.accent)),
+            // Top row inside composer card: multiline input + top-right circular ctx progress ring
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 36.dp)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                    .onFocusChanged { composerFocused = it.isFocused },
-                decorationBox = { inner ->
-                    if (draftText.isEmpty()) {
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BasicTextField(
+                    value = draftText,
+                    onValueChange = { draftText = it },
+                    maxLines = 6,
+                    textStyle = TextStyle(
+                        color = rgbColor(theme.text),
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                    ),
+                    cursorBrush = SolidColor(rgbColor(theme.accent)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 36.dp)
+                        .onFocusChanged { composerFocused = it.isFocused },
+                    decorationBox = { inner ->
+                        if (draftText.isEmpty()) {
+                            Text(
+                                text = L10n.fmt("chat.message_agent_placeholder", lang, activeAgentName),
+                                color = rgbColor(theme.textFaint),
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    },
+                )
+
+                val ctxPct = usageSummary?.contextPercent
+                if (ctxPct != null) {
+                    val clampedPct = ctxPct.coerceIn(0, 100)
+                    val ringColor = when {
+                        clampedPct >= 90 -> rgbColor(theme.error)
+                        clampedPct >= 70 -> rgbColor(theme.blocked)
+                        else -> rgbColor(theme.online)
+                    }
+                    val trackColor = if (theme.dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val toks = usageSummary.contextTokens
+                                val win = usageSummary.contextWindow ?: 0L
+                                val detail = when {
+                                    toks > 0L && win > 0L ->
+                                        "ctx $clampedPct% (${formatCompactTokensKt(toks)} / ${formatCompactTokensKt(win)})"
+                                    toks > 0L ->
+                                        "ctx $clampedPct% (${formatCompactTokensKt(toks)})"
+                                    else -> "ctx $clampedPct%"
+                                }
+                                onToast(detail)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.size(22.dp)) {
+                            val strokePx = 2.2.dp.toPx()
+                            drawCircle(
+                                color = trackColor,
+                                style = Stroke(width = strokePx),
+                            )
+                            drawArc(
+                                color = ringColor,
+                                startAngle = -90f,
+                                sweepAngle = 360f * (clampedPct.coerceAtLeast(2) / 100f),
+                                useCenter = false,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                            )
+                        }
                         Text(
-                            text = L10n.fmt("chat.message_agent_placeholder", lang, activeAgentName),
-                            color = rgbColor(theme.textFaint),
-                            fontSize = 15.sp,
+                            text = "$clampedPct",
+                            color = rgbColor(theme.textDim),
+                            fontSize = if (clampedPct >= 100) 6.5.sp else 7.5.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    inner()
-                },
-            )
+                }
+            }
 
             // Bottom toolbar inside composer card:
             // Left: + (attach/session), Inline VT, Mode pill; Right: Model, Thinking, Keyboard hide, Send/Stop
@@ -4192,6 +4303,10 @@ private fun AgentUsageFooterStrip(
     val supportsSlashUsage = agentKey == "agy" || agentKey == "claude" || agentKey == "codex"
     if (!hasForegroundAgent || (!hasUsageMetrics && !supportsSlashUsage)) return
 
+    val ctxTokens = usage?.contextTokens ?: 0L
+    val ctxWin = usage?.contextWindow ?: 0L
+    val costText = usage?.costLabel?.trim()?.takeIf { it.isNotEmpty() && it != "$0.00" }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4206,11 +4321,18 @@ private fun AgentUsageFooterStrip(
                 },
             )
             .clickable(enabled = !isProbingUsage) { onTapUsage() }
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Left cluster: plan badge + context token/window + non-zero cost
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             if (!usage?.planLabel.isNullOrBlank()) {
                 Text(
                     text = usage!!.planLabel!!,
@@ -4224,38 +4346,43 @@ private fun AgentUsageFooterStrip(
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
             }
-            val ctxPct = usage?.contextPercent
-            val ctxTokens = usage?.contextTokens ?: 0L
-            if (ctxPct != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    UsageMiniProgressBar(percent = ctxPct, widthDp = 22f, theme = theme)
-                    Text(
-                        text = if (ctxTokens > 0L) "ctx $ctxPct% ${formatCompactTokensKt(ctxTokens)}" else "ctx $ctxPct%",
-                        color = rgbColor(theme.textDim),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.5.sp,
-                        maxLines = 1,
-                    )
-                }
-            } else if (ctxTokens > 0L) {
+            if (ctxTokens > 0L) {
                 Text(
-                    text = "${formatCompactTokensKt(ctxTokens)} tok",
+                    text = if (ctxWin > 0L) {
+                        "${formatCompactTokensKt(ctxTokens)} / ${formatCompactTokensKt(ctxWin)}"
+                    } else {
+                        "${formatCompactTokensKt(ctxTokens)} tok"
+                    },
                     color = rgbColor(theme.textDim),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 9.5.sp,
                     maxLines = 1,
                 )
             }
+            if (costText != null) {
+                Text(
+                    text = costText,
+                    color = rgbColor(theme.textFaint),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // Right cluster: quota windows with fuller reset text + probing / usage command hint
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
             (usage?.quotaWindows ?: emptyList()).take(2).forEach { qw ->
-                val compactReset = qw.resetHint?.let { formatCompactResetHintKt(it) }?.takeIf { it.isNotEmpty() }
+                val fullReset = qw.resetHint?.trim()?.takeIf { it.isNotEmpty() }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 20f, theme = theme)
+                    UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 22f, theme = theme)
                     Text(
                         text = "${qw.label} ${qw.usedPercent}%",
                         color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
@@ -4263,12 +4390,12 @@ private fun AgentUsageFooterStrip(
                         fontSize = 9.5.sp,
                         maxLines = 1,
                     )
-                    if (compactReset != null) {
+                    if (fullReset != null) {
                         Text(
-                            text = compactReset,
+                            text = fullReset,
                             color = rgbColor(theme.textFaint),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 9.sp,
+                            fontSize = 9.5.sp,
                             maxLines = 1,
                         )
                     }
@@ -4298,6 +4425,7 @@ private fun AgentUsageFooterStrip(
                 )
             }
         }
+    }
     }
 
 @Composable
@@ -4596,56 +4724,62 @@ fun TerminalAgentUsageBar(
                     }
                 }
             }
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = !isProbingUsage) { onTapTerminalUsage() }
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (!currentUsage.planLabel.isNullOrBlank()) {
                         Text(
                             text = currentUsage.planLabel,
                             color = rgbColor(theme.accent),
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                .padding(horizontal = 4.5.dp, vertical = 1.dp),
                         )
                     }
                     if (!currentUsage.model.isNullOrBlank()) {
                         Text(
                             text = formatShortModelNameKt(currentUsage.model),
                             color = rgbColor(theme.textDim),
-                            fontSize = 10.5.sp,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
                         )
-                    } else {
-                        Spacer(Modifier.weight(1f))
                     }
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.5.dp),
+                ) {
                     val ctxPct = currentUsage.contextPercent
                     val ctxTokens = currentUsage.contextTokens
                     if (ctxPct != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            UsageMiniProgressBar(percent = ctxPct, widthDp = 24f, theme = theme)
+                            UsageMiniProgressBar(percent = ctxPct, widthDp = 14f, theme = theme)
                             Text(
-                                text = if (ctxTokens > 0L) "ctx $ctxPct% (${formatCompactTokensKt(ctxTokens)})" else "ctx $ctxPct%",
+                                text = if (ctxTokens > 0L) "ctx $ctxPct% ${formatCompactTokensKt(ctxTokens)}" else "ctx $ctxPct%",
                                 color = rgbColor(theme.textDim),
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 9.5.sp,
+                                fontSize = 9.sp,
                                 maxLines = 1,
                             )
                         }
@@ -4654,64 +4788,55 @@ fun TerminalAgentUsageBar(
                             text = "${formatCompactTokensKt(ctxTokens)} tok",
                             color = rgbColor(theme.textDim),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
                             maxLines = 1,
                         )
                     }
-                    if (currentUsage.quotaWindows.isEmpty()) {
+
+                    currentUsage.quotaWindows.take(2).forEach { qw ->
+                        val compactReset = qw.resetHint?.let { formatCompactResetHintKt(it) }?.takeIf { it.isNotEmpty() }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 14f, theme = theme)
+                            Text(
+                                text = "${qw.label} ${qw.usedPercent}%",
+                                color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                            )
+                            if (compactReset != null) {
+                                Text(
+                                    text = compactReset,
+                                    color = rgbColor(theme.textFaint),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 8.5.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    if (isProbingUsage) {
                         Text(
-                            text = if (isProbingUsage) "..." else usageCmd,
-                            color = if (isProbingUsage) rgbColor(theme.accent) else rgbColor(theme.textFaint),
+                            text = "...",
+                            color = rgbColor(theme.accent),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
+                        )
+                    } else if (currentUsage.quotaWindows.isEmpty()) {
+                        Text(
+                            text = usageCmd,
+                            color = rgbColor(theme.textFaint),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
-                    }
-                }
-                if (currentUsage.quotaWindows.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        currentUsage.quotaWindows.take(2).forEach { qw ->
-                            val compactReset = qw.resetHint?.let { formatCompactResetHintKt(it) }?.takeIf { it.isNotEmpty() }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                            ) {
-                                UsageMiniProgressBar(percent = qw.usedPercent, widthDp = 20f, theme = theme)
-                                Text(
-                                    text = "${qw.label} ${qw.usedPercent}%",
-                                    color = if (qw.usedPercent >= 85) rgbColor(theme.blocked) else rgbColor(theme.textDim),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 9.5.sp,
-                                    maxLines = 1,
-                                )
-                                if (compactReset != null) {
-                                    Text(
-                                        text = compactReset,
-                                        color = rgbColor(theme.textFaint),
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 9.sp,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                        if (isProbingUsage) {
-                            Text(
-                                text = "...",
-                                color = rgbColor(theme.accent),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 9.5.sp,
-                            )
-                        }
                     }
                 }
             }

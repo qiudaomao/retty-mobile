@@ -60,6 +60,7 @@ private struct ScrollViewBottomDeltaPreserver: UIViewRepresentable {
         private var contentSizeObs: NSKeyValueObservation?
         private var contentOffsetObs: NSKeyValueObservation?
         private var lastHeight: CGFloat = 0
+        private var adjustingBoundsOffset = false
 
         init(
             controller: ChatScrollController,
@@ -90,15 +91,28 @@ private struct ScrollViewBottomDeltaPreserver: UIViewRepresentable {
                         let newH = change.newValue?.height ?? sv.bounds.height
                         self.lastHeight = newH
                         let delta = oldH - newH
-                        guard oldH > 40, newH > 40, abs(delta) > 1.0 else { return }
-                        let insets = sv.adjustedContentInset
-                        let minY = -insets.top
-                        let maxY = max(minY, sv.contentSize.height + insets.bottom - newH)
-                        // Only shift if scrollable content exceeds the smaller viewport
-                        guard sv.contentSize.height > newH - insets.top - insets.bottom else { return }
-                        let targetY = min(maxY, max(minY, sv.contentOffset.y + delta))
-                        if abs(targetY - sv.contentOffset.y) > 0.5 {
-                            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: false)
+                        guard oldH > 40, newH > 40, abs(delta) > 1.0, !self.adjustingBoundsOffset else { return }
+                        DispatchQueue.main.async { [weak self, weak sv] in
+                            guard let self, let sv else { return }
+                            let curH = sv.bounds.height
+                            guard curH > 40 else { return }
+                            let insets = sv.adjustedContentInset
+                            let minY = -insets.top
+                            let maxY = max(minY, sv.contentSize.height + insets.bottom - curH)
+                            let targetY: CGFloat
+                            if delta > 0 {
+                                // Viewport shrank (e.g. keyboard or bottom card expanded): shift down only when scrollable.
+                                guard sv.contentSize.height > curH - insets.top - insets.bottom else { return }
+                                targetY = min(maxY, max(minY, sv.contentOffset.y + delta))
+                            } else {
+                                // Viewport grew (e.g. keyboard dismissed): clamp cleanly into valid range so no blank void remains.
+                                targetY = min(maxY, max(minY, sv.contentOffset.y))
+                            }
+                            if abs(targetY - sv.contentOffset.y) > 0.5 {
+                                self.adjustingBoundsOffset = true
+                                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: false)
+                                self.adjustingBoundsOffset = false
+                            }
                         }
                     }
 
@@ -179,16 +193,6 @@ private struct ChatBottomMaxYKey: PreferenceKey {
     static var defaultValue: CGFloat = .greatestFiniteMagnitude
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
-    }
-}
-
-private struct BottomScrollAnchorModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 17.0, *) {
-            content.defaultScrollAnchor(.bottom)
-        } else {
-            content
-        }
     }
 }
 
@@ -731,6 +735,7 @@ struct AgentChatView: View {
     @State private var lastScrollViewportHeight: CGFloat = 0
     @State private var tasksExpandedOverride: Bool? = nil
     @State private var inlineVtOpen: Bool = false
+    @State private var liveActivityExpanded: Bool = false
     @State private var inlineVtCmdLabel: String? = nil
     @State private var pendingAttachments: [PendingChatAttachment] = []
     @State private var uploadStatusText: String? = nil
@@ -946,6 +951,11 @@ struct AgentChatView: View {
         .onDisappear {
             store.stopPolling()
             store.cancelPostTurnUsageProbe()
+        }
+        .onChange(of: isWorking) { working in
+            if !working {
+                liveActivityExpanded = false
+            }
         }
         .onChange(of: isAgentBusy) { busy in
             if busy {
@@ -1213,16 +1223,19 @@ struct AgentChatView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 7)
 
-                if tasks.count > 5 {
-                    ScrollView(.vertical, showsIndicators: false) {
+                let maxVisibleCount = horizontalSizeClass == .compact ? 4 : 5
+                let scrollHeight: CGFloat = horizontalSizeClass == .compact ? 128 : 168
+                if tasks.count > maxVisibleCount {
+                    ScrollView(.vertical, showsIndicators: true) {
                         taskRows
                     }
-                    .frame(height: 152)
+                    .frame(height: scrollHeight)
                 } else {
                     taskRows
                 }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color(rgb: theme.paneHeaderBg))
@@ -1723,44 +1736,72 @@ struct AgentChatView: View {
                                     .id(pending.id)
                                 }
 
-                                // Live VT activity preview card while agent is working (bridges gap between JSONL flushes)
-                                if isWorking && !snap.liveTailLines.isEmpty {
-                                    Button {
-                                        onSwitchToTerminal()
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 5) {
-                                            HStack(spacing: 6) {
-                                                ProgressView()
-                                                    .scaleEffect(0.62)
-                                                    .frame(width: 12, height: 12)
-                                                Text(L10n.tr("chat.live_terminal_activity", lang: lang))
-                                                    .font(.system(size: 11.5, weight: .semibold))
-                                                    .foregroundStyle(Color(rgb: theme.working))
-                                                Spacer()
-                                                Image(systemName: "terminal")
-                                                    .font(.system(size: 10.5))
-                                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                                // Collapsible live terminal activity bar (collapsed by default to a single updating line)
+                                if isWorking && !inlineVtOpen {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 6) {
+                                            Button {
+                                                withAnimation(.easeInOut(duration: 0.16)) {
+                                                    liveActivityExpanded.toggle()
+                                                }
+                                            } label: {
+                                                HStack(spacing: 6) {
+                                                    ProgressView()
+                                                        .scaleEffect(0.6)
+                                                        .frame(width: 11, height: 11)
+                                                    Text(L10n.tr("chat.live_terminal_activity", lang: lang))
+                                                        .font(.system(size: 11.5, weight: .semibold))
+                                                        .foregroundStyle(Color(rgb: theme.working))
+                                                        .fixedSize()
+                                                    if !liveActivityExpanded, let lastLine = snap.liveTailLines.last, !lastLine.isEmpty {
+                                                        Text(lastLine)
+                                                            .font(.custom("JetBrainsMono-Regular", size: 10.5))
+                                                            .foregroundStyle(Color(rgb: theme.textDim))
+                                                            .lineLimit(1)
+                                                            .truncationMode(.tail)
+                                                    }
+                                                    Spacer(minLength: 4)
+                                                    Image(systemName: liveActivityExpanded ? "chevron.down" : "chevron.right")
+                                                        .font(.system(size: 10, weight: .semibold))
+                                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                                }
+                                                .contentShape(Rectangle())
                                             }
-                                            ForEach(Array(snap.liveTailLines.suffix(3).enumerated()), id: \.offset) { _, line in
-                                                Text(line)
-                                                    .font(.custom("JetBrainsMono-Regular", size: 11))
+                                            .buttonStyle(.plain)
+
+                                            Button {
+                                                onSwitchToTerminal()
+                                            } label: {
+                                                Image(systemName: "terminal")
+                                                    .font(.system(size: 11))
                                                     .foregroundStyle(Color(rgb: theme.textDim))
-                                                    .lineLimit(1)
+                                                    .frame(width: 22, height: 22)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+
+                                        if liveActivityExpanded && !snap.liveTailLines.isEmpty {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                ForEach(Array(snap.liveTailLines.suffix(5).enumerated()), id: \.offset) { _, line in
+                                                    Text(line)
+                                                        .font(.custom("JetBrainsMono-Regular", size: 11))
+                                                        .foregroundStyle(Color(rgb: theme.textDim))
+                                                        .lineLimit(1)
+                                                }
                                             }
                                         }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 9)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(Color(rgb: theme.paneHeaderBg))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                        .stroke(Color(rgb: theme.working).opacity(0.28), lineWidth: 0.8)
-                                                )
-                                        )
                                     }
-                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 7.5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .fill(Color(rgb: theme.paneHeaderBg))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                    .stroke(Color(rgb: theme.working).opacity(0.28), lineWidth: 0.8)
+                                            )
+                                    )
                                     .id("agent_live_activity")
                                 }
 
@@ -1797,8 +1838,8 @@ struct AgentChatView: View {
                                 )
                             )
                         }
+                        .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
                         .coordinateSpace(name: "agentChatScrollSpace")
-                        .modifier(BottomScrollAnchorModifier())
                         .scrollDismissesKeyboard(.interactively)
                         .onPreferenceChange(ChatBottomMaxYKey.self) { maxY in
                             guard !isKeyboardAnimating,
@@ -1822,9 +1863,9 @@ struct AgentChatView: View {
                             let prevHeight = lastScrollViewportHeight
                             lastScrollViewportHeight = newHeight
                             guard prevHeight > 40, newHeight > 40 else { return }
-                            // Viewport shrank (keyboard popup, tasks/queued card, inline VT):
-                            // keep the bottom locked in view if the user was already at the bottom.
-                            if newHeight < prevHeight - 12 && isPinnedToBottom {
+                            // Viewport resized (keyboard popup/dismiss, tasks/queued card, inline VT):
+                            // keep the bottom locked in view if the user was already pinned at the bottom.
+                            if abs(newHeight - prevHeight) > 12 && isPinnedToBottom {
                                 isKeyboardAnimating = true
                                 showScrollToBottom = false
                                 proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
@@ -1848,11 +1889,19 @@ struct AgentChatView: View {
                             showScrollToBottom = false
                             scrollController.isInitialScrollReady = false
                             scrollController.pendingPrependAnchor = nil
+                            proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                                 proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
                             }
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                                 scrollController.isInitialScrollReady = true
+                            }
+                        }
+                        .onChange(of: snap.turns.count) { newCount in
+                            if newCount > 0 && isPinnedToBottom && !store.isLoadingEarlier {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo("agent_chat_bottom", anchor: .bottom)
+                                }
                             }
                         }
                         .onChange(of: isKeyboardAnimating) { anim in
@@ -2218,15 +2267,61 @@ struct AgentChatView: View {
                 .padding(.top, 2)
             }
 
-                // Top row inside composer card: full-width multiline input
-                TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
-                    .font(.system(size: 15.5))
-                    .foregroundStyle(Color(rgb: theme.text))
-                    .lineLimit(1...6)
-                    .focused($composerFocused)
-                    .frame(minHeight: 34, alignment: .topLeading)
-                    .padding(.top, 2)
-                    .padding(.horizontal, 4)
+                // Top row inside composer card: multiline input + top-right circular ctx progress ring
+                HStack(alignment: .top, spacing: 6) {
+                    TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
+                        .font(.system(size: 15.5))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .lineLimit(1...6)
+                        .focused($composerFocused)
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
+
+                    if let ctxPct = usage?.contextPercent {
+                        let clampedPct = max(0, min(100, ctxPct))
+                        let ringColor: Color = clampedPct >= 90
+                            ? Color(rgb: theme.error)
+                            : (clampedPct >= 70 ? Color(rgb: theme.blocked) : Color(rgb: theme.online))
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            let toks = usage?.contextTokens ?? 0
+                            let win = usage?.contextWindow ?? 0
+                            let detail: String
+                            if toks > 0 && win > 0 {
+                                detail = "ctx \(clampedPct)% (\(formatCompactTokens(toks)) / \(formatCompactTokens(win)))"
+                            } else if toks > 0 {
+                                detail = "ctx \(clampedPct)% (\(formatCompactTokens(toks)))"
+                            } else {
+                                detail = "ctx \(clampedPct)%"
+                            }
+                            onToast(detail)
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .stroke(
+                                        theme.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                                        lineWidth: 2.3
+                                    )
+                                    .frame(width: 22, height: 22)
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(max(2, clampedPct)) / 100.0)
+                                    .stroke(
+                                        ringColor,
+                                        style: StrokeStyle(lineWidth: 2.3, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 22, height: 22)
+                                Text("\(clampedPct)")
+                                    .font(.system(size: clampedPct >= 100 ? 6.5 : 7.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                            }
+                            .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Context \(clampedPct)%")
+                    }
+                }
+                .padding(.top, 2)
+                .padding(.horizontal, 4)
 
                 // Bottom toolbar inside composer card:
                 // Left: + (attach/session), Inline VT, Mode pill; Right: Model, Thinking, Keyboard hide, Send/Stop
@@ -2869,77 +2964,154 @@ struct AgentChatView: View {
                         )
                     }
                 } label: {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: isCompact ? 8 : 10) {
-                            if let plan = usage?.planLabel {
-                                Text(plan)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(Color(rgb: theme.accent))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
-                                    )
-                            }
-                            if let ctxPct = usage?.contextPercent {
-                                HStack(spacing: 4) {
-                                    usageMiniBar(percent: ctxPct, width: isCompact ? 20 : 28)
-                                    Text((usage?.contextTokens ?? 0) > 0
-                                         ? (isCompact
-                                            ? "ctx \(ctxPct)% \(formatCompactTokens(usage?.contextTokens ?? 0))"
-                                            : "ctx \(ctxPct)% (\(formatCompactTokens(usage?.contextTokens ?? 0)))")
-                                         : "ctx \(ctxPct)%")
-                                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                        .foregroundStyle(Color(rgb: theme.textDim))
-                                        .lineLimit(1)
-                                }
-                            } else if let toks = usage?.contextTokens, toks > 0 {
-                                Text("\(formatCompactTokens(toks)) tok")
+                    let toks = usage?.contextTokens ?? 0
+                    let win = usage?.contextWindow ?? 0
+                    let costText = usage?.costLabel.flatMap { (!$0.isEmpty && $0 != "$0.00") ? $0 : nil }
+                    let fullLeftInfo = HStack(spacing: 6) {
+                        if let plan = usage?.planLabel {
+                            Text(plan)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                                )
+                        }
+                        if toks > 0 {
+                            Text(win > 0
+                                 ? "\(formatCompactTokens(toks)) / \(formatCompactTokens(win))"
+                                 : "\(formatCompactTokens(toks)) tok")
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                        }
+                        if let cost = costText {
+                            Text(cost)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .lineLimit(1)
+                        }
+                    }
+                    let compactLeftInfo = HStack(spacing: 5) {
+                        if let plan = usage?.planLabel {
+                            Text(plan)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                                )
+                        }
+                        if toks > 0 {
+                            Text(win > 0
+                                 ? "\(formatCompactTokens(toks))/\(formatCompactTokens(win))"
+                                 : "\(formatCompactTokens(toks)) tok")
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                        }
+                    }
+                    let fullRightQuotas = HStack(spacing: isCompact ? 9 : 12) {
+                        ForEach((usage?.quotaWindows ?? []).prefix(2)) { qw in
+                            let fullReset = qw.resetHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let resetLabel = (fullReset?.isEmpty == false) ? fullReset : nil
+                            HStack(spacing: 4) {
+                                usageMiniBar(percent: qw.usedPercent, width: isCompact ? 22 : 28)
+                                Text("\(qw.label) \(qw.usedPercent)%")
                                     .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
                                     .lineLimit(1)
-                            }
-                            ForEach((usage?.quotaWindows ?? []).prefix(2)) { qw in
-                                let compactReset = qw.resetHint.map(formatCompactResetHint).flatMap { $0.isEmpty ? nil : $0 }
-                                HStack(spacing: 3.5) {
-                                    usageMiniBar(percent: qw.usedPercent, width: isCompact ? 18 : 24)
-                                    Text("\(qw.label) \(qw.usedPercent)%")
+                                if let rh = resetLabel {
+                                    Text(rh)
                                         .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                        .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
                                         .lineLimit(1)
-                                    if let rh = compactReset {
-                                        Text(rh)
-                                            .font(.custom("JetBrainsMono-Regular", size: 9))
-                                            .foregroundStyle(Color(rgb: theme.textFaint))
-                                            .lineLimit(1)
-                                    }
                                 }
-                            }
-                            if store.isProbingUsage {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .scaleEffect(0.75)
-                            } else if usage?.quotaWindows.isEmpty ?? true {
-                                Text(usageCmd)
-                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                    .foregroundStyle(Color(rgb: theme.textFaint))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                                    )
                             }
                         }
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
+                        if store.isProbingUsage {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        } else if usage?.quotaWindows.isEmpty ?? true {
+                            Text(usageCmd)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                )
+                        }
                     }
+                    let compactRightQuotas = HStack(spacing: 7) {
+                        ForEach((usage?.quotaWindows ?? []).prefix(2)) { qw in
+                            let compactReset = qw.resetHint.map(formatCompactResetHint).flatMap { $0.isEmpty ? nil : $0 }
+                            HStack(spacing: 3.5) {
+                                usageMiniBar(percent: qw.usedPercent, width: 18)
+                                Text("\(qw.label) \(qw.usedPercent)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                                if let rh = compactReset {
+                                    Text(rh)
+                                        .font(.custom("JetBrainsMono-Regular", size: 9))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        if store.isProbingUsage {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        } else if usage?.quotaWindows.isEmpty ?? true {
+                            Text(usageCmd)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                )
+                        }
+                    }
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            fullLeftInfo.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            fullRightQuotas.fixedSize(horizontal: true, vertical: false)
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        HStack(spacing: 6) {
+                            compactLeftInfo.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 6)
+                            compactRightQuotas.fixedSize(horizontal: true, vertical: false)
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 9) {
+                                fullLeftInfo
+                                fullRightQuotas
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 2)
                     .opacity(store.isProbingUsage ? 0.72 : 1.0)
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, isCompact ? 10 : 12)
                 .padding(.bottom, 6)
         }
     }
@@ -4474,6 +4646,7 @@ struct TerminalAgentUsageBar: View {
     let theme: ThemePalette
 
     @ObservedObject private var cache = TerminalAgentUsageCache.shared
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isRefreshing: Bool = false
     @State private var isProbingUsage: Bool = false
     @State private var wasWorking: Bool = false
@@ -4515,91 +4688,156 @@ struct TerminalAgentUsageBar: View {
                         await pollOnce()
                     }
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 7) {
-                            if let plan = usage.planLabel {
-                                Text(plan)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(Color(rgb: theme.accent))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
-                                    )
-                            }
-                            if let model = usage.model {
-                                Text(formatShortModelShared(model))
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(Color(rgb: theme.textDim))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            Spacer(minLength: 4)
-                            if let ctxPct = usage.contextPercent {
-                                HStack(spacing: 4) {
-                                    terminalUsageMiniBar(percent: ctxPct, width: 24)
-                                    Text(usage.contextTokens > 0
-                                         ? "ctx \(ctxPct)% (\(formatCompactTokensShared(usage.contextTokens)))"
-                                         : "ctx \(ctxPct)%")
-                                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                        .foregroundStyle(Color(rgb: theme.textDim))
-                                        .lineLimit(1)
-                                }
-                            } else if usage.contextTokens > 0 {
-                                Text("\(formatCompactTokensShared(usage.contextTokens)) tok")
+                    let isCompact = horizontalSizeClass == .compact
+                    let leftCluster = HStack(spacing: 5) {
+                        if let plan = usage.planLabel {
+                            Text(plan)
+                                .font(.system(size: isCompact ? 9 : 9.5, weight: .semibold))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                                .padding(.horizontal, isCompact ? 4.5 : 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14))
+                                )
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if let model = usage.model {
+                            Text(formatShortModelShared(model))
+                                .font(.system(size: isCompact ? 9.5 : 10, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    let fullRightMetrics = HStack(spacing: 9) {
+                        if let ctxPct = usage.contextPercent {
+                            HStack(spacing: 3.5) {
+                                terminalUsageMiniBar(percent: ctxPct, width: 18)
+                                Text(usage.contextTokens > 0
+                                     ? "ctx \(ctxPct)% (\(formatCompactTokensShared(usage.contextTokens)))"
+                                     : "ctx \(ctxPct)%")
                                     .font(.custom("JetBrainsMono-Regular", size: 9.5))
                                     .foregroundStyle(Color(rgb: theme.textDim))
                                     .lineLimit(1)
                             }
-                            if usage.quotaWindows.isEmpty {
-                                if isProbingUsage {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.75)
-                                } else {
-                                    Text(usageCmd)
-                                        .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                        } else if usage.contextTokens > 0 {
+                            Text("\(formatCompactTokensShared(usage.contextTokens)) tok")
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                        }
+
+                        ForEach(usage.quotaWindows.prefix(2)) { qw in
+                            let fullReset = qw.resetHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let resetLabel = (fullReset?.isEmpty == false) ? fullReset : nil
+                            HStack(spacing: 3.5) {
+                                terminalUsageMiniBar(percent: qw.usedPercent, width: 18)
+                                Text("\(qw.label) \(qw.usedPercent)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                                if let rh = resetLabel {
+                                    Text(rh)
+                                        .font(.custom("JetBrainsMono-Regular", size: 9))
                                         .foregroundStyle(Color(rgb: theme.textFaint))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                                        )
+                                        .lineLimit(1)
                                 }
                             }
                         }
-                        if !usage.quotaWindows.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 10) {
-                                    ForEach(usage.quotaWindows.prefix(2)) { qw in
-                                        let compactReset = qw.resetHint.map(formatCompactResetHint).flatMap { $0.isEmpty ? nil : $0 }
-                                        HStack(spacing: 3.5) {
-                                            terminalUsageMiniBar(percent: qw.usedPercent, width: 20)
-                                            Text("\(qw.label) \(qw.usedPercent)%")
-                                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
-                                                .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
-                                                .lineLimit(1)
-                                            if let rh = compactReset {
-                                                Text(rh)
-                                                    .font(.custom("JetBrainsMono-Regular", size: 9))
-                                                    .foregroundStyle(Color(rgb: theme.textFaint))
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                    }
-                                    if isProbingUsage {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                            .scaleEffect(0.72)
-                                    }
+
+                        if isProbingUsage {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.72)
+                        } else if usage.quotaWindows.isEmpty {
+                            Text(usageCmd)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                )
+                        }
+                    }
+                    let compactRightMetrics = HStack(spacing: 6.5) {
+                        if let ctxPct = usage.contextPercent {
+                            HStack(spacing: 3) {
+                                terminalUsageMiniBar(percent: ctxPct, width: 14)
+                                Text(usage.contextTokens > 0
+                                     ? "ctx \(ctxPct)% \(formatCompactTokensShared(usage.contextTokens))"
+                                     : "ctx \(ctxPct)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                            }
+                        } else if usage.contextTokens > 0 {
+                            Text("\(formatCompactTokensShared(usage.contextTokens)) tok")
+                                .font(.custom("JetBrainsMono-Regular", size: 9))
+                                .foregroundStyle(Color(rgb: theme.textDim))
+                                .lineLimit(1)
+                        }
+
+                        ForEach(usage.quotaWindows.prefix(2)) { qw in
+                            let compactReset = qw.resetHint.map(formatCompactResetHint).flatMap { $0.isEmpty ? nil : $0 }
+                            HStack(spacing: 3) {
+                                terminalUsageMiniBar(percent: qw.usedPercent, width: 14)
+                                Text("\(qw.label) \(qw.usedPercent)%")
+                                    .font(.custom("JetBrainsMono-Regular", size: 9))
+                                    .foregroundStyle(qw.usedPercent >= 85 ? Color(rgb: theme.blocked) : Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                                if let rh = compactReset {
+                                    Text(rh)
+                                        .font(.custom("JetBrainsMono-Regular", size: 8.5))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                        .lineLimit(1)
                                 }
+                            }
+                        }
+
+                        if isProbingUsage {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.72)
+                        } else if usage.quotaWindows.isEmpty {
+                            Text(usageCmd)
+                                .font(.custom("JetBrainsMono-Regular", size: 9.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                )
+                        }
+                    }
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            leftCluster.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 6)
+                            fullRightMetrics.fixedSize(horizontal: true, vertical: false)
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        HStack(spacing: 5) {
+                            leftCluster
+                            Spacer(minLength: 4)
+                            compactRightMetrics.fixedSize(horizontal: true, vertical: false)
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                leftCluster
+                                fullRightMetrics
                             }
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 5.5)
+                    .padding(.horizontal, isCompact ? 10 : 12)
+                    .padding(.vertical, 4.5)
                     .background(Color(rgb: theme.paneBg))
                     .opacity(isProbingUsage ? 0.72 : 1.0)
                 }

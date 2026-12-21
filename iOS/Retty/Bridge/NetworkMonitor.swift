@@ -7,11 +7,17 @@ import Network
 /// recycles stalled SSH / herdr-core / Rex WebSocket connections.
 final class NetworkMonitor {
     private struct RouteSignature: Equatable {
-        let interfaceNames: [String]
-        let interfaceMask: Int
-        let isExpensive: Bool
-        let isConstrained: Bool
+        /// Primary active transport bitmask (wifi=1, cellular=2, wired=4).
+        /// Ignores auxiliary interface churn (AWDL/AirDrop/utun list changes), `isExpensive`,
+        /// and `isConstrained` probes so Wi-Fi mesh AP roaming doesn't spam reconnects.
+        let primaryTransportMask: Int
+        /// Whether a VPN / Tailscale tunnel (`.other`) is actively routing traffic.
+        let usesOtherTunnel: Bool
     }
+
+    private static let settleDebounceSeconds: TimeInterval = 1.5
+    private static let roamingOfflineGraceSeconds: TimeInterval = 3.0
+    private static let notifyCooldownSeconds: TimeInterval = 8.0
 
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.retty.network-monitor", qos: .utility)
@@ -20,7 +26,8 @@ final class NetworkMonitor {
     private var started = false
     private var hasBaseline = false
     private var lastCommitted: RouteSignature?
-    private var wasUnsatisfied = false
+    private var unsatisfiedSince: Date?
+    private var lastNotifiedAt: Date?
     private var debounceWork: DispatchWorkItem?
 
     init(onNetworkChanged: @escaping () -> Void) {
@@ -49,13 +56,9 @@ final class NetworkMonitor {
         if path.usesInterfaceType(.wifi) { mask |= 1 }
         if path.usesInterfaceType(.cellular) { mask |= 2 }
         if path.usesInterfaceType(.wiredEthernet) { mask |= 4 }
-        if path.usesInterfaceType(.other) { mask |= 8 }
-        let names = path.availableInterfaces.map(\.name).sorted()
         return RouteSignature(
-            interfaceNames: names,
-            interfaceMask: mask,
-            isExpensive: path.isExpensive,
-            isConstrained: path.isConstrained
+            primaryTransportMask: mask,
+            usesOtherTunnel: path.usesInterfaceType(.other)
         )
     }
 
@@ -64,7 +67,9 @@ final class NetworkMonitor {
             guard let self, self.started else { return }
 
             if path.status != .satisfied {
-                self.wasUnsatisfied = true
+                if self.unsatisfiedSince == nil {
+                    self.unsatisfiedSince = Date()
+                }
                 self.debounceWork?.cancel()
                 self.debounceWork = nil
                 return
@@ -74,25 +79,44 @@ final class NetworkMonitor {
             if !self.hasBaseline {
                 self.hasBaseline = true
                 self.lastCommitted = sig
-                self.wasUnsatisfied = false
+                self.unsatisfiedSince = nil
                 return
             }
 
-            let changed = self.wasUnsatisfied || self.lastCommitted != sig
-            guard changed else { return }
+            let offlineDuration = self.unsatisfiedSince.map { Date().timeIntervalSince($0) } ?? 0
+            let hadRealDrop = offlineDuration >= Self.roamingOfflineGraceSeconds
+            let routeChanged = self.lastCommitted != sig
+
+            // Ignore brief (< 3s) Wi-Fi AP roaming blips that recover on the exact same route.
+            if !routeChanged && !hadRealDrop {
+                self.unsatisfiedSince = nil
+                self.debounceWork?.cancel()
+                self.debounceWork = nil
+                return
+            }
 
             self.debounceWork?.cancel()
+            let now = Date()
+            let cooldownRemaining: TimeInterval = {
+                guard let last = self.lastNotifiedAt else { return 0 }
+                return max(0, Self.notifyCooldownSeconds - now.timeIntervalSince(last))
+            }()
+            let delay = max(Self.settleDebounceSeconds, cooldownRemaining)
+            let pendingDrop = hadRealDrop
+
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.started else { return }
-                let stillChanged = self.wasUnsatisfied || self.lastCommitted != sig
+                let stillChanged = pendingDrop || self.lastCommitted != sig
                 self.lastCommitted = sig
-                self.wasUnsatisfied = false
+                self.unsatisfiedSince = nil
+                self.debounceWork = nil
                 if stillChanged {
+                    self.lastNotifiedAt = Date()
                     self.onNetworkChanged()
                 }
             }
             self.debounceWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
     }
 }

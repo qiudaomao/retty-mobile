@@ -20,6 +20,12 @@ class NetworkMonitor(
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private companion object {
+        const val SETTLE_DEBOUNCE_MS = 1_500L
+        const val ROAMING_OFFLINE_GRACE_MS = 3_000L
+        const val NOTIFY_COOLDOWN_MS = 8_000L
+    }
+
     private data class RouteSignature(
         val handle: Long,
         val transportsMask: Int,
@@ -28,7 +34,8 @@ class NetworkMonitor(
     private var registered = false
     private var baseline: RouteSignature? = null
     private var lastCommitted: RouteSignature? = null
-    private var wasOffline = false
+    private var offlineSinceMs: Long? = null
+    private var lastNotifiedAtMs: Long = 0L
     private var pendingDispatch: Runnable? = null
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
@@ -45,7 +52,9 @@ class NetworkMonitor(
             mainHandler.post {
                 val active = cm?.activeNetwork
                 if (active == null || active.networkHandle == network.networkHandle) {
-                    wasOffline = true
+                    if (offlineSinceMs == null) {
+                        offlineSinceMs = System.currentTimeMillis()
+                    }
                     cancelPending()
                 }
             }
@@ -92,26 +101,39 @@ class NetworkMonitor(
         }
         val sig = buildSignature(network, caps)
         mainHandler.post {
-            if (baseline == null && !wasOffline) {
+            val now = System.currentTimeMillis()
+            if (baseline == null && offlineSinceMs == null) {
                 baseline = sig
                 lastCommitted = sig
                 return@post
             }
-            val changed = wasOffline || lastCommitted != sig
-            if (!changed) return@post
+            val offlineDuration = offlineSinceMs?.let { now - it } ?: 0L
+            val hadRealDrop = offlineDuration >= ROAMING_OFFLINE_GRACE_MS
+            val routeChanged = lastCommitted != sig
+
+            // Ignore brief (< 3s) Wi-Fi AP roaming blips that recover on the same network route.
+            if (!routeChanged && !hadRealDrop) {
+                offlineSinceMs = null
+                cancelPending()
+                return@post
+            }
 
             cancelPending()
+            val cooldownRemaining = (NOTIFY_COOLDOWN_MS - (now - lastNotifiedAtMs)).coerceAtLeast(0L)
+            val delayMs = maxOf(SETTLE_DEBOUNCE_MS, cooldownRemaining)
+            val pendingDrop = hadRealDrop
             val task = Runnable {
                 pendingDispatch = null
-                val stillDifferent = wasOffline || lastCommitted != sig
+                val stillDifferent = pendingDrop || lastCommitted != sig
                 lastCommitted = sig
-                wasOffline = false
+                offlineSinceMs = null
                 if (stillDifferent) {
+                    lastNotifiedAtMs = System.currentTimeMillis()
                     onNetworkChanged()
                 }
             }
             pendingDispatch = task
-            mainHandler.postDelayed(task, 450L)
+            mainHandler.postDelayed(task, delayMs)
         }
     }
 

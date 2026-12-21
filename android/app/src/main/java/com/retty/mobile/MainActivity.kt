@@ -43,6 +43,7 @@ import com.retty.mobile.model.rgbColor
 import com.retty.mobile.nativebridge.AgentNotificationManager
 import com.retty.mobile.ui.ActionMenuOverlay
 import com.retty.mobile.ui.ActiveShortcutRegistry
+import com.retty.mobile.ui.ServerInstallGuideDialog
 import com.retty.mobile.ui.CompactLevel
 import com.retty.mobile.ui.HostConfigDialog
 import com.retty.mobile.ui.ImagePreviewDialog
@@ -274,6 +275,15 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
                 state = state,
                 viewModel = viewModel,
                 onDismiss = { viewModel.closeHostDialog() },
+            )
+        }
+
+        state.installGuideHost?.let { guideHost ->
+            ServerInstallGuideDialog(
+                host = guideHost,
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { viewModel.dismissInstallGuide() },
             )
         }
 

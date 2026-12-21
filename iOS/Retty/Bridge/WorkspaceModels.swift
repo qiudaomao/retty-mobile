@@ -293,6 +293,7 @@ struct HostState: Codable, Identifiable, Equatable {
     let hasPrivateKey: Bool
     let status: String
     let error: String?
+    let missingServer: Bool
     let sessions: [SessionState]
     let blocks: [String: BlockMetaState]
 
@@ -305,6 +306,7 @@ struct HostState: Codable, Identifiable, Equatable {
         case jumpHops = "jump_hops"
         case hasPassword = "has_password"
         case hasPrivateKey = "has_private_key"
+        case missingServer = "missing_server"
     }
 
     init(from decoder: Decoder) throws {
@@ -322,6 +324,7 @@ struct HostState: Codable, Identifiable, Equatable {
         hasPrivateKey = (try? c.decodeIfPresent(Bool.self, forKey: .hasPrivateKey)) ?? false
         status = try c.decode(String.self, forKey: .status)
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        missingServer = (try? c.decodeIfPresent(Bool.self, forKey: .missingServer)) ?? false
         sessions = (try? c.decodeIfPresent([SessionState].self, forKey: .sessions)) ?? []
         blocks = (try? c.decodeIfPresent([String: BlockMetaState].self, forKey: .blocks)) ?? [:]
     }

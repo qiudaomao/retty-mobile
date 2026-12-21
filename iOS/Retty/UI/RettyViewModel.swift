@@ -258,6 +258,7 @@ final class RettyViewModel: ObservableObject {
     private var networkMonitor: NetworkMonitor?
     private var isInBackground: Bool = false
     private var pendingNetworkReconnect: Bool = false
+    private var lastNetworkToastAt: Date? = nil
     @Published var appLanguage: AppLanguage = L10n.currentLanguage {
         didSet {
             L10n.currentLanguage = appLanguage
@@ -405,6 +406,8 @@ final class RettyViewModel: ObservableObject {
 
     // Modals & sheets
     @Published var hostDialogOpen: Bool = false
+    @Published var installGuideHost: HostState? = nil
+    private var pendingInstallGuideHostIds: Set<String> = []
     @Published var editingHost: HostState? = nil
     @Published var waitingSheetOpen: Bool = false
     @Published var settingsSheetOpen: Bool = false
@@ -1154,6 +1157,7 @@ final class RettyViewModel: ObservableObject {
 
         if let hid = resolvedId {
             hydratedHosts.insert(hid)
+            pendingInstallGuideHostIds.insert(hid)
             if !cleanPem.isEmpty {
                 KeychainStore.shared.saveKey(
                     hostId: hid,
@@ -1293,6 +1297,7 @@ final class RettyViewModel: ObservableObject {
             hostTimeoutWorkItems.removeValue(forKey: staleId)
             hostDisconnectedSince.removeValue(forKey: staleId)
             hostErrorTimedOut.remove(staleId)
+            pendingInstallGuideHostIds.remove(staleId)
         }
 
         let now = Date()
@@ -1301,11 +1306,24 @@ final class RettyViewModel: ObservableObject {
                 hostTimeoutWorkItems[host.id]?.cancel()
                 hostTimeoutWorkItems.removeValue(forKey: host.id)
                 hostDisconnectedSince.removeValue(forKey: host.id)
+                pendingInstallGuideHostIds.remove(host.id)
+                if installGuideHost?.id == host.id {
+                    installGuideHost = nil
+                }
                 if hostErrorTimedOut.contains(host.id) {
                     hostErrorTimedOut.remove(host.id)
                 }
             } else {
-                if hostDisconnectedSince[host.id] == nil {
+                if host.missingServer {
+                    hostTimeoutWorkItems[host.id]?.cancel()
+                    hostTimeoutWorkItems.removeValue(forKey: host.id)
+                    if !hostErrorTimedOut.contains(host.id) {
+                        hostErrorTimedOut.insert(host.id)
+                    }
+                    if pendingInstallGuideHostIds.remove(host.id) != nil {
+                        installGuideHost = host
+                    }
+                } else if hostDisconnectedSince[host.id] == nil {
                     hostDisconnectedSince[host.id] = now
                     scheduleHostErrorTimeout(hostId: host.id)
                 }
@@ -1500,7 +1518,15 @@ final class RettyViewModel: ObservableObject {
 
     // MARK: - Appearance, Search, Lifecycle
     static func currentSystemDark() -> Bool {
-        UIScreen.main.traitCollection.userInterfaceStyle == .dark
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+            let style = active.windows.first(where: { $0.isKeyWindow })?.traitCollection.userInterfaceStyle
+                ?? active.traitCollection.userInterfaceStyle
+            if style != .unspecified {
+                return style == .dark
+            }
+        }
+        return UIScreen.main.traitCollection.userInterfaceStyle == .dark
     }
 
     func setAppearance(_ mode: String, lightTheme: String, darkTheme: String) {
@@ -1565,7 +1591,11 @@ final class RettyViewModel: ObservableObject {
         }
         _ = RettyBridge.shared.dispatch(["type": "reconnect_all"])
         if !isInBackground {
-            showToast(L10n.tr("network.reconnecting_toast", lang: appLanguage))
+            let now = Date()
+            if lastNetworkToastAt == nil || now.timeIntervalSince(lastNetworkToastAt!) >= 15.0 {
+                lastNetworkToastAt = now
+                showToast(L10n.tr("network.reconnecting_toast", lang: appLanguage))
+            }
         }
         if let h = selectedHostId, let s = selectedSessionId, let b = focusedBlockId {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {

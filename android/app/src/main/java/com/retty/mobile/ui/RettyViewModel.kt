@@ -119,6 +119,7 @@ data class UiState(
     val actionMenuOpen: Boolean = false,
     val showHostDialog: Boolean = false,
     val editingHost: HostState? = null,
+    val installGuideHost: HostState? = null,
     val showWaitingSheet: Boolean = false,
     val showSettingsSheet: Boolean = false,
     val showShortcutsSheet: Boolean = false,
@@ -228,6 +229,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     private var networkMonitor: NetworkMonitor? = null
     private var isInBackground: Boolean = false
     private var pendingNetworkReconnect: Boolean = false
+    private var lastNetworkToastMs: Long = 0L
 
     private val _ui = MutableStateFlow(loadInitialUiState(app))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -482,6 +484,8 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val pendingInstallGuideHostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     /**
      * Breathing yellow indicator with an 8-second grace window before surfacing red error state.
      */
@@ -491,6 +495,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         val removed = hostTimeoutJobs.keys.filter { it !in currentIds }
         for (id in removed) {
             hostTimeoutJobs.remove(id)?.cancel()
+            pendingInstallGuideHostIds.remove(id)
         }
         if (removed.isNotEmpty()) {
             _ui.update { it.copy(hostErrorTimedOut = it.hostErrorTimedOut - removed.toSet()) }
@@ -499,8 +504,23 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         for (host in hosts) {
             if (host.status == "online") {
                 hostTimeoutJobs.remove(host.id)?.cancel()
-                if (host.id in _ui.value.hostErrorTimedOut) {
-                    _ui.update { it.copy(hostErrorTimedOut = it.hostErrorTimedOut - host.id) }
+                pendingInstallGuideHostIds.remove(host.id)
+                if (host.id in _ui.value.hostErrorTimedOut || _ui.value.installGuideHost?.id == host.id) {
+                    _ui.update {
+                        it.copy(
+                            hostErrorTimedOut = it.hostErrorTimedOut - host.id,
+                            installGuideHost = if (it.installGuideHost?.id == host.id) null else it.installGuideHost,
+                        )
+                    }
+                }
+            } else if (host.missingServer) {
+                hostTimeoutJobs.remove(host.id)?.cancel()
+                val shouldOpenGuide = pendingInstallGuideHostIds.remove(host.id)
+                _ui.update {
+                    it.copy(
+                        hostErrorTimedOut = it.hostErrorTimedOut + host.id,
+                        installGuideHost = if (shouldOpenGuide) host else it.installGuideHost,
+                    )
                 }
             } else {
                 // Start 8s grace timer if not already running and not yet timed out
@@ -961,7 +981,11 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         reconnectAllOnForeground()
-        showToast(L10n.tr("network.reconnecting_toast", cur.appLanguage))
+        val now = System.currentTimeMillis()
+        if (now - lastNetworkToastMs >= 15_000L) {
+            lastNetworkToastMs = now
+            showToast(L10n.tr("network.reconnecting_toast", cur.appLanguage))
+        }
         val h = cur.selectedHostId
         val s = cur.selectedSessionId
         val b = cur.focusedBlockId
@@ -1136,6 +1160,8 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun openAddHostDialog() = _ui.update { it.copy(showHostDialog = true, editingHost = null) }
     fun openEditHostDialog(host: HostState) = _ui.update { it.copy(showHostDialog = true, editingHost = host) }
     fun closeHostDialog() = _ui.update { it.copy(showHostDialog = false, editingHost = null) }
+    fun openInstallGuide(host: HostState) = _ui.update { it.copy(installGuideHost = host) }
+    fun dismissInstallGuide() = _ui.update { it.copy(installGuideHost = null) }
 
     fun getSavedKeyPem(hostId: String): String? = keyStore.getKeyPem(hostId)
     fun getSavedKeyPassphrase(hostId: String): String? = keyStore.getPassphrase(hostId)
@@ -1299,6 +1325,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         dispatch(obj) { newId ->
             val targetId = editingId ?: newId
             if (targetId.isNotBlank()) {
+                pendingInstallGuideHostIds.add(targetId)
                 keyStore.saveKey(targetId, sshPrivateKeyPem, sshKeyPassphrase)
             }
             if (copyKeyToHostAndTrustOnSave && !sshPrivateKeyPem.isNullOrBlank()) {

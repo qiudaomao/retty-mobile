@@ -82,11 +82,26 @@ struct PhoneSessionsView: View {
                                    host.status != "online",
                                    vm.hostErrorTimedOut.contains(host.id),
                                    let err = host.error, !err.isEmpty {
-                                    Text(err)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Color(rgb: theme.error))
-                                        .listRowBackground(Color(rgb: theme.error, alpha: 0.10))
-                                        .listRowSeparator(.hidden)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(err)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Color(rgb: theme.error))
+                                        if host.missingServer {
+                                            Button {
+                                                vm.installGuideHost = host
+                                            } label: {
+                                                Text(lang.resolvedCode == "zh-Hans" ? "安装指南 ↗" : "Install Guide ↗")
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(Color(rgb: theme.accent))
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 4)
+                                                    .background(Capsule().fill(Color(rgb: theme.accent, alpha: 0.14)))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .listRowBackground(Color(rgb: theme.error, alpha: 0.10))
+                                    .listRowSeparator(.hidden)
                                 }
                             } header: {
                                 PhoneHostHeaderRow(
@@ -207,11 +222,26 @@ struct PhoneSessionsView: View {
                                     if host.status != "online",
                                        vm.hostErrorTimedOut.contains(host.id),
                                        let err = host.error, !err.isEmpty {
-                                        Text(err)
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Color(rgb: theme.error))
-                                            .listRowBackground(Color(rgb: theme.error, alpha: 0.10))
-                                            .listRowSeparator(.hidden)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(err)
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(Color(rgb: theme.error))
+                                            if host.missingServer {
+                                                Button {
+                                                    vm.installGuideHost = host
+                                                } label: {
+                                                    Text(lang.resolvedCode == "zh-Hans" ? "安装指南 ↗" : "Install Guide ↗")
+                                                        .font(.system(size: 12.5, weight: .semibold))
+                                                        .foregroundStyle(Color(rgb: theme.accent))
+                                                        .padding(.horizontal, 10)
+                                                        .padding(.vertical, 4)
+                                                        .background(Capsule().fill(Color(rgb: theme.accent, alpha: 0.14)))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                        .listRowBackground(Color(rgb: theme.error, alpha: 0.10))
+                                        .listRowSeparator(.hidden)
                                     }
 
                                     ForEach(Array(filteredSessions.enumerated()), id: \.element.id) { sIdx, session in
@@ -1084,13 +1114,28 @@ struct SidebarView: View {
                             if host.status != "online",
                                vm.hostErrorTimedOut.contains(host.id),
                                let err = host.error, !err.isEmpty {
-                                Text(err)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Color(rgb: theme.error))
-                                    .lineLimit(4)
-                                    .listRowInsets(EdgeInsets(top: 0, leading: 34, bottom: 6, trailing: 14))
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(err)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color(rgb: theme.error))
+                                        .lineLimit(4)
+                                    if host.missingServer {
+                                        Button {
+                                            vm.installGuideHost = host
+                                        } label: {
+                                            Text(lang.resolvedCode == "zh-Hans" ? "安装指南 ↗" : "Install Guide ↗")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(Color(rgb: theme.accent))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Capsule().fill(Color(rgb: theme.accent, alpha: 0.14)))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .listRowInsets(EdgeInsets(top: 0, leading: 34, bottom: 6, trailing: 14))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                             }
                             let cardBg = theme.dark ? Color.white.opacity(0.055) : Color.black.opacity(0.038)
                             let dividerColor = theme.dark ? Color.white.opacity(0.07) : Color(rgb: theme.borderSubtle, alpha: 0.7)
