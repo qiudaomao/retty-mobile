@@ -514,7 +514,8 @@ final class AgentChatStore: ObservableObject {
                 sessionPath: selectedSessionPath,
                 agentKind: effectiveAgentKind,
                 forceReload: effForceReload,
-                knownRev: effForceReload ? nil : lastSnapshotRev
+                knownRev: effForceReload ? nil : lastSnapshotRev,
+                userSelected: didManuallySelectSession
             ) else {
                 // Snapshot unchanged on Rust side — zero JSON decoding & zero SwiftUI re-render.
                 return
@@ -534,13 +535,18 @@ final class AgentChatStore: ObservableObject {
                     }
                 }
             }
-            if selectedSessionPath == nil
-                && !snap.sessionPath.isEmpty
-                && (agentHint == nil || snap.agent == agentHint)
-            {
-                selectedSessionId = snap.sessionId
-                selectedSessionPath = snap.sessionPath
-                selectedAgentKind = snap.agent
+            if !didManuallySelectSession {
+                if snap.sessionPath.isEmpty {
+                    selectedSessionId = nil
+                    selectedSessionPath = nil
+                    TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
+                } else if selectedSessionPath != snap.sessionPath
+                    && (agentHint == nil || snap.agent == agentHint)
+                {
+                    selectedSessionId = snap.sessionId
+                    selectedSessionPath = snap.sessionPath
+                    selectedAgentKind = snap.agent
+                }
             }
             if !snap.sessionPath.isEmpty {
                 TerminalAgentUsageCache.shared.setSession(
@@ -606,7 +612,8 @@ final class AgentChatStore: ObservableObject {
                 agentKind: selectedAgentKind ?? agentHint,
                 forceReload: false,
                 knownRev: nil,
-                loadEarlier: true
+                loadEarlier: true,
+                userSelected: didManuallySelectSession
             ) {
                 lastSnapshotRev = snap.snapshotRev
                 if let rev = snap.snapshotRev {
@@ -784,6 +791,8 @@ struct AgentChatView: View {
         VStack(spacing: 0) {
             if isBlocked {
                 blockedAlertBanner
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
             }
 
             ZStack(alignment: .bottomTrailing) {
@@ -861,45 +870,49 @@ struct AgentChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if inlineVtOpen {
-                inlineVtCard
-            }
+            VStack(spacing: 0) {
+                if inlineVtOpen {
+                    inlineVtCard
+                }
 
-            if let tasks = store.snapshot?.tasks, !tasks.isEmpty {
-                let allDone = tasks.allSatisfy { $0.status == "done" || $0.status == "skipped" }
-                if !(allDone && !store.pendingPrompts.isEmpty) {
-                    tasksChecklistCard(tasks)
+                if let tasks = store.snapshot?.tasks, !tasks.isEmpty {
+                    let allDone = tasks.allSatisfy { $0.status == "done" || $0.status == "skipped" }
+                    if !(allDone && !store.pendingPrompts.isEmpty) {
+                        tasksChecklistCard(tasks)
+                    }
+                }
+
+                if !store.queuedMessages.isEmpty {
+                    queuedMessagesCard
+                }
+
+                if !filteredAtMentions.isEmpty || (activeAtMentionSpan != nil && workspaceFilesLoading) {
+                    atMentionStrip
+                }
+
+                if !filteredSlashCommands.isEmpty {
+                    slashCommandStrip
+                }
+
+                if let uploadMsg = uploadStatusText {
+                    uploadStatusBanner(uploadMsg)
+                }
+
+                if hasClipboardImage
+                    && usedPasteboardChangeCount != UIPasteboard.general.changeCount
+                    && pendingAttachments.isEmpty
+                    && !store.isSending {
+                    clipboardImageQuickBar
+                }
+
+                chatComposerBar
+
+                if showUsageFooter {
+                    usageFooterStrip(store.snapshot?.usage)
                 }
             }
-
-            if !store.queuedMessages.isEmpty {
-                queuedMessagesCard
-            }
-
-            if !filteredAtMentions.isEmpty || (activeAtMentionSpan != nil && workspaceFilesLoading) {
-                atMentionStrip
-            }
-
-            if !filteredSlashCommands.isEmpty {
-                slashCommandStrip
-            }
-
-            if let uploadMsg = uploadStatusText {
-                uploadStatusBanner(uploadMsg)
-            }
-
-            if hasClipboardImage
-                && usedPasteboardChangeCount != UIPasteboard.general.changeCount
-                && pendingAttachments.isEmpty
-                && !store.isSending {
-                clipboardImageQuickBar
-            }
-
-            chatComposerBar
-
-            if showUsageFooter {
-                usageFooterStrip(store.snapshot?.usage)
-            }
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
         }
         .background(Color(rgb: theme.paneBg))
         .onAppear {
@@ -2091,9 +2104,7 @@ struct AgentChatView: View {
         let thinkingText = usage?.thinkingLevel
         let modeText = usage?.modeLabel
 
-        return HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 8) {
                 if !pendingAttachments.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
@@ -2475,9 +2486,6 @@ struct AgentChatView: View {
                     )
                     .shadow(color: .black.opacity(theme.dark ? 0.25 : 0.07), radius: 10, y: 2)
             )
-            .frame(maxWidth: 720)
-            Spacer(minLength: 0)
-        }
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 5)
@@ -2847,9 +2855,7 @@ struct AgentChatView: View {
         let isCompact = horizontalSizeClass == .compact
 
         if agentKindHint != nil && (hasUsageMetrics || supportsSlashUsage) {
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                Button {
+            Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     guard !isAgentBusy, !store.isProbingUsage else { return }
                     Task {
@@ -2932,11 +2938,9 @@ struct AgentChatView: View {
                     .opacity(store.isProbingUsage ? 0.72 : 1.0)
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: 720, alignment: .leading)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
         }
     }
 
@@ -4674,6 +4678,8 @@ struct TerminalAgentUsageBar: View {
                     hostId: hostId,
                     blockId: blockId
                 )
+            } else {
+                TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
             }
             if let rev = snap.snapshotRev {
                 TerminalAgentUsageCache.shared.setRev(rev, hostId: hostId, blockId: blockId)
@@ -4956,6 +4962,8 @@ struct TerminalAgentUsageHeaderPill: View {
                     hostId: hostId,
                     blockId: blockId
                 )
+            } else {
+                TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
             }
             if let rev = snap.snapshotRev {
                 TerminalAgentUsageCache.shared.setRev(rev, hostId: hostId, blockId: blockId)

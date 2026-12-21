@@ -5,7 +5,7 @@ use crate::snapshot::build_workspace_dto;
 use anyhow::{anyhow, Result};
 use base64::Engine as _;
 use retty_core::agent_chat::{
-    detect_agent_from_screen, detect_pane_agent, discover_host_sessions, encode_thumbnail_jpeg,
+    detect_agent_from_screen, detect_pane_agent, encode_thumbnail_jpeg,
     extract_live_activity_lines, extract_screen_fingerprints, fetch_transcript_snapshot_with_options,
     AgentConversationSnapshot, AgentKind, TranscriptTailCache,
 };
@@ -264,6 +264,8 @@ pub enum MobileCommand {
         known_rev: Option<u64>,
         #[serde(default)]
         load_earlier: bool,
+        #[serde(default)]
+        user_selected: bool,
     },
     AgentChatSendPrompt {
         host_id: String,
@@ -1109,7 +1111,7 @@ impl MobileEngine {
                 block_id,
                 agent_hint,
             } => {
-                let (cwd, detected_agent, pane_title) = {
+                let (cwd, detected_agent, pane_title, block_clone) = {
                     let snaps = self.backend.snapshots();
                     let block = snaps
                         .iter()
@@ -1122,7 +1124,7 @@ impl MobileEngine {
                             .map(String::from)
                             .or_else(|| (!b.title.trim().is_empty()).then(|| b.title.clone()))
                     });
-                    (cwd, detected, title)
+                    (cwd, detected, title, block.cloned())
                 };
                 let (screen_fps, screen_agent) = block_id
                     .as_deref()
@@ -1144,17 +1146,21 @@ impl MobileEngine {
                             screen_agent
                         }
                     });
+                let pane_pids =
+                    retty_core::agent_chat::extract_pane_agent_pids(block_clone.as_ref(), hint);
                 let backend = self.backend.clone();
                 let sessions = self.backend.rt.block_on(async move {
-                    discover_host_sessions(
+                    retty_core::agent_chat::discover_host_sessions_for_pane(
                         &backend,
                         &host_id,
                         cwd.as_deref(),
                         hint,
                         pane_title.as_deref(),
                         &screen_fps,
+                        &pane_pids,
                     )
                     .await
+                    .map(|r| r.candidates)
                 })?;
                 return Ok(serde_json::json!({ "sessions": sessions }).to_string());
             }
@@ -1188,6 +1194,7 @@ impl MobileEngine {
                 force_reload,
                 known_rev,
                 load_earlier,
+                user_selected,
             } => {
                 let pane_key = (host_id.clone(), block_id.clone());
                 let (
@@ -1199,6 +1206,7 @@ impl MobileEngine {
                     is_blocked,
                     status_title,
                     status_msg,
+                    block_clone,
                 ) = {
                     let snaps = self.backend.snapshots();
                     let block = snaps
@@ -1232,7 +1240,17 @@ impl MobileEngine {
                     let blocked = top_state == Some("blocked");
                     let st_title = top.and_then(|s| s.title.clone());
                     let st_msg = top.and_then(|s| s.msg.clone());
-                    (cwd, detected, title, ptitle, working, blocked, st_title, st_msg)
+                    (
+                        cwd,
+                        detected,
+                        title,
+                        ptitle,
+                        working,
+                        blocked,
+                        st_title,
+                        st_msg,
+                        block.cloned(),
+                    )
                 };
 
                 let (screen_fps, screen_agent, live_tail, live_plain_opt) = self
@@ -1263,45 +1281,55 @@ impl MobileEngine {
                         }
                     });
 
+                let pane_pids =
+                    retty_core::agent_chat::extract_pane_agent_pids(block_clone.as_ref(), hint);
+                let pid_changed =
+                    self.transcript_cache
+                        .pane_agent_pid_changed(&host_id, &block_id, &pane_pids);
+                let screen_state = live_plain_opt
+                    .as_deref()
+                    .map(|p| retty_core::agent_chat::classify_live_agent_screen(p, hint))
+                    .unwrap_or(retty_core::agent_chat::LiveScreenSessionState::Ongoing);
+                let drop_auto_binding = !user_selected
+                    && (screen_state == retty_core::agent_chat::LiveScreenSessionState::FreshEmpty
+                        || pid_changed
+                        || (force_reload && session_path.is_some()));
+                let (effective_session_id, effective_session_path) = if drop_auto_binding {
+                    (None, None)
+                } else {
+                    (session_id, session_path)
+                };
+
                 let backend = self.backend.clone();
                 let cache = self.transcript_cache.clone();
                 let snap = self.backend.rt.block_on(async move {
                     let mut available = Vec::new();
                     let resolved: Option<(String, String, AgentKind, String)> =
-                        if let Some(p) = session_path.filter(|s| !s.trim().is_empty()) {
-                            let id = session_id.unwrap_or_else(|| p.clone());
+                        if let Some(p) = effective_session_path.filter(|s| !s.trim().is_empty()) {
+                            let id = effective_session_id.unwrap_or_else(|| p.clone());
                             Some((id, p, hint, fallback_title.clone()))
                         } else {
-                            available = discover_host_sessions(
+                            let disc = retty_core::agent_chat::discover_host_sessions_for_pane(
                                 &backend,
                                 &host_id,
                                 cwd.as_deref(),
                                 hint,
                                 pane_title.as_deref(),
                                 &screen_fps,
+                                &pane_pids,
                             )
                             .await?;
-                            let has_target_cwd =
-                                cwd.as_deref().is_some_and(|s| !s.trim().is_empty());
-                            let agent_ok =
-                                |c: &retty_core::agent_chat::AgentSessionCandidate| -> bool {
-                                    hint == AgentKind::Unknown || c.agent == hint
-                                };
-                            let picked = if let Some(ref want_sid) = session_id {
-                                available.iter().find(|c| &c.id == want_sid)
-                            } else if has_target_cwd {
-                                // Never auto-bind a pane to a transcript whose known workspace
-                                // belongs to a different project or a different agent kind.
-                                available
-                                    .iter()
-                                    .find(|c| agent_ok(c) && c.cwd_match)
-                                    .or_else(|| {
-                                        available.iter().find(|c| agent_ok(c) && c.cwd.is_none())
-                                    })
-                            } else {
-                                available.iter().find(|c| agent_ok(c))
-                            };
-                            picked.cloned().map(|best| {
+                            let picked = retty_core::agent_chat::select_best_session_candidate(
+                                &disc.candidates,
+                                hint,
+                                cwd.as_deref(),
+                                effective_session_id.as_deref(),
+                                disc.exact_session_id.as_deref(),
+                                screen_state,
+                            );
+                            let picked_owned = picked.cloned();
+                            available = disc.candidates;
+                            picked_owned.map(|best| {
                                 let ft = if best.title.trim().is_empty() {
                                     fallback_title.clone()
                                 } else {

@@ -674,7 +674,8 @@ extension RettyBridge {
         agentKind: String? = nil,
         forceReload: Bool = false,
         knownRev: UInt64? = nil,
-        loadEarlier: Bool = false
+        loadEarlier: Bool = false,
+        userSelected: Bool = false
     ) async throws -> AgentConversationSnapshot? {
         var payload: [String: Any] = [
             "type": "agent_chat_snapshot",
@@ -686,6 +687,7 @@ extension RettyBridge {
         if let sessionPath, !sessionPath.isEmpty { payload["session_path"] = sessionPath }
         if let agentKind, !agentKind.isEmpty { payload["agent_kind"] = agentKind }
         if loadEarlier { payload["load_earlier"] = true }
+        if userSelected { payload["user_selected"] = true }
         if !forceReload && !loadEarlier, let knownRev { payload["known_rev"] = knownRev }
         let jsonStr = try await dispatchAsync(payload)
         if jsonStr.hasPrefix("{\"unchanged\":true") {

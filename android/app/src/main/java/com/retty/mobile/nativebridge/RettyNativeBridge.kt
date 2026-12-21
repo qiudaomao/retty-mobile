@@ -227,6 +227,7 @@ object RettyNativeBridge {
         forceReload: Boolean = false,
         knownRev: Long? = null,
         loadEarlier: Boolean = false,
+        userSelected: Boolean = false,
     ): Result<AgentConversationSnapshot?> = runCatching {
         val payload = JSONObject()
             .put("type", "agent_chat_snapshot")
@@ -237,6 +238,7 @@ object RettyNativeBridge {
         if (!sessionPath.isNullOrBlank()) payload.put("session_path", sessionPath)
         if (!agentKind.isNullOrBlank()) payload.put("agent_kind", agentKind)
         if (loadEarlier) payload.put("load_earlier", true)
+        if (userSelected) payload.put("user_selected", true)
         if (!forceReload && !loadEarlier && knownRev != null) payload.put("known_rev", knownRev)
         val valStr = dispatchIo(payload)
         if (valStr.isBlank()) error("Empty conversation response")

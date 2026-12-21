@@ -330,6 +330,7 @@ fun AgentChatView(
                 agentKind = effectiveKind,
                 forceReload = effForce,
                 knownRev = if (effForce) null else lastSnapshotRev,
+                userSelected = userSelectedSession,
             )
             res.onSuccess { snap ->
                 if (snap == null) {
@@ -346,13 +347,18 @@ fun AgentChatView(
                             .onSuccess { list -> if (list.isNotEmpty()) availableSessions = list }
                     }
                 }
-                if (selectedSessionPath == null &&
-                    snap.sessionPath.isNotEmpty() &&
-                    (agentKindHint == null || snap.agent == agentKindHint)
-                ) {
-                    selectedSessionId = snap.sessionId
-                    selectedSessionPath = snap.sessionPath
-                    selectedAgentKind = snap.agent
+                if (!userSelectedSession) {
+                    if (snap.sessionPath.isEmpty()) {
+                        selectedSessionId = null
+                        selectedSessionPath = null
+                        TerminalAgentUsageCache.clearSession(pane.hostId, pane.blockId)
+                    } else if (selectedSessionPath != snap.sessionPath &&
+                        (agentKindHint == null || snap.agent == agentKindHint)
+                    ) {
+                        selectedSessionId = snap.sessionId
+                        selectedSessionPath = snap.sessionPath
+                        selectedAgentKind = snap.agent
+                    }
                 }
                 if (snap.sessionPath.isNotEmpty()) {
                     TerminalAgentUsageCache.setSession(
@@ -429,6 +435,7 @@ fun AgentChatView(
                 forceReload = false,
                 knownRev = null,
                 loadEarlier = true,
+                userSelected = userSelectedSession,
             ).onSuccess { snap ->
                 if (snap != null) {
                     lastSnapshotRev = snap.snapshotRev
@@ -1048,13 +1055,19 @@ fun AgentChatView(
                 AgentApprovalOption("Esc", "esc", "neutral"),
             )
 
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.13f else 0.09f))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                    .background(rgbColor(theme.blocked).copy(alpha = if (theme.dark) 0.13f else 0.09f)),
+                contentAlignment = Alignment.Center,
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 720.dp)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1223,6 +1236,7 @@ fun AgentChatView(
                             dark = theme.dark,
                         ) { sendQuickInput(opt.inputSeq) }
                     }
+                }
                 }
             }
             HorizontalDivider(thickness = 0.6.dp, color = rgbColor(theme.blocked).copy(alpha = 0.35f))
@@ -1630,6 +1644,15 @@ fun AgentChatView(
         }
 
         val liveTasks = snapshot?.tasks.orEmpty()
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 720.dp),
+        ) {
         if (inlineVtOpen) {
             AgentInlineVtCard(
                 title = inlineVtCmdLabel ?: "Inline VT",
@@ -1886,16 +1909,10 @@ fun AgentChatView(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 720.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
                 .shadow(4.dp, composerShape)
                 .clip(composerShape)
                 .background(rgbColor(theme.paneHeaderBg))
@@ -2494,7 +2511,6 @@ fun AgentChatView(
                 }
             }
         }
-        }
 
         if (showUsageFooter) {
             val usageCmd = when (activeAgentKey) {
@@ -2539,6 +2555,8 @@ fun AgentChatView(
                     }
                 },
             )
+        }
+        }
         }
     }
 
@@ -4174,31 +4192,25 @@ private fun AgentUsageFooterStrip(
     val supportsSlashUsage = agentKey == "agy" || agentKey == "claude" || agentKey == "codex"
     if (!hasForegroundAgent || (!hasUsageMetrics && !supportsSlashUsage)) return
 
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .padding(bottom = 6.dp),
-        contentAlignment = Alignment.Center,
+            .padding(bottom = 6.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                if (isProbingUsage) {
+                    rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f)
+                } else {
+                    Color.Transparent
+                },
+            )
+            .clickable(enabled = !isProbingUsage) { onTapUsage() }
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 720.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(
-                    if (isProbingUsage) {
-                        rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.22f else 0.14f)
-                    } else {
-                        Color.Transparent
-                    },
-                )
-                .clickable(enabled = !isProbingUsage) { onTapUsage() }
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
             if (!usage?.planLabel.isNullOrBlank()) {
                 Text(
                     text = usage!!.planLabel!!,
@@ -4287,7 +4299,6 @@ private fun AgentUsageFooterStrip(
             }
         }
     }
-}
 
 @Composable
 private fun UsageMiniProgressBar(
@@ -4512,6 +4523,8 @@ fun TerminalAgentUsageBar(
             if (snap == null) return@onSuccess
             if (snap.sessionPath.isNotEmpty()) {
                 TerminalAgentUsageCache.setSession(hostId, blockId, snap.sessionId, snap.sessionPath, snap.agent)
+            } else {
+                TerminalAgentUsageCache.clearSession(hostId, blockId)
             }
             snap.snapshotRev?.let { TerminalAgentUsageCache.setRev(hostId, blockId, it) }
             val u = snap.usage
@@ -4749,6 +4762,8 @@ fun TerminalAgentUsageHeaderPill(
             if (snap == null) return@onSuccess
             if (snap.sessionPath.isNotEmpty()) {
                 TerminalAgentUsageCache.setSession(hostId, blockId, snap.sessionId, snap.sessionPath, snap.agent)
+            } else {
+                TerminalAgentUsageCache.clearSession(hostId, blockId)
             }
             snap.snapshotRev?.let { TerminalAgentUsageCache.setRev(hostId, blockId, it) }
             val u = snap.usage
