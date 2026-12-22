@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -115,13 +117,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -153,6 +158,70 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+private data class CachedPaneChat(
+    val snapshot: AgentConversationSnapshot,
+    val availableSessions: List<AgentSessionCandidate>,
+    val selectedSessionId: String?,
+    val selectedSessionPath: String?,
+    val selectedAgentKind: String?,
+    val userSelectedSession: Boolean,
+    val lastSnapshotRev: Long?,
+)
+
+private object AgentChatMemoryCache {
+    private const val MAX_PANES = 24
+    private val paneMap = object : LinkedHashMap<String, CachedPaneChat>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPaneChat>?): Boolean {
+            return size > MAX_PANES
+        }
+    }
+
+    private val thumbCache = object : LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    @Synchronized
+    fun getPane(paneKey: String): CachedPaneChat? = paneMap[paneKey]
+
+    @Synchronized
+    fun putPane(paneKey: String, entry: CachedPaneChat) {
+        paneMap[paneKey] = entry
+    }
+
+    @Synchronized
+    fun clearPane(paneKey: String) {
+        paneMap.remove(paneKey)
+    }
+
+    fun getThumb(hostId: String, path: String): Bitmap? = thumbCache.get("$hostId:$path")
+
+    fun putThumb(hostId: String, path: String, bmp: Bitmap) {
+        thumbCache.put("$hostId:$path", bmp)
+    }
+
+    fun cachedThumbsFor(snapshot: AgentConversationSnapshot, hostId: String): Map<String, Bitmap> {
+        val out = mutableMapOf<String, Bitmap>()
+        fun collect(path: String) {
+            if (!out.containsKey(path)) {
+                getThumb(hostId, path)?.let { out[path] = it }
+            }
+        }
+        for (turn in snapshot.turns) {
+            turn.userImages.forEach { collect(it.path) }
+            turn.timeline.forEach { blk ->
+                if (blk is TimelineBlock.StepGroup) {
+                    blk.images.forEach { collect(it.path) }
+                }
+            }
+            val reply = turn.finalResponse
+            if (!reply.isNullOrBlank()) {
+                extractMarkdownImageRefs(reply).forEach { collect(it.path) }
+            }
+        }
+        return out
+    }
+}
 
 private class PendingChatAttachment(
     val id: String = UUID.randomUUID().toString(),
@@ -220,13 +289,16 @@ fun AgentChatView(
     val density = LocalDensity.current
 
     val paneKey = "${pane.hostId}:${pane.blockId}"
+    val cachedPane = remember(paneKey) { AgentChatMemoryCache.getPane(paneKey) }
 
-    var snapshot by remember(paneKey) { mutableStateOf<AgentConversationSnapshot?>(null) }
-    var availableSessions by remember(paneKey) { mutableStateOf<List<AgentSessionCandidate>>(emptyList()) }
-    var selectedSessionId by remember(paneKey) { mutableStateOf<String?>(null) }
-    var selectedSessionPath by remember(paneKey) { mutableStateOf<String?>(null) }
-    var selectedAgentKind by remember(paneKey) { mutableStateOf<String?>(null) }
-    var userSelectedSession by remember(paneKey) { mutableStateOf(false) }
+    var snapshot by remember(paneKey) { mutableStateOf<AgentConversationSnapshot?>(cachedPane?.snapshot) }
+    var availableSessions by remember(paneKey) {
+        mutableStateOf<List<AgentSessionCandidate>>(cachedPane?.availableSessions.orEmpty())
+    }
+    var selectedSessionId by remember(paneKey) { mutableStateOf<String?>(cachedPane?.selectedSessionId) }
+    var selectedSessionPath by remember(paneKey) { mutableStateOf<String?>(cachedPane?.selectedSessionPath) }
+    var selectedAgentKind by remember(paneKey) { mutableStateOf<String?>(cachedPane?.selectedAgentKind) }
+    var userSelectedSession by remember(paneKey) { mutableStateOf(cachedPane?.userSelectedSession ?: false) }
     var isLoading by remember(paneKey) { mutableStateOf(false) }
     var isRefreshing by remember(paneKey) { mutableStateOf(false) }
     var isLoadingEarlier by remember(paneKey) { mutableStateOf(false) }
@@ -237,7 +309,7 @@ fun AgentChatView(
     var pendingAnchor by remember(paneKey, selectedSessionPath) { mutableStateOf<Pair<String, Int>?>(null) }
     var anchorToken by remember(paneKey, selectedSessionPath) { mutableIntStateOf(0) }
     var lastAutoLoadMs by remember(paneKey, selectedSessionPath) { mutableLongStateOf(0L) }
-    var lastSnapshotRev by remember(paneKey) { mutableStateOf<Long?>(null) }
+    var lastSnapshotRev by remember(paneKey) { mutableStateOf<Long?>(cachedPane?.lastSnapshotRev) }
     val refreshInFlight = remember(paneKey) { java.util.concurrent.atomic.AtomicBoolean(false) }
     val listState = remember(paneKey, selectedSessionPath) { LazyListState() }
 
@@ -266,8 +338,21 @@ fun AgentChatView(
     val pendingAttachments = remember(paneKey) { mutableStateListOf<PendingChatAttachment>() }
     val pendingPrompts = remember(paneKey) { mutableStateListOf<PendingUserPrompt>() }
     val queuedMessages = remember(paneKey) { mutableStateListOf<QueuedUserMessage>() }
-    val expandedTurnIds = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
-    val thumbBitmaps = remember(paneKey) { mutableStateMapOf<String, Bitmap>() }
+    val expandedTurnIds = remember(paneKey) {
+        mutableStateMapOf<String, Boolean>().apply {
+            val lastTurn = cachedPane?.snapshot?.turns?.lastOrNull()
+            if (lastTurn?.workSummary != null) {
+                put(lastTurn.id, true)
+            }
+        }
+    }
+    val thumbBitmaps = remember(paneKey) {
+        mutableStateMapOf<String, Bitmap>().apply {
+            cachedPane?.snapshot?.let { snap ->
+                putAll(AgentChatMemoryCache.cachedThumbsFor(snap, pane.hostId))
+            }
+        }
+    }
     val inFlightThumbs = remember(paneKey) { mutableStateMapOf<String, Boolean>() }
 
     val statusState = if (blockMeta != null) blockMeta.statusState else pane.statusState
@@ -313,6 +398,7 @@ fun AgentChatView(
             selectedAgentKind = null
             lastSnapshotRev = null
             snapshot = null
+            AgentChatMemoryCache.clearPane(paneKey)
             TerminalAgentUsageCache.clearSession(pane.hostId, pane.blockId)
             effForce = true
         }
@@ -385,6 +471,18 @@ fun AgentChatView(
                 if (snapshot != snap) {
                     snapshot = snap
                 }
+                AgentChatMemoryCache.putPane(
+                    paneKey,
+                    CachedPaneChat(
+                        snapshot = snap,
+                        availableSessions = availableSessions,
+                        selectedSessionId = selectedSessionId,
+                        selectedSessionPath = selectedSessionPath,
+                        selectedAgentKind = selectedAgentKind,
+                        userSelectedSession = userSelectedSession,
+                        lastSnapshotRev = lastSnapshotRev,
+                    ),
+                )
                 val u = snap.usage
                 if (u != null && !u.isEmpty) {
                     TerminalAgentUsageCache.set(pane.hostId, pane.blockId, u)
@@ -488,12 +586,18 @@ fun AgentChatView(
     }
 
     fun requestThumb(img: AgentImageRef) {
-        if (thumbBitmaps.containsKey(img.path) || inFlightThumbs[img.path] == true) return
+        if (thumbBitmaps.containsKey(img.path)) return
+        AgentChatMemoryCache.getThumb(pane.hostId, img.path)?.let { cached ->
+            thumbBitmaps[img.path] = cached
+            return
+        }
+        if (inFlightThumbs[img.path] == true) return
         inFlightThumbs[img.path] = true
         scope.launch {
-            val bmp = RettyNativeBridge.fetchAgentThumbnail(pane.hostId, pane.blockId, img.path, 260)
+            val bmp = RettyNativeBridge.fetchAgentThumbnail(pane.hostId, pane.blockId, img.path, 640)
             inFlightThumbs.remove(img.path)
             if (bmp != null) {
+                AgentChatMemoryCache.putThumb(pane.hostId, img.path, bmp)
                 thumbBitmaps[img.path] = bmp
             }
         }
@@ -654,8 +758,17 @@ fun AgentChatView(
             selectedSessionPath = null
             selectedAgentKind = null
             snapshot = null
+            AgentChatMemoryCache.clearPane(paneKey)
             TerminalAgentUsageCache.clearSession(pane.hostId, pane.blockId)
             performRefresh(forceReload = true, initial = true)
+        }
+    }
+
+    // React immediately when BlockMeta.pwd arrives or switches directories
+    val panePwd = blockMeta?.rawPwd ?: blockMeta?.pwd
+    LaunchedEffect(paneKey, panePwd, isActive) {
+        if (isActive && !userSelectedSession && !panePwd.isNullOrBlank()) {
+            performRefresh(forceReload = false, initial = snapshot == null)
         }
     }
 
@@ -694,7 +807,7 @@ fun AgentChatView(
                         sessionId = pane.sessionId,
                         blockId = pane.blockId,
                         agentKind = "agy",
-                        activeModel = snapshot?.model ?: snapshot?.usage?.model,
+                        activeModel = snapshot?.usage?.model ?: snapshot?.model,
                         manual = false,
                     ).getOrNull()?.let { fresh ->
                         snapshot?.let { cur ->
@@ -1442,10 +1555,14 @@ fun AgentChatView(
 
                         items(pendingPrompts, key = { it.id }) { pending ->
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth()) {
-                                    Spacer(Modifier.weight(1f).widthIn(min = 42.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 42.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
                                     Column(
-                                        horizontalAlignment = Alignment.End,
+                                        horizontalAlignment = Alignment.Start,
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(18.dp))
@@ -2642,7 +2759,7 @@ fun AgentChatView(
                                     sessionId = pane.sessionId,
                                     blockId = pane.blockId,
                                     agentKind = activeAgentKey.ifEmpty { agentKindHint },
-                                    activeModel = snapshot?.model ?: usageSummary?.model,
+                                    activeModel = usageSummary?.model ?: snapshot?.model,
                                     manual = true,
                                 ).getOrNull()?.let { fresh ->
                                     snapshot?.let { cur ->
@@ -2753,8 +2870,12 @@ private fun AgentTurnItem(
                     )
                 }
                 if (turn.userText.isNotEmpty()) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Spacer(Modifier.weight(1f).widthIn(min = 42.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 42.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
                         SelectionContainer {
                             Text(
                                 text = turn.userText,
@@ -2847,13 +2968,32 @@ private fun AgentTurnItem(
         // 3. Final Assistant Markdown Reply + Copy Action
         val reply = turn.finalResponse
         if (!reply.isNullOrBlank()) {
+            val linkedImages = remember(reply) {
+                val inlineSet = extractStandaloneImagePaths(reply)
+                extractMarkdownImageRefs(reply).filterNot { it.path in inlineSet }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 AgentMarkdownView(
                     markdown = reply,
                     theme = theme,
                     lang = lang,
                     onCopy = onCopy,
+                    thumbBitmaps = thumbBitmaps,
+                    onNeedThumb = onNeedThumb,
+                    onOpenImagePath = { path ->
+                        val fn = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image" }
+                        onTapImage(AgentImageRef(path = path, filename = fn, mimeType = null))
+                    },
                 )
+                if (linkedImages.isNotEmpty()) {
+                    ReplyImageGallery(
+                        images = linkedImages,
+                        thumbBitmaps = thumbBitmaps,
+                        theme = theme,
+                        onNeedThumb = onNeedThumb,
+                        onTapImage = onTapImage,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -3288,6 +3428,255 @@ private sealed class MdBlock {
     data object Divider : MdBlock()
     data class Table(val data: MdTableData) : MdBlock()
     data class Code(val language: String, val content: String) : MdBlock()
+    data class Image(val alt: String, val target: String) : MdBlock()
+}
+
+private val RASTER_IMAGE_EXTS = setOf(
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"
+)
+
+private fun isRasterImagePath(raw: String): Boolean {
+    val trimmed = raw.trim().removePrefix("<").removeSuffix(">")
+    if (trimmed.isEmpty()) return false
+    val clean = trimmed.substringBefore('#').substringBefore('?')
+    val ext = clean.substringAfterLast('.', "").lowercase()
+    return ext in RASTER_IMAGE_EXTS
+}
+
+private fun decodeFileUriPath(raw: String): String {
+    var s = raw.trim()
+    if (s.startsWith("<") && s.endsWith(">") && s.length >= 2) {
+        s = s.substring(1, s.length - 1)
+    }
+    if (s.startsWith("file://", ignoreCase = true)) {
+        var rest = s.substring(7)
+        if (rest.startsWith("localhost/", ignoreCase = true)) {
+            rest = rest.substring(9)
+        }
+        val decoded = runCatching { Uri.decode(rest) }.getOrDefault(rest)
+        if (decoded.length >= 3 && decoded[0] == '/' && decoded[1].isLetter() && decoded[2] == ':') {
+            return decoded.substring(1)
+        }
+        return decoded
+    }
+    return s
+}
+
+private fun parseMdLinkTarget(text: String, openParenIdx: Int): Pair<String, Int>? {
+    var i = openParenIdx + 1
+    var depth = 1
+    while (i < text.length) {
+        val ch = text[i]
+        if (ch == '\\' && i + 1 < text.length) {
+            i += 2
+            continue
+        }
+        if (ch == '(') {
+            depth++
+        } else if (ch == ')') {
+            depth--
+            if (depth == 0) {
+                val inner = text.substring(openParenIdx + 1, i).trim()
+                val target = when {
+                    inner.startsWith("<") && inner.contains(">") -> inner.substring(1, inner.indexOf('>'))
+                    else -> {
+                        val q = inner.indexOfFirst { it == '"' || it == '\'' }
+                        if (q >= 0) inner.substring(0, q).trim() else inner
+                    }
+                }
+                return if (target.isNotEmpty()) Pair(target, i) else null
+            }
+        }
+        i++
+    }
+    return null
+}
+
+private fun parseStandaloneMarkdownImage(line: String): Pair<String, String>? {
+    val t = line.trim()
+    if (!t.startsWith("![")) return null
+    val closeBracket = t.indexOf(']', 2)
+    if (closeBracket < 2 || closeBracket + 1 >= t.length || t[closeBracket + 1] != '(') return null
+    val (target, closeParen) = parseMdLinkTarget(t, closeBracket + 1) ?: return null
+    if (closeParen + 1 != t.length) return null
+    val lower = target.lowercase()
+    if (!isRasterImagePath(target) && !lower.startsWith("http://") && !lower.startsWith("https://")) {
+        return null
+    }
+    return Pair(t.substring(2, closeBracket).trim(), target)
+}
+
+private fun extractStandaloneImagePaths(markdown: String): Set<String> {
+    val out = mutableSetOf<String>()
+    var inCode = false
+    for (line in markdown.lines()) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("```")) {
+            inCode = !inCode
+            continue
+        }
+        if (inCode) continue
+        parseStandaloneMarkdownImage(trimmed)?.let { (_, target) ->
+            out.add(decodeFileUriPath(target))
+        }
+    }
+    return out
+}
+
+private fun extractMarkdownImageRefs(markdown: String): List<AgentImageRef> {
+    val refs = mutableListOf<AgentImageRef>()
+    val seen = mutableSetOf<String>()
+    var inCode = false
+    for (line in markdown.lines()) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("```")) {
+            inCode = !inCode
+            continue
+        }
+        if (inCode) continue
+        var i = 0
+        while (i < line.length) {
+            if (line[i] == '[') {
+                val closeBracket = line.indexOf(']', i + 1)
+                if (closeBracket > i && closeBracket + 1 < line.length && line[closeBracket + 1] == '(') {
+                    val parsed = parseMdLinkTarget(line, closeBracket + 1)
+                    if (parsed != null) {
+                        val (target, closeParen) = parsed
+                        val decoded = decodeFileUriPath(target)
+                        if (isRasterImagePath(decoded) && seen.add(decoded)) {
+                            val label = line.substring(i + 1, closeBracket).trim()
+                            val fn = decoded.substringAfterLast('/').substringAfterLast('\\')
+                                .ifBlank { label.ifBlank { "image" } }
+                            refs.add(AgentImageRef(path = decoded, filename = fn, mimeType = null))
+                        }
+                        i = closeParen + 1
+                        continue
+                    }
+                }
+            }
+            i++
+        }
+    }
+    return refs
+}
+
+@Composable
+private fun ReplyImageGallery(
+    images: List<AgentImageRef>,
+    thumbBitmaps: Map<String, Bitmap>,
+    theme: ThemePalette,
+    onNeedThumb: (AgentImageRef) -> Unit,
+    onTapImage: (AgentImageRef) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(images, key = { it.path }) { img ->
+            LaunchedEffect(img.path) { onNeedThumb(img) }
+            val bmp = thumbBitmaps[img.path]
+            Column(
+                modifier = Modifier
+                    .width(210.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(rgbColor(theme.paneHeaderBg))
+                    .border(0.8.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(11.dp))
+                    .clickable { onTapImage(img) },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(112.dp)
+                        .background(rgbColor(theme.paneHeaderBg)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = img.filename,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 1.8.dp,
+                                color = rgbColor(theme.accent),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = null,
+                                tint = rgbColor(theme.textFaint),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Image,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textFaint),
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = img.filename,
+                        color = rgbColor(theme.textDim),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkableMarkdownText(
+    text: AnnotatedString,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = null,
+    modifier: Modifier = Modifier,
+    onOpenUrl: (String) -> Unit,
+) {
+    var layoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    val hasLinks = remember(text) { text.getStringAnnotations("URL", 0, text.length).isNotEmpty() }
+    val tapMod = if (hasLinks) {
+        Modifier.pointerInput(text, onOpenUrl) {
+            detectTapGestures { pos ->
+                layoutResult?.let { layout ->
+                    val offset = layout.getOffsetForPosition(pos)
+                    text.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                        .firstOrNull()
+                        ?.let { onOpenUrl(it.item) }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+    Text(
+        text = text,
+        color = color,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        fontWeight = fontWeight,
+        textAlign = textAlign,
+        onTextLayout = { layoutResult = it },
+        modifier = modifier.then(tapMod),
+    )
 }
 
 @Composable
@@ -3297,17 +3686,36 @@ internal fun AgentMarkdownView(
     lang: AppLanguage,
     onCopy: (String) -> Unit,
     compact: Boolean = false,
+    thumbBitmaps: Map<String, Bitmap> = emptyMap(),
+    onNeedThumb: ((AgentImageRef) -> Unit)? = null,
+    onOpenImagePath: ((String) -> Unit)? = null,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val codeBg = if (theme.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
     val accent = rgbColor(theme.accent)
+    val uriHandler = LocalUriHandler.current
+    val handleLink: (String) -> Unit = remember(uriHandler, onOpenImagePath, onCopy) {
+        { rawUrl ->
+            val trimmed = rawUrl.trim().removePrefix("<").removeSuffix(">")
+            if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                runCatching { uriHandler.openUri(trimmed) }.onFailure { onCopy(trimmed) }
+            } else {
+                val decoded = decodeFileUriPath(trimmed)
+                if (isRasterImagePath(decoded) && onOpenImagePath != null) {
+                    onOpenImagePath(decoded)
+                } else if (decoded.isNotEmpty()) {
+                    onCopy(decoded)
+                }
+            }
+        }
+    }
 
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
             blocks.forEach { block ->
                 when (block) {
                     is MdBlock.Heading -> {
-                        Text(
+                        LinkableMarkdownText(
                             text = parseInlineMarkdown(block.text, codeBg, accent),
                             color = rgbColor(theme.text),
                             fontSize = if (compact) {
@@ -3327,14 +3735,16 @@ internal fun AgentMarkdownView(
                             },
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = if (block.level <= 2) (if (compact) 2.dp else 4.dp) else (if (compact) 1.dp else 2.dp)),
+                            onOpenUrl = handleLink,
                         )
                     }
                     is MdBlock.Paragraph -> {
-                        Text(
+                        LinkableMarkdownText(
                             text = parseInlineMarkdown(block.text, codeBg, accent),
                             color = if (compact) rgbColor(theme.textDim) else rgbColor(theme.text),
                             fontSize = if (compact) 12.5.sp else 15.sp,
                             lineHeight = if (compact) 18.sp else 22.sp,
+                            onOpenUrl = handleLink,
                         )
                     }
                     is MdBlock.Bullet -> {
@@ -3348,12 +3758,13 @@ internal fun AgentMarkdownView(
                                 fontSize = if (compact) 12.sp else 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Text(
+                            LinkableMarkdownText(
                                 text = parseInlineMarkdown(block.text, codeBg, accent),
                                 color = if (compact) rgbColor(theme.textDim) else rgbColor(theme.text),
                                 fontSize = if (compact) 12.5.sp else 14.5.sp,
                                 lineHeight = if (compact) 18.sp else 21.sp,
                                 modifier = Modifier.weight(1f),
+                                onOpenUrl = handleLink,
                             )
                         }
                     }
@@ -3369,11 +3780,12 @@ internal fun AgentMarkdownView(
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(accent.copy(alpha = 0.65f)),
                             )
-                            Text(
+                            LinkableMarkdownText(
                                 text = parseInlineMarkdown(block.text, codeBg, accent),
                                 color = rgbColor(theme.textDim),
                                 fontSize = if (compact) 12.sp else 14.5.sp,
                                 lineHeight = if (compact) 17.5.sp else 20.sp,
+                                onOpenUrl = handleLink,
                             )
                         }
                     }
@@ -3390,7 +3802,109 @@ internal fun AgentMarkdownView(
                             theme = theme,
                             codeBg = codeBg,
                             accent = accent,
+                            onOpenUrl = handleLink,
                         )
+                    }
+                    is MdBlock.Image -> {
+                        val decodedPath = decodeFileUriPath(block.target)
+                        val isRemoteHttp = decodedPath.startsWith("http://", ignoreCase = true) ||
+                            decodedPath.startsWith("https://", ignoreCase = true)
+                        val filename = decodedPath.substringAfterLast('/').substringAfterLast('\\')
+                            .ifBlank { block.alt.ifBlank { "image" } }
+                        val caption = block.alt.ifBlank { filename }
+                        val imgRef = remember(decodedPath) {
+                            AgentImageRef(path = decodedPath, filename = filename, mimeType = null)
+                        }
+                        LaunchedEffect(decodedPath) {
+                            if (!isRemoteHttp) {
+                                onNeedThumb?.invoke(imgRef)
+                            }
+                        }
+                        val bmp = thumbBitmaps[decodedPath]
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rgbColor(theme.paneHeaderBg))
+                                .border(0.8.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (isRemoteHttp) {
+                                        handleLink(decodedPath)
+                                    } else {
+                                        onOpenImagePath?.invoke(decodedPath)
+                                    }
+                                },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 100.dp, max = 240.dp)
+                                    .background(rgbColor(theme.paneHeaderBg)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = caption,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 240.dp),
+                                    )
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(16.dp),
+                                    ) {
+                                        if (!isRemoteHttp) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = rgbColor(theme.accent),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Image,
+                                                contentDescription = null,
+                                                tint = rgbColor(theme.textFaint),
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = filename,
+                                            color = rgbColor(theme.textFaint),
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = rgbColor(theme.textFaint),
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = caption,
+                                    color = rgbColor(theme.textDim),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                     is MdBlock.Code -> {
                         Column(
@@ -3464,6 +3978,7 @@ private fun MarkdownTableCard(
     theme: ThemePalette,
     codeBg: Color,
     accent: Color,
+    onOpenUrl: (String) -> Unit,
 ) {
     val colCount = table.headers.size
     if (colCount == 0) return
@@ -3501,7 +4016,7 @@ private fun MarkdownTableCard(
             ) {
                 for (col in 0 until colCount) {
                     val align = table.alignments.getOrElse(col) { MdAlign.LEADING }
-                    Text(
+                    LinkableMarkdownText(
                         text = parseInlineMarkdown(table.headers[col], codeBg, accent),
                         color = rgbColor(theme.text),
                         fontSize = 13.sp,
@@ -3510,6 +4025,7 @@ private fun MarkdownTableCard(
                         modifier = Modifier
                             .width(colWidths[col])
                             .padding(horizontal = 10.dp, vertical = 9.dp),
+                        onOpenUrl = onOpenUrl,
                     )
                     if (col < colCount - 1) {
                         Box(
@@ -3533,7 +4049,7 @@ private fun MarkdownTableCard(
                     for (col in 0 until colCount) {
                         val align = table.alignments.getOrElse(col) { MdAlign.LEADING }
                         val cell = row.getOrElse(col) { "" }
-                        Text(
+                        LinkableMarkdownText(
                             text = parseInlineMarkdown(cell, codeBg, accent),
                             color = rgbColor(theme.text),
                             fontSize = 13.sp,
@@ -3542,6 +4058,7 @@ private fun MarkdownTableCard(
                             modifier = Modifier
                                 .width(colWidths[col])
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
+                            onOpenUrl = onOpenUrl,
                         )
                         if (col < colCount - 1) {
                             Box(
@@ -3602,14 +4119,23 @@ private fun parseInlineMarkdown(raw: String, codeBg: Color, accent: Color): Anno
                         i++
                     }
                 }
-                // Markdown link [label](url)
-                text[i] == '[' -> {
-                    val closeBracket = text.indexOf(']', i + 1)
-                    if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
-                        val closeParen = text.indexOf(')', closeBracket + 2)
-                        if (closeParen > closeBracket + 2) {
+                // Inline Markdown image ![alt](url) or link [label](url)
+                text.startsWith("![", i) || text[i] == '[' -> {
+                    val isImg = text.startsWith("![", i)
+                    val labelStart = if (isImg) i + 2 else i + 1
+                    val closeBracket = text.indexOf(']', labelStart)
+                    if (closeBracket >= labelStart && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                        val parsed = parseMdLinkTarget(text, closeBracket + 1)
+                        if (parsed != null) {
+                            val (url, closeParen) = parsed
+                            val rawLabel = text.substring(labelStart, closeBracket)
+                            val label = rawLabel.ifBlank {
+                                url.substringAfterLast('/').substringAfterLast('\\').ifBlank { url }
+                            }
+                            pushStringAnnotation(tag = "URL", annotation = url)
                             pushStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
-                            append(text.substring(i + 1, closeBracket))
+                            append(label)
+                            pop()
                             pop()
                             i = closeParen + 1
                             continue
@@ -3765,6 +4291,14 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         if (isHorizontalRule(trimmed)) {
             flushPara()
             out.add(MdBlock.Divider)
+            i++
+            continue
+        }
+
+        val standaloneImg = parseStandaloneMarkdownImage(trimmed)
+        if (standaloneImg != null) {
+            flushPara()
+            out.add(MdBlock.Image(standaloneImg.first, standaloneImg.second))
             i++
             continue
         }
@@ -4550,7 +5084,7 @@ private fun formatShortModelNameKt(raw: String): String {
     if (low.startsWith("gemini-")) {
         return raw.split("-").take(3).joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
     }
-    return raw.take(22)
+    return raw.take(24)
 }
 
 internal object TerminalAgentUsageCache {

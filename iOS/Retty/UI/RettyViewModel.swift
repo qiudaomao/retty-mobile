@@ -185,6 +185,29 @@ final class RettyViewModel: ObservableObject {
             UserDefaults.standard.set(chatFollowLatest, forKey: "retty.chatFollowLatest")
         }
     }
+    /// Sidebar host CPU/MEM meter style: `"bars"` (default), `"ring"`, or `"off"`.
+    @Published var hostMetricsStyle: String = {
+        let raw = UserDefaults.standard.string(forKey: "retty.hostMetricsStyle") ?? "bars"
+        switch raw {
+        case "off", "ring", "bars": return raw
+        default: return "bars"
+        }
+    }() {
+        didSet {
+            UserDefaults.standard.set(hostMetricsStyle, forKey: "retty.hostMetricsStyle")
+            if hostMetricsStyle == "off" {
+                cachedHostMetrics.removeAll()
+            }
+            RettyBridge.shared.setHostMetricsEnabled(hostMetricsStyle != "off")
+        }
+    }
+    /// In-memory cache of last-known host CPU/MEM load so brief mobile reconnects never hide bars.
+    @Published var cachedHostMetrics: [String: HostMetricsState] = [:]
+
+    func effectiveHostMetrics(for host: HostState) -> HostMetricsState? {
+        guard hostMetricsStyle != "off" else { return nil }
+        return host.metrics ?? cachedHostMetrics[host.id]
+    }
     @Published var terminalInputField: Bool = {
         UserDefaults.standard.bool(forKey: "retty.terminalInputField")
     }() {
@@ -537,6 +560,7 @@ final class RettyViewModel: ObservableObject {
 
         RettyBridge.shared.setDeviceLabel(Self.localDeviceLabel())
         RettyBridge.shared.initialize(dataDir: dataDir.path, systemDark: systemDark)
+        RettyBridge.shared.setHostMetricsEnabled(hostMetricsStyle != "off")
 
         // Restore this device form-factor's saved font size (`retty.phone.fontSize` / `retty.tablet.fontSize`)
         if UserDefaults.standard.object(forKey: fontSizeKey) != nil {
@@ -611,6 +635,15 @@ final class RettyViewModel: ObservableObject {
         }
 
         workspace = ws
+        if hostMetricsStyle != "off" {
+            let liveIds = Set(ws.hosts.map(\.id))
+            cachedHostMetrics = cachedHostMetrics.filter { liveIds.contains($0.key) }
+            for h in ws.hosts {
+                if let m = h.metrics {
+                    cachedHostMetrics[h.id] = m
+                }
+            }
+        }
         updateHostDisconnectTimers(hosts: ws.hosts)
 
         // Auto-switch newly started agent panes into Chat mode when enabled (non-fighting:

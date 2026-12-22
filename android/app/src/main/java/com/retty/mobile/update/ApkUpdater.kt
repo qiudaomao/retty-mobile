@@ -14,6 +14,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 data class ReleaseUpdate(
     val version: String,
@@ -97,6 +98,8 @@ object ApkUpdater {
     const val DEFAULT_REPO = "qiudaomao/retty-mobile"
     private const val USER_AGENT = "Retty-Android-Updater"
     private const val MAX_APK_BYTES = 250L * 1024L * 1024L
+    private data class CachedHttpResponse(val etag: String?, val body: String)
+    private val etagCache = ConcurrentHashMap<String, CachedHttpResponse>()
 
     fun currentAppVersion(context: Context): String {
         return runCatching {
@@ -136,7 +139,95 @@ object ApkUpdater {
     ): UpdateCheckOutcome {
         val repo = normalizeRepo(repoRaw)
         val current = currentAppVersion(context)
+
+        // Tier 1: Static release manifest `latest.json` (zero API rate limit)
+        val manifestUrl = "https://github.com/$repo/releases/latest/download/latest.json"
+        val tier1 = runCatching {
+            val (code, body) = httpGetText(manifestUrl, token = null, accept = "application/json")
+            if (code in 200..299 && body.trimStart().startsWith("{")) {
+                parseReleaseOutcomeFromJson(JSONObject(body), repo, current)
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (tier1 != null) return tier1
+
+        // Tier 2: Zero-API static web redirect + SHA256SUMS.txt + releases.atom
+        val tier2 = runCatching {
+            val tagName = resolveLatestTagViaRedirect(repo) ?: return@runCatching null
+            val latestVersion = tagName.trimStart('v', 'V')
+            if (!isNewerVersion(current, latestVersion)) {
+                return@runCatching UpdateCheckOutcome.UpToDate(current = current, latest = latestVersion)
+            }
+            val sumsUrl = "https://github.com/$repo/releases/download/$tagName/SHA256SUMS.txt"
+            val (sCode, sBody) = httpGetText(sumsUrl, token = null, accept = "text/plain")
+            val hasSums = sCode in 200..299
+            val sumsNames = if (hasSums) extractSha256SumsNames(sBody) else emptyList()
+            val syntheticAssets = JSONArray()
+            for (name in sumsNames) {
+                syntheticAssets.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("url", "")
+                        .put("browser_download_url", "https://github.com/$repo/releases/download/$tagName/$name")
+                        .put("size", 0L),
+                )
+            }
+            var bestApk = pickBestApkAsset(syntheticAssets)
+            if (bestApk == null) {
+                val fallbackName = "Retty-android-universal.apk"
+                val fallbackUrl = "https://github.com/$repo/releases/download/$tagName/$fallbackName"
+                if (httpHeadOk(fallbackUrl)) {
+                    bestApk = JSONObject()
+                        .put("name", fallbackName)
+                        .put("url", "")
+                        .put("browser_download_url", fallbackUrl)
+                        .put("size", 0L)
+                }
+            }
+            if (bestApk == null) return@runCatching null
+
+            val atomEntry = runCatching {
+                val (aCode, aXml) = httpGetText(
+                    "https://github.com/$repo/releases.atom",
+                    token = null,
+                    accept = "application/atom+xml,text/xml",
+                )
+                if (aCode in 200..299) {
+                    parseReleasesAtom(aXml, 10).firstOrNull { it.tagName.equals(tagName, ignoreCase = true) }
+                } else {
+                    null
+                }
+            }.getOrNull()
+
+            UpdateCheckOutcome.Available(
+                ReleaseUpdate(
+                    version = latestVersion,
+                    tagName = tagName,
+                    releaseName = atomEntry?.releaseName ?: tagName,
+                    notes = atomEntry?.notes ?: "",
+                    htmlUrl = "https://github.com/$repo/releases/tag/$tagName",
+                    assetName = bestApk.optString("name", "Retty-android-universal.apk"),
+                    assetApiUrl = "",
+                    assetBrowserUrl = bestApk.optString("browser_download_url", ""),
+                    assetSize = bestApk.optLong("size", 0L),
+                    sha256AssetApiUrl = null,
+                    sha256AssetBrowserUrl = if (hasSums) sumsUrl else null,
+                ),
+            )
+        }.getOrNull()
+        if (tier2 != null) return tier2
+
+        // Tier 3: Fallback to GitHub REST API (supports private repos with token)
         val releaseJson = fetchLatestReleaseJson(repo, token)
+        return parseReleaseOutcomeFromJson(releaseJson, repo, current)
+    }
+
+    private fun parseReleaseOutcomeFromJson(
+        releaseJson: JSONObject,
+        repo: String,
+        current: String,
+    ): UpdateCheckOutcome {
         val tagName = releaseJson.optString("tag_name", "").trim()
         if (tagName.isEmpty()) error("GitHub release has no tag_name")
         val latestVersion = tagName.trimStart('v', 'V')
@@ -164,6 +255,60 @@ object ApkUpdater {
             sha256AssetBrowserUrl = shaAsset?.optString("browser_download_url", "")?.takeIf { it.isNotBlank() },
         )
         return UpdateCheckOutcome.Available(update)
+    }
+
+    private fun extractSha256SumsNames(sumsText: String): List<String> {
+        val names = mutableListOf<String>()
+        for (rawLine in sumsText.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            if (parts.size == 2 && parts[0].length == 64) {
+                val cleaned = parts[1].trim().removePrefix("*").removePrefix("./")
+                if (cleaned.isNotEmpty()) names.add(cleaned)
+            }
+        }
+        return names
+    }
+
+    private fun resolveLatestTagViaRedirect(repo: String): String? {
+        val url = URL("https://github.com/$repo/releases/latest")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            requestMethod = "HEAD"
+            setRequestProperty("User-Agent", USER_AGENT)
+        }
+        try {
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location") ?: return null
+                val idx = loc.indexOf("/releases/tag/")
+                if (idx >= 0) {
+                    val raw = loc.substring(idx + "/releases/tag/".length)
+                        .substringBefore('?')
+                        .substringBefore('#')
+                        .substringBefore('/')
+                        .trim()
+                    if (raw.isNotEmpty()) return Uri.decode(raw)
+                }
+            }
+            return null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun httpHeadOk(urlStr: String): Boolean {
+        return runCatching {
+            val conn = openFollowingRedirects(urlStr, token = null, accept = "*/*", method = "HEAD")
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
     }
 
     private fun fetchLatestReleaseJson(repo: String, token: String?): JSONObject {
@@ -392,9 +537,18 @@ object ApkUpdater {
     }
 
     private fun httpGetText(urlStr: String, token: String?, accept: String): Pair<Int, String> {
-        val conn = openFollowingRedirects(urlStr, token = token, accept = accept)
+        val cached = etagCache[urlStr]
+        val conn = openFollowingRedirects(
+            urlStr,
+            token = token,
+            accept = accept,
+            ifNoneMatch = cached?.etag,
+        )
         try {
             val code = conn.responseCode
+            if (code == 304 && cached != null) {
+                return 200 to cached.body
+            }
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.use { input ->
                 val out = ByteArrayOutputStream()
@@ -407,6 +561,13 @@ object ApkUpdater {
                 }
                 out.toString(Charsets.UTF_8.name())
             }.orEmpty()
+            if (code in 200..299) {
+                val etag = conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                if (etag != null) {
+                    if (etagCache.size > 32) etagCache.clear()
+                    etagCache[urlStr] = CachedHttpResponse(etag, text)
+                }
+            }
             return code to text
         } finally {
             conn.disconnect()
@@ -421,20 +582,24 @@ object ApkUpdater {
         startUrl: String,
         token: String?,
         accept: String,
+        method: String = "GET",
+        ifNoneMatch: String? = null,
     ): HttpURLConnection {
         var currentUrl = startUrl
         var redirects = 0
         while (true) {
             val url = URL(currentUrl)
-            val isGitHubApi = url.host.equals("api.github.com", ignoreCase = true) ||
-                url.host.equals("github.com", ignoreCase = true)
+            val isGitHubApi = url.host.equals("api.github.com", ignoreCase = true)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
                 readTimeout = 30_000
-                requestMethod = "GET"
+                requestMethod = method
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", accept)
+                if (!ifNoneMatch.isNullOrBlank() && redirects == 0) {
+                    setRequestProperty("If-None-Match", ifNoneMatch)
+                }
                 if (isGitHubApi) {
                     setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
                     if (!token.isNullOrBlank()) {
@@ -457,8 +622,243 @@ object ApkUpdater {
         }
     }
 
+    private fun parseHistoryJsonArray(arr: JSONArray, limit: Int): List<ReleaseHistoryEntry> {
+        val out = mutableListOf<ReleaseHistoryEntry>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optBoolean("draft", false)) continue
+            val tag = obj.optString("tag_name", "").trim()
+            if (tag.isEmpty()) continue
+            val ver = tag.trimStart('v', 'V')
+            val relName = obj.optString("name", "").trim().ifEmpty { tag }
+            val notes = obj.optString("body", "").trim()
+            val published = obj.optString("published_at", "").substringBefore("T")
+            val htmlUrl = obj.optString("html_url", "")
+            out.add(
+                ReleaseHistoryEntry(
+                    version = ver,
+                    tagName = tag,
+                    releaseName = relName,
+                    notes = notes,
+                    publishedAt = published,
+                    htmlUrl = htmlUrl,
+                ),
+            )
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    private fun xmlUnescape(raw: String): String {
+        if (!raw.contains('&')) return raw
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            if (raw[i] == '&') {
+                val semi = raw.indexOf(';', i + 1)
+                if (semi > i + 1) {
+                    val ent = raw.substring(i + 1, semi)
+                    val decoded = when {
+                        ent == "amp" -> "&"
+                        ent == "lt" -> "<"
+                        ent == "gt" -> ">"
+                        ent == "quot" -> "\""
+                        ent == "apos" -> "'"
+                        ent == "nbsp" -> " "
+                        ent.startsWith("#x", ignoreCase = true) -> {
+                            ent.substring(2).toIntOrNull(16)?.let { String(Character.toChars(it)) }
+                        }
+                        ent.startsWith("#") -> {
+                            ent.substring(1).toIntOrNull(10)?.let { String(Character.toChars(it)) }
+                        }
+                        else -> null
+                    }
+                    if (decoded != null) {
+                        out.append(decoded)
+                        i = semi + 1
+                        continue
+                    }
+                }
+            }
+            out.append(raw[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun extractXmlAttr(tagBody: String, attr: String): String? {
+        for (q in charArrayOf('"', '\'')) {
+            val pat = "$attr=$q"
+            val idx = tagBody.indexOf(pat)
+            if (idx >= 0) {
+                val start = idx + pat.length
+                val end = tagBody.indexOf(q, start)
+                if (end >= start) return tagBody.substring(start, end)
+            }
+        }
+        return null
+    }
+
+    private fun extractXmlTag(block: String, tag: String): String? {
+        val start = block.indexOf("<$tag")
+        if (start < 0) return null
+        val gt = block.indexOf('>', start + tag.length + 1)
+        if (gt < 0) return null
+        val end = block.indexOf("</$tag>", gt + 1)
+        if (end < 0) return null
+        return block.substring(gt + 1, end)
+    }
+
+    private fun htmlToMarkdown(html: String): String {
+        val out = StringBuilder(html.length)
+        var i = 0
+        var inPre = false
+        var linkHref: String? = null
+        while (i < html.length) {
+            if (html[i] == '<') {
+                val gt = html.indexOf('>', i + 1)
+                if (gt > i) {
+                    val tagRaw = html.substring(i + 1, gt).trim()
+                    val closing = tagRaw.startsWith("/")
+                    val body = tagRaw.trim('/').trim()
+                    val name = body.substringBefore(' ').substringBefore('\t').substringBefore('\n').lowercase()
+                    when {
+                        !closing && name == "h1" -> out.append("\n\n# ")
+                        !closing && name == "h2" -> out.append("\n\n## ")
+                        !closing && name == "h3" -> out.append("\n\n### ")
+                        !closing && (name == "h4" || name == "h5" || name == "h6") -> out.append("\n\n#### ")
+                        closing && name in setOf("h1", "h2", "h3", "h4", "h5", "h6") -> out.append('\n')
+                        !closing && name == "p" -> out.append("\n\n")
+                        closing && name == "p" -> out.append('\n')
+                        !closing && name == "br" -> out.append('\n')
+                        !closing && name == "hr" -> out.append("\n\n---\n\n")
+                        !closing && name == "li" -> out.append("\n- ")
+                        closing && (name == "ul" || name == "ol") -> out.append('\n')
+                        !closing && name == "blockquote" -> out.append("\n> ")
+                        closing && name == "blockquote" -> out.append('\n')
+                        name == "strong" || name == "b" -> out.append("**")
+                        name == "em" || name == "i" -> out.append('*')
+                        !closing && name == "pre" -> {
+                            inPre = true
+                            out.append("\n```\n")
+                        }
+                        closing && name == "pre" -> {
+                            inPre = false
+                            out.append("\n```\n")
+                        }
+                        name == "code" && !inPre -> out.append('`')
+                        !closing && name == "a" -> {
+                            extractXmlAttr(body, "href")?.let {
+                                linkHref = xmlUnescape(it)
+                                out.append('[')
+                            }
+                        }
+                        closing && name == "a" -> {
+                            linkHref?.let { href ->
+                                linkHref = null
+                                out.append("](").append(href).append(')')
+                            }
+                        }
+                    }
+                    i = gt + 1
+                    continue
+                }
+            }
+            val nextLt = html.indexOf('<', i).let { if (it < 0) html.length else it }
+            val chunk = xmlUnescape(html.substring(i, nextLt))
+            if (inPre) {
+                out.append(chunk)
+            } else {
+                val norm = chunk.replace("\r\n", "\n")
+                if (norm.isBlank()) {
+                    if (out.isNotEmpty() && !out.endsWith("\n") && !out.endsWith(" ")) {
+                        out.append(' ')
+                    }
+                } else {
+                    out.append(norm)
+                }
+            }
+            i = nextLt
+        }
+        val lines = mutableListOf<String>()
+        var prevBlank = true
+        for (rawLine in out.toString().lines()) {
+            val line = rawLine.trimEnd()
+            if (line.isEmpty()) {
+                if (!prevBlank) {
+                    lines.add("")
+                    prevBlank = true
+                }
+            } else {
+                lines.add(line)
+                prevBlank = false
+            }
+        }
+        while (lines.lastOrNull()?.isEmpty() == true) lines.removeAt(lines.lastIndex)
+        return lines.joinToString("\n")
+    }
+
+    private fun parseReleasesAtom(xml: String, limit: Int): List<ReleaseHistoryEntry> {
+        val out = mutableListOf<ReleaseHistoryEntry>()
+        var pos = 0
+        while (out.size < limit) {
+            val open = xml.indexOf("<entry>", pos)
+            if (open < 0) break
+            val close = xml.indexOf("</entry>", open + 7)
+            if (close < 0) break
+            val entry = xml.substring(open + 7, close)
+            pos = close + 8
+
+            var htmlUrl = ""
+            val linkIdx = entry.indexOf("<link ")
+            if (linkIdx >= 0) {
+                val gt = entry.indexOf('>', linkIdx)
+                if (gt > linkIdx) {
+                    extractXmlAttr(entry.substring(linkIdx, gt), "href")?.let {
+                        htmlUrl = xmlUnescape(it)
+                    }
+                }
+            }
+
+            var tagName = ""
+            val tagMarker = htmlUrl.indexOf("/releases/tag/")
+            if (tagMarker >= 0) {
+                val rawTag = htmlUrl.substring(tagMarker + "/releases/tag/".length)
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .substringBefore('/')
+                    .trim()
+                tagName = Uri.decode(rawTag)
+            }
+            if (tagName.isEmpty()) {
+                tagName = extractXmlTag(entry, "id")?.substringAfterLast('/')?.trim().orEmpty()
+            }
+            if (tagName.isEmpty()) continue
+
+            val ver = tagName.trimStart('v', 'V')
+            val relName = extractXmlTag(entry, "title")?.let { xmlUnescape(it).trim() }.orEmpty().ifEmpty { tagName }
+            val published = extractXmlTag(entry, "updated")?.trim()?.substringBefore("T").orEmpty()
+            val notes = extractXmlTag(entry, "content")?.let { htmlToMarkdown(xmlUnescape(it)) }.orEmpty()
+            out.add(
+                ReleaseHistoryEntry(
+                    version = ver,
+                    tagName = tagName,
+                    releaseName = relName,
+                    notes = notes,
+                    publishedAt = published,
+                    htmlUrl = htmlUrl,
+                ),
+            )
+        }
+        return out
+    }
+
     /**
-     * Fetch recent published GitHub releases for the in-app Recent Updates sheet.
+     * Fetch recent published GitHub releases for the in-app Recent Updates sheet using
+     * a 3-tier zero-API-rate-limit strategy:
+     * 1. Static `latest.json` (`history` array in raw Markdown)
+     * 2. Public `releases.atom` feed (converted cleanly to Markdown)
+     * 3. Fallback to `api.github.com/repos/{repo}/releases` (with ETag cache & optional token).
      */
     fun fetchRecentReleases(
         repo: String,
@@ -470,44 +870,44 @@ object ApkUpdater {
             error("Invalid GitHub repository: $cleanRepo (expected owner/repo)")
         }
         val perPage = limit.coerceIn(1, 30)
-        val url = "https://api.github.com/repos/$cleanRepo/releases?per_page=$perPage"
-        val conn = openFollowingRedirects(url, token, accept = "application/vnd.github+json")
-        try {
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                .orEmpty()
-            if (code == 404) error("No published GitHub releases found for $cleanRepo")
-            if (code == 401 || code == 403) error("GitHub API rejected credentials ($code)")
-            if (code !in 200..299) error("GitHub API returned HTTP $code")
-            val arr = JSONArray(body)
-            val out = mutableListOf<ReleaseHistoryEntry>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                if (obj.optBoolean("draft", false)) continue
-                val tag = obj.optString("tag_name", "").trim()
-                if (tag.isEmpty()) continue
-                val ver = tag.trimStart('v', 'V')
-                val relName = obj.optString("name", "").trim().ifEmpty { tag }
-                val notes = obj.optString("body", "").trim()
-                val published = obj.optString("published_at", "").substringBefore("T")
-                val htmlUrl = obj.optString("html_url", "")
-                out.add(
-                    ReleaseHistoryEntry(
-                        version = ver,
-                        tagName = tag,
-                        releaseName = relName,
-                        notes = notes,
-                        publishedAt = published,
-                        htmlUrl = htmlUrl,
-                    ),
-                )
+
+        // Tier 1: Static `latest.json` manifest
+        runCatching {
+            val (code, body) = httpGetText(
+                "https://github.com/$cleanRepo/releases/latest/download/latest.json",
+                token = null,
+                accept = "application/json",
+            )
+            if (code in 200..299 && body.trimStart().startsWith("{")) {
+                val root = JSONObject(body)
+                val hist = root.optJSONArray("history")
+                if (hist != null && hist.length() > 0) {
+                    val list = parseHistoryJsonArray(hist, perPage)
+                    if (list.isNotEmpty()) return list
+                }
             }
-            return out
-        } finally {
-            conn.disconnect()
         }
+
+        // Tier 2: Public `releases.atom` feed
+        runCatching {
+            val (code, xml) = httpGetText(
+                "https://github.com/$cleanRepo/releases.atom",
+                token = null,
+                accept = "application/atom+xml,text/xml",
+            )
+            if (code in 200..299) {
+                val list = parseReleasesAtom(xml, perPage)
+                if (list.isNotEmpty()) return list
+            }
+        }
+
+        // Tier 3: Fallback to GitHub REST API (supports private repos with token)
+        val url = "https://api.github.com/repos/$cleanRepo/releases?per_page=$perPage"
+        val (code, body) = httpGetText(url, token = token, accept = "application/vnd.github+json")
+        if (code == 404) error("No published GitHub releases found for $cleanRepo")
+        if (code == 401 || code == 403) error("GitHub API rejected credentials ($code)")
+        if (code !in 200..299) error("GitHub API returned HTTP $code")
+        return parseHistoryJsonArray(JSONArray(body), perPage)
     }
 
     /**

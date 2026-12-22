@@ -122,6 +122,16 @@ object RettyNativeBridge {
     external fun nativeSearchStep(hostId: String, blockId: String, next: Boolean)
     external fun nativeHyperlinkAt(hostId: String, blockId: String, col: Int, row: Int): String?
 
+    fun setHostMetricsEnabled(enabled: Boolean) {
+        runCatching {
+            val payload = JSONObject()
+                .put("type", "set_host_metrics_enabled")
+                .put("enabled", enabled)
+                .toString()
+            nativeDispatch(payload)
+        }
+    }
+
     fun detectLinkAt(hostId: String, blockId: String, col: Int, row: Int): DetectedTerminalLink? {
         if (hostId.isBlank() || blockId.isBlank()) return null
         return runCatching {

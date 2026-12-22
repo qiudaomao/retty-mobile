@@ -159,6 +159,37 @@ data class JumpHopState(
     val hasPassword: Boolean,
 )
 
+data class HostMetricsState(
+    val cpuPercent: Int,
+    val memPercent: Int,
+    val cpuCores: Int? = null,
+    val memUsedBytes: Long? = null,
+    val memTotalBytes: Long? = null,
+    val loadAvg1m: Float? = null,
+) {
+    fun formattedDetail(isZh: Boolean): String {
+        val parts = mutableListOf<String>()
+        if (cpuCores != null && cpuCores > 0) {
+            parts.add(if (isZh) "CPU $cpuPercent% (${cpuCores}核)" else "CPU $cpuPercent% (${cpuCores}c)")
+        } else {
+            parts.add("CPU $cpuPercent%")
+        }
+        if (memUsedBytes != null && memTotalBytes != null && memTotalBytes > 0L) {
+            val gb = 1024.0 * 1024.0 * 1024.0
+            val u = String.format(java.util.Locale.US, "%.1f", memUsedBytes / gb)
+            val t = String.format(java.util.Locale.US, "%.1f", memTotalBytes / gb)
+            parts.add("MEM $memPercent% ($u / $t GB)")
+        } else {
+            parts.add("MEM $memPercent%")
+        }
+        if (loadAvg1m != null) {
+            val l = String.format(java.util.Locale.US, "%.2f", loadAvg1m)
+            parts.add(if (isZh) "负载 $l" else "Load $l")
+        }
+        return parts.joinToString(" · ")
+    }
+}
+
 data class HostState(
     val id: String,
     val label: String,
@@ -174,6 +205,7 @@ data class HostState(
     val status: String, // "online", "connecting", "offline"
     val error: String?,
     val missingServer: Boolean = false,
+    val metrics: HostMetricsState? = null,
     val sessions: List<SessionState>,
     val blocks: Map<String, BlockMetaState>,
 )
@@ -315,6 +347,19 @@ data class WorkspaceSnapshot(
                 } else {
                     emptyList()
                 }
+                val metricsObj = o.optJSONObject("metrics")
+                val metrics = if (metricsObj != null) {
+                    HostMetricsState(
+                        cpuPercent = metricsObj.optInt("cpu_percent", 0),
+                        memPercent = metricsObj.optInt("mem_percent", 0),
+                        cpuCores = if (metricsObj.has("cpu_cores") && !metricsObj.isNull("cpu_cores")) metricsObj.optInt("cpu_cores") else null,
+                        memUsedBytes = if (metricsObj.has("mem_used_bytes") && !metricsObj.isNull("mem_used_bytes")) metricsObj.optLong("mem_used_bytes") else null,
+                        memTotalBytes = if (metricsObj.has("mem_total_bytes") && !metricsObj.isNull("mem_total_bytes")) metricsObj.optLong("mem_total_bytes") else null,
+                        loadAvg1m = if (metricsObj.has("load_avg_1m") && !metricsObj.isNull("load_avg_1m")) metricsObj.optDouble("load_avg_1m").toFloat() else null,
+                    )
+                } else {
+                    null
+                }
                 HostState(
                     id = o.optString("id"),
                     label = o.optString("label"),
@@ -330,6 +375,7 @@ data class WorkspaceSnapshot(
                     status = o.optString("status", "offline"),
                     error = o.optNonNullString("error"),
                     missingServer = o.optBoolean("missing_server", false),
+                    metrics = metrics,
                     sessions = parseSessions(o.optJSONArray("sessions")),
                     blocks = blocksMap,
                 )

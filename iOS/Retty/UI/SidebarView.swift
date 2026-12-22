@@ -108,8 +108,13 @@ struct PhoneSessionsView: View {
                                     host: host,
                                     collapsed: collapsed,
                                     errorTimedOut: vm.hostErrorTimedOut.contains(host.id),
+                                    metricsStyle: vm.hostMetricsStyle,
+                                    effectiveMetrics: vm.effectiveHostMetrics(for: host),
                                     theme: theme,
                                     onToggle: { vm.toggleHostCollapsed(host.id) },
+                                    onTapMetrics: { m in
+                                        vm.showToast("\(host.label) · \(m.formattedDetail(isZh: vm.appLanguage.resolvedCode == "zh-Hans"))")
+                                    },
                                     onNewSession: { vm.newSession(hostId: host.id) },
                                     onReconnect: { vm.reconnectHost(host.id) },
                                     onEdit: { vm.openEditHostDialog(host) }
@@ -296,8 +301,13 @@ struct PhoneSessionsView: View {
                                     host: host,
                                     collapsed: collapsed,
                                     errorTimedOut: vm.hostErrorTimedOut.contains(host.id),
+                                    metricsStyle: vm.hostMetricsStyle,
+                                    effectiveMetrics: vm.effectiveHostMetrics(for: host),
                                     theme: theme,
                                     onToggle: { vm.toggleHostCollapsed(host.id) },
+                                    onTapMetrics: { m in
+                                        vm.showToast("\(host.label) · \(m.formattedDetail(isZh: vm.appLanguage.resolvedCode == "zh-Hans"))")
+                                    },
                                     onNewSession: { vm.newSession(hostId: host.id) },
                                     onReconnect: { vm.reconnectHost(host.id) },
                                     onEdit: { vm.openEditHostDialog(host) }
@@ -545,12 +555,86 @@ struct HostStatusDot: View {
     }
 }
 
+private struct HostMetricsBadge: View {
+    let metrics: HostMetricsState
+    let style: String
+    let theme: ThemePalette
+    let compact: Bool
+    let onTap: () -> Void
+
+    private func heatColor(_ pct: Int) -> Color {
+        if pct >= 85 {
+            return Color(rgb: theme.error)
+        } else if pct >= 60 {
+            return Color(rgb: theme.blocked)
+        } else {
+            return Color(rgb: theme.online)
+        }
+    }
+
+    var body: some View {
+        let cpu = min(max(metrics.cpuPercent, 0), 100)
+        let mem = min(max(metrics.memPercent, 0), 100)
+        let track = theme.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.11)
+        Button(action: onTap) {
+            if style == "ring" {
+                let sz: CGFloat = compact ? 15 : 17
+                let lw: CGFloat = compact ? 1.8 : 2.0
+                HStack(spacing: compact ? 3.5 : 4.5) {
+                    miniRing(pct: cpu, color: heatColor(cpu), label: "C", size: sz, lineWidth: lw, track: track)
+                    miniRing(pct: mem, color: heatColor(mem), label: "M", size: sz, lineWidth: lw, track: track)
+                }
+                .padding(.horizontal, 2)
+            } else {
+                let barW: CGFloat = compact ? 4.0 : 4.5
+                let barH: CGFloat = compact ? 14.5 : 16.0
+                HStack(spacing: compact ? 2.5 : 3.0) {
+                    miniBar(pct: cpu, color: heatColor(cpu), width: barW, height: barH, track: track)
+                    miniBar(pct: mem, color: heatColor(mem), width: barW, height: barH, track: track)
+                }
+                .padding(.horizontal, 3)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func miniRing(pct: Int, color: Color, label: String, size: CGFloat, lineWidth: CGFloat, track: Color) -> some View {
+        ZStack {
+            Circle()
+                .stroke(track, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0.03, CGFloat(pct) / 100.0))
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text(label)
+                .font(.system(size: compact ? 6.5 : 7.5, weight: .semibold))
+                .foregroundStyle(Color(rgb: theme.textDim))
+        }
+        .frame(width: size, height: size)
+    }
+
+    private func miniBar(pct: Int, color: Color, width: CGFloat, height: CGFloat, track: Color) -> some View {
+        let fillH = max(2.5, height * CGFloat(pct) / 100.0)
+        return ZStack(alignment: .bottom) {
+            Capsule().fill(track)
+            Capsule()
+                .fill(color)
+                .frame(height: fillH)
+        }
+        .frame(width: width, height: height)
+        .clipShape(Capsule())
+    }
+}
+
 private struct PhoneHostHeaderRow: View {
     let host: HostState
     let collapsed: Bool
     let errorTimedOut: Bool
+    let metricsStyle: String
+    let effectiveMetrics: HostMetricsState?
     let theme: ThemePalette
     let onToggle: () -> Void
+    let onTapMetrics: (HostMetricsState) -> Void
     let onNewSession: () -> Void
     let onReconnect: () -> Void
     let onEdit: () -> Void
@@ -614,6 +698,17 @@ private struct PhoneHostHeaderRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            if (host.status == "online" || !errorTimedOut), metricsStyle != "off", let m = effectiveMetrics {
+                HostMetricsBadge(
+                    metrics: m,
+                    style: metricsStyle,
+                    theme: theme,
+                    compact: false,
+                    onTap: { onTapMetrics(m) }
+                )
+                .opacity(host.status == "online" ? 1.0 : 0.55)
+            }
 
             Button(action: onEdit) {
                 RettyIcons.edit(color: Color(rgb: theme.textDim), size: 15.5)
@@ -1100,8 +1195,13 @@ struct SidebarView: View {
                             host: host,
                             collapsed: collapsed,
                             errorTimedOut: vm.hostErrorTimedOut.contains(host.id),
+                            metricsStyle: vm.hostMetricsStyle,
+                            effectiveMetrics: vm.effectiveHostMetrics(for: host),
                             theme: theme,
                             onToggle: { vm.toggleHostCollapsed(host.id) },
+                            onTapMetrics: { m in
+                                vm.showToast("\(host.label) · \(m.formattedDetail(isZh: vm.appLanguage.resolvedCode == "zh-Hans"))")
+                            },
                             onNewSession: { vm.newSession(hostId: host.id) },
                             onReconnect: { vm.reconnectHost(host.id) },
                             onEdit: { vm.openEditHostDialog(host) }
@@ -1410,8 +1510,11 @@ private struct HostHeaderRow: View {
     let host: HostState
     let collapsed: Bool
     let errorTimedOut: Bool
+    let metricsStyle: String
+    let effectiveMetrics: HostMetricsState?
     let theme: ThemePalette
     let onToggle: () -> Void
+    let onTapMetrics: (HostMetricsState) -> Void
     let onNewSession: () -> Void
     let onReconnect: () -> Void
     let onEdit: () -> Void
@@ -1475,6 +1578,17 @@ private struct HostHeaderRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            if (host.status == "online" || !errorTimedOut), metricsStyle != "off", let m = effectiveMetrics {
+                HostMetricsBadge(
+                    metrics: m,
+                    style: metricsStyle,
+                    theme: theme,
+                    compact: true,
+                    onTap: { onTapMetrics(m) }
+                )
+                .opacity(host.status == "online" ? 1.0 : 0.55)
+            }
 
             Button(action: onEdit) {
                 RettyIcons.edit(color: Color(rgb: theme.textFaint), size: 12.5)

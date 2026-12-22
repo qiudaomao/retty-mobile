@@ -230,6 +230,11 @@
 "settings.auto_switch_agent_chat_sub" = "ペインで Claude Code・Codex・Antigravity・OMP・Pi が新規起動したら自動的にチャット UI へ切替";
 "settings.chat_follow_latest" = "常に最新の返信を追従";
 "settings.chat_follow_latest_sub" = "新しい返信やストリーミング出力があるときに自動で最下部へスクロール";
+"settings.host_metrics_style" = "サイドバー CPU / メモリ表示";
+"settings.host_metrics_style_sub" = "オンラインホストの右側に CPU とメモリ使用率を表示（オフで計測停止）";
+"settings.host_metrics_off" = "なし";
+"settings.host_metrics_ring" = "リング";
+"settings.host_metrics_bars" = "縦バー";
 "settings.terminal_input_field" = "ターミナル入力欄";
 "settings.terminal_input_field_sub" = "ターミナル下部の入力欄で編集してから送信";
 "terminal.input_placeholder" = "コマンドやテキストを入力…";

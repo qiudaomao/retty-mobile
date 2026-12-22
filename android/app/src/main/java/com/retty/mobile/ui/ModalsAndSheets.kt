@@ -1197,6 +1197,62 @@ fun SettingsBottomSheet(
                     onCheckedChange = { viewModel.setChatFollowLatest(it) },
                 )
                 SettingsDivider(theme)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = L10n.tr("settings.host_metrics_style", lang),
+                            color = rgbColor(theme.text),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = L10n.tr("settings.host_metrics_style_sub", lang),
+                            color = rgbColor(theme.textDim),
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(rgbColor(theme.sidebarBg))
+                            .border(0.6.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(9.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        listOf(
+                            "off" to L10n.tr("settings.host_metrics_off", lang),
+                            "ring" to L10n.tr("settings.host_metrics_ring", lang),
+                            "bars" to L10n.tr("settings.host_metrics_bars", lang),
+                        ).forEach { (key, label) ->
+                            val selected = state.hostMetricsStyle == key
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (selected) rgbColor(theme.paneBg) else Color.Transparent)
+                                    .clickable { viewModel.setHostMetricsStyle(key) }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                SettingsDivider(theme)
                 SettingsToggleRow(
                     title = L10n.tr("settings.terminal_input_field", lang),
                     subtitle = L10n.tr("settings.terminal_input_field_sub", lang),

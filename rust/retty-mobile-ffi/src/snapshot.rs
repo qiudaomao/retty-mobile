@@ -113,6 +113,20 @@ pub struct JumpHopDto {
 }
 
 #[derive(Serialize)]
+pub struct HostMetricsDto {
+    pub cpu_percent: u8,
+    pub mem_percent: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mem_used_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mem_total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_avg_1m: Option<f32>,
+}
+
+#[derive(Serialize)]
 pub struct HostDto {
     pub id: String,
     pub label: String,
@@ -128,6 +142,7 @@ pub struct HostDto {
     pub status: &'static str,
     pub error: Option<String>,
     pub missing_server: bool,
+    pub metrics: Option<HostMetricsDto>,
     pub sessions: Vec<SessionDto>,
     pub blocks: HashMap<String, BlockDto>,
 }
@@ -434,6 +449,14 @@ pub fn build_workspace_dto(cfg: &AppConfig, snaps: &[HostSnapshot]) -> MobileWor
                 .error
                 .as_deref()
                 .is_some_and(retty_core::state::host::is_server_not_installed_error),
+            metrics: snap.metrics.as_ref().map(|m| HostMetricsDto {
+                cpu_percent: m.cpu_percent,
+                mem_percent: m.mem_percent,
+                cpu_cores: m.cpu_cores,
+                mem_used_bytes: m.mem_used_bytes,
+                mem_total_bytes: m.mem_total_bytes,
+                load_avg_1m: m.load_avg_1m,
+            }),
             sessions: sessions_dto,
             blocks: blocks_dto,
         });

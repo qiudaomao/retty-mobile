@@ -228,6 +228,104 @@ struct PendingUserPrompt: Identifiable, Equatable {
 }
 
 @MainActor
+final class AgentChatMemoryCache {
+    static let shared = AgentChatMemoryCache()
+
+    struct PaneEntry {
+        var snapshot: AgentConversationSnapshot
+        var availableSessions: [AgentSessionCandidate]
+        var selectedSessionId: String?
+        var selectedSessionPath: String?
+        var selectedAgentKind: String?
+        var didManuallySelectSession: Bool
+        var lastSnapshotRev: UInt64?
+    }
+
+    private let maxPaneEntries = 24
+    private var paneEntries: [String: PaneEntry] = [:]
+    private var paneOrder: [String] = []
+    private let thumbCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+
+    private func paneKey(hostId: String, blockId: String) -> String {
+        "\(hostId):\(blockId)"
+    }
+
+    private func thumbKey(hostId: String, path: String) -> NSString {
+        "\(hostId):\(path)" as NSString
+    }
+
+    func paneEntry(hostId: String, blockId: String) -> PaneEntry? {
+        let key = paneKey(hostId: hostId, blockId: blockId)
+        guard let entry = paneEntries[key] else { return nil }
+        if let idx = paneOrder.firstIndex(of: key) {
+            paneOrder.remove(at: idx)
+            paneOrder.append(key)
+        }
+        return entry
+    }
+
+    func savePaneEntry(_ entry: PaneEntry, hostId: String, blockId: String) {
+        let key = paneKey(hostId: hostId, blockId: blockId)
+        paneEntries[key] = entry
+        if let idx = paneOrder.firstIndex(of: key) {
+            paneOrder.remove(at: idx)
+        }
+        paneOrder.append(key)
+        while paneOrder.count > maxPaneEntries {
+            let evicted = paneOrder.removeFirst()
+            paneEntries.removeValue(forKey: evicted)
+        }
+    }
+
+    func clearPane(hostId: String, blockId: String) {
+        let key = paneKey(hostId: hostId, blockId: blockId)
+        paneEntries.removeValue(forKey: key)
+        paneOrder.removeAll { $0 == key }
+    }
+
+    func thumbnail(hostId: String, path: String) -> UIImage? {
+        thumbCache.object(forKey: thumbKey(hostId: hostId, path: path))
+    }
+
+    func saveThumbnail(_ image: UIImage, hostId: String, path: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        thumbCache.setObject(image, forKey: thumbKey(hostId: hostId, path: path), cost: max(cost, 1))
+    }
+
+    func cachedThumbnails(for snapshot: AgentConversationSnapshot, hostId: String) -> [String: UIImage] {
+        var result: [String: UIImage] = [:]
+        func collect(_ path: String) {
+            if result[path] == nil, let img = thumbnail(hostId: hostId, path: path) {
+                result[path] = img
+            }
+        }
+        for turn in snapshot.turns {
+            for img in turn.userImages {
+                collect(img.path)
+            }
+            for blk in turn.timeline {
+                if case .stepGroup(let g) = blk {
+                    for img in g.images {
+                        collect(img.path)
+                    }
+                }
+            }
+            if let reply = turn.finalResponse, !reply.isEmpty {
+                for img in extractMarkdownImageRefs(reply) {
+                    collect(img.path)
+                }
+            }
+        }
+        return result
+    }
+}
+
+@MainActor
 final class AgentChatStore: ObservableObject {
     @Published var snapshot: AgentConversationSnapshot? = nil
     @Published var availableSessions: [AgentSessionCandidate] = []
@@ -248,6 +346,47 @@ final class AgentChatStore: ObservableObject {
     @Published var expandedTurnIds: Set<String> = []
     @Published var inspectedStepGroup: AgentStepGroupData? = nil
     @Published var thumbImages: [String: UIImage] = [:]
+
+    static func restoring(hostId: String, blockId: String) -> AgentChatStore {
+        let store = AgentChatStore()
+        if let cached = AgentChatMemoryCache.shared.paneEntry(hostId: hostId, blockId: blockId) {
+            store.snapshot = cached.snapshot
+            store.availableSessions = cached.availableSessions
+            store.selectedSessionId = cached.selectedSessionId
+            store.selectedSessionPath = cached.selectedSessionPath
+            store.selectedAgentKind = cached.selectedAgentKind
+            store.didManuallySelectSession = cached.didManuallySelectSession
+            store.lastSnapshotRev = cached.lastSnapshotRev
+            store.thumbImages = AgentChatMemoryCache.shared.cachedThumbnails(
+                for: cached.snapshot,
+                hostId: hostId
+            )
+            if let lastTurn = cached.snapshot.turns.last {
+                store.didAutoExpandLastTurnId = lastTurn.id
+                if lastTurn.workSummary != nil {
+                    store.expandedTurnIds.insert(lastTurn.id)
+                }
+            }
+        }
+        return store
+    }
+
+    private func persistToMemoryCache(hostId: String, blockId: String) {
+        guard let snap = snapshot else { return }
+        AgentChatMemoryCache.shared.savePaneEntry(
+            AgentChatMemoryCache.PaneEntry(
+                snapshot: snap,
+                availableSessions: availableSessions,
+                selectedSessionId: selectedSessionId,
+                selectedSessionPath: selectedSessionPath,
+                selectedAgentKind: selectedAgentKind,
+                didManuallySelectSession: didManuallySelectSession,
+                lastSnapshotRev: lastSnapshotRev
+            ),
+            hostId: hostId,
+            blockId: blockId
+        )
+    }
 
     private var inFlightThumbs: Set<String> = []
     private var pollTask: Task<Void, Never>? = nil
@@ -351,7 +490,7 @@ final class AgentChatStore: ObservableObject {
         guard agentHint != nil else { return }
         isProbingUsage = true
         defer { isProbingUsage = false }
-        let activeModel = snapshot?.model ?? snapshot?.usage?.model
+        let activeModel = snapshot?.usage?.model ?? snapshot?.model
         if let fresh = await RettyBridge.shared.probeAgentChatUsage(
             hostId: hostId,
             sessionId: sessionId,
@@ -364,6 +503,7 @@ final class AgentChatStore: ObservableObject {
                 let merged = snap.usage?.mergingQuota(from: fresh) ?? fresh
                 snap.usage = merged
                 snapshot = snap
+                persistToMemoryCache(hostId: hostId, blockId: blockId)
                 if !merged.isEmpty {
                     TerminalAgentUsageCache.shared.set(merged, hostId: hostId, blockId: blockId)
                 }
@@ -492,6 +632,7 @@ final class AgentChatStore: ObservableObject {
             selectedAgentKind = nil
             lastSnapshotRev = nil
             snapshot = nil
+            AgentChatMemoryCache.shared.clearPane(hostId: hostId, blockId: blockId)
             TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
             effForceReload = true
         }
@@ -567,6 +708,7 @@ final class AgentChatStore: ObservableObject {
             if snapshot != snap {
                 snapshot = snap
             }
+            persistToMemoryCache(hostId: hostId, blockId: blockId)
             if let u = snap.usage, !u.isEmpty {
                 TerminalAgentUsageCache.shared.set(u, hostId: hostId, blockId: blockId)
             }
@@ -629,6 +771,7 @@ final class AgentChatStore: ObservableObject {
                         beforeApply?()
                     }
                     snapshot = snap
+                    persistToMemoryCache(hostId: hostId, blockId: blockId)
                 }
                 return added
             }
@@ -652,6 +795,7 @@ final class AgentChatStore: ObservableObject {
         expandedTurnIds.removeAll()
         snapshot = nil
         errorMessage = nil
+        AgentChatMemoryCache.shared.clearPane(hostId: hostId, blockId: blockId)
         Task {
             await refresh(
                 hostId: hostId,
@@ -684,18 +828,24 @@ final class AgentChatStore: ObservableObject {
     }
 
     func loadThumbnailIfNeeded(hostId: String, blockId: String, image: AgentImageRef) {
-        guard thumbImages[image.path] == nil, !inFlightThumbs.contains(image.path) else { return }
+        if thumbImages[image.path] != nil { return }
+        if let cached = AgentChatMemoryCache.shared.thumbnail(hostId: hostId, path: image.path) {
+            thumbImages[image.path] = cached
+            return
+        }
+        guard !inFlightThumbs.contains(image.path) else { return }
         inFlightThumbs.insert(image.path)
         Task { [weak self] in
             let img = await RettyBridge.shared.fetchAgentThumbnail(
                 hostId: hostId,
                 blockId: blockId,
                 rawPath: image.path,
-                maxDim: 260
+                maxDim: 640
             )
             guard let self else { return }
             self.inFlightThumbs.remove(image.path)
             if let img {
+                AgentChatMemoryCache.shared.saveThumbnail(img, hostId: hostId, path: image.path)
                 self.thumbImages[image.path] = img
             }
         }
@@ -717,8 +867,35 @@ struct AgentChatView: View {
     let onToast: (String) -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @StateObject private var store = AgentChatStore()
+    @StateObject private var store: AgentChatStore
     @StateObject private var scrollController = ChatScrollController()
+
+    init(
+        vm: RettyViewModel,
+        pane: OrderedPaneRef,
+        blockMeta: BlockMetaState?,
+        theme: ThemePalette,
+        lang: AppLanguage,
+        isActive: Bool,
+        showUsageFooter: Bool = true,
+        onSwitchToTerminal: @escaping () -> Void,
+        onOpenImagePath: @escaping (String) -> Void,
+        onToast: @escaping (String) -> Void
+    ) {
+        self.vm = vm
+        self.pane = pane
+        self.blockMeta = blockMeta
+        self.theme = theme
+        self.lang = lang
+        self.isActive = isActive
+        self.showUsageFooter = showUsageFooter
+        self.onSwitchToTerminal = onSwitchToTerminal
+        self.onOpenImagePath = onOpenImagePath
+        self.onToast = onToast
+        _store = StateObject(
+            wrappedValue: AgentChatStore.restoring(hostId: pane.hostId, blockId: pane.blockId)
+        )
+    }
     @FocusState private var composerFocused: Bool
     @State private var photoPickerItem: PhotosPickerItem? = nil
     @State private var showPhotoPicker: Bool = false
@@ -1004,6 +1181,21 @@ struct AgentChatView: View {
                     agentHint: newHint,
                     forceReload: true,
                     initial: true
+                )
+            }
+        }
+        .onChange(of: blockMeta?.rawPwd ?? blockMeta?.pwd) { newPwd in
+            guard isActive,
+                  !store.didManuallySelectSession,
+                  let newPwd, !newPwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return }
+            Task {
+                await store.refresh(
+                    hostId: pane.hostId,
+                    blockId: pane.blockId,
+                    agentHint: agentKindHint,
+                    forceReload: false,
+                    initial: store.snapshot == nil
                 )
             }
         }
@@ -1671,7 +1863,7 @@ struct AgentChatView: View {
                                     VStack(alignment: .leading, spacing: 10) {
                                         HStack {
                                             Spacer(minLength: 42)
-                                            VStack(alignment: .trailing, spacing: 6) {
+                                            VStack(alignment: .leading, spacing: 6) {
                                                 if !pending.attachmentNames.isEmpty {
                                                     HStack(spacing: 6) {
                                                         ForEach(Array(pending.attachmentNames.enumerated()), id: \.offset) { idx, name in
@@ -1708,6 +1900,8 @@ struct AgentChatView: View {
                                                     Text(pending.text)
                                                         .font(.system(size: 15))
                                                         .foregroundStyle(Color(rgb: theme.text))
+                                                        .multilineTextAlignment(.leading)
+                                                        .fixedSize(horizontal: false, vertical: true)
                                                 }
                                             }
                                             .padding(.horizontal, 14)
@@ -3413,7 +3607,7 @@ struct AgentChatView: View {
         if low.hasPrefix("gemini-") {
             return raw.split(separator: "-").prefix(3).map { $0.capitalized }.joined(separator: " ")
         }
-        return String(raw.prefix(22))
+        return String(raw.prefix(24))
     }
 
     private func submitPrompt() {
@@ -3597,6 +3791,8 @@ private struct AgentTurnView: View {
                             Text(turn.userText)
                                 .font(.system(size: 15))
                                 .foregroundStyle(Color(rgb: theme.text))
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
@@ -3673,14 +3869,39 @@ private struct AgentTurnView: View {
 
             // 3. Final Assistant Markdown Reply
             if let reply = turn.finalResponse, !reply.isEmpty {
+                let inlineImgPaths = extractStandaloneImagePaths(reply)
+                let linkedImages = extractMarkdownImageRefs(reply).filter { !inlineImgPaths.contains($0.path) }
                 VStack(alignment: .leading, spacing: 6) {
                     AgentMarkdownView(
                         markdown: reply,
                         theme: theme,
                         lang: lang,
-                        onCopy: onCopyText
+                        onCopy: onCopyText,
+                        thumbImages: thumbImages,
+                        onNeedThumb: onNeedThumb,
+                        onOpenImagePath: { path in
+                            let fn = (path as NSString).lastPathComponent
+                            onTapImage(
+                                AgentImageRef(
+                                    path: path,
+                                    filename: fn.isEmpty ? "image" : fn,
+                                    mimeType: nil
+                                )
+                            )
+                        }
                     )
                     .padding(.top, 2)
+
+                    if !linkedImages.isEmpty {
+                        ReplyImageGallery(
+                            images: linkedImages,
+                            thumbImages: thumbImages,
+                            theme: theme,
+                            onNeedThumb: onNeedThumb,
+                            onTapImage: onTapImage
+                        )
+                        .padding(.top, 2)
+                    }
 
                     HStack(spacing: 12) {
                         Button {
@@ -3855,6 +4076,74 @@ private struct ImageThumbnailStrip: View {
                         .frame(width: 66, height: 92)
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.8)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .onAppear {
+                        onNeedThumb(img)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+private struct ReplyImageGallery: View {
+    let images: [AgentImageRef]
+    let thumbImages: [String: UIImage]
+    let theme: ThemePalette
+    let onNeedThumb: (AgentImageRef) -> Void
+    let onTapImage: (AgentImageRef) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(images) { img in
+                    Button {
+                        onTapImage(img)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ZStack {
+                                Color(rgb: theme.paneHeaderBg)
+                                if let uiImg = thumbImages[img.path] {
+                                    Image(uiImage: uiImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 210, height: 112)
+                                        .clipped()
+                                } else {
+                                    VStack(spacing: 6) {
+                                        ProgressView()
+                                            .scaleEffect(0.75)
+                                        Image(systemName: "photo")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(Color(rgb: theme.textFaint))
+                                    }
+                                }
+                            }
+                            .frame(width: 210, height: 112)
+
+                            HStack(spacing: 5) {
+                                Image(systemName: "photo")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                                Text(img.filename)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color(rgb: theme.paneHeaderBg))
+                        }
+                        .frame(width: 210)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.8)
                         )
                     }
@@ -4092,6 +4381,7 @@ private enum MarkdownBlock: Identifiable {
     case divider(id: Int)
     case table(id: Int, data: MarkdownTableData)
     case code(id: Int, language: String, content: String)
+    case image(id: Int, alt: String, target: String)
 
     var id: Int {
         switch self {
@@ -4102,8 +4392,165 @@ private enum MarkdownBlock: Identifiable {
         case .divider(let id): return id
         case .table(let id, _): return id
         case .code(let id, _, _): return id
+        case .image(let id, _, _): return id
         }
     }
+}
+
+private let rasterImageExtensions: Set<String> = [
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"
+]
+
+private func isRasterImagePath(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+    guard !trimmed.isEmpty else { return false }
+    let noFrag = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
+    let noQuery = noFrag.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? noFrag
+    let ext = (noQuery as NSString).pathExtension.lowercased()
+    return rasterImageExtensions.contains(ext)
+}
+
+private func decodeFileURLPath(_ raw: String) -> String {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.hasPrefix("<") && s.hasSuffix(">") && s.count >= 2 {
+        s = String(s.dropFirst().dropLast())
+    }
+    if s.lowercased().hasPrefix("file://") {
+        if let url = URL(string: s), url.isFileURL {
+            var p = url.path
+            if p.count >= 3 {
+                let chars = Array(p)
+                if chars[0] == "/", chars[1].isLetter, chars[2] == ":" {
+                    p.removeFirst()
+                }
+            }
+            return p
+        }
+        var rest = String(s.dropFirst("file://".count))
+        if rest.lowercased().hasPrefix("localhost/") {
+            rest = String(rest.dropFirst("localhost".count))
+        }
+        let decoded = rest.removingPercentEncoding ?? rest
+        if decoded.count >= 3 {
+            let chars = Array(decoded)
+            if chars[0] == "/", chars[1].isLetter, chars[2] == ":" {
+                return String(decoded.dropFirst())
+            }
+        }
+        return decoded
+    }
+    return s
+}
+
+private func parseMarkdownLinkTarget(_ s: String, openParen: String.Index) -> (target: String, closeParen: String.Index)? {
+    var idx = s.index(after: openParen)
+    var depth = 1
+    while idx < s.endIndex {
+        let ch = s[idx]
+        if ch == "\\" {
+            let next = s.index(after: idx)
+            if next < s.endIndex {
+                idx = s.index(after: next)
+                continue
+            }
+        } else if ch == "(" {
+            depth += 1
+        } else if ch == ")" {
+            depth -= 1
+            if depth == 0 {
+                let inner = String(s[s.index(after: openParen)..<idx]).trimmingCharacters(in: .whitespaces)
+                var target = inner
+                if target.hasPrefix("<"), let gt = target.firstIndex(of: ">") {
+                    target = String(target[target.index(after: target.startIndex)..<gt])
+                } else if let quoteIdx = target.firstIndex(where: { $0 == "\"" || $0 == "'" }) {
+                    target = String(target[..<quoteIdx]).trimmingCharacters(in: .whitespaces)
+                }
+                guard !target.isEmpty else { return nil }
+                return (target, idx)
+            }
+        }
+        idx = s.index(after: idx)
+    }
+    return nil
+}
+
+private func parseStandaloneMarkdownImage(_ line: String) -> (alt: String, target: String)? {
+    let t = line.trimmingCharacters(in: .whitespaces)
+    guard t.hasPrefix("![") else { return nil }
+    let altStart = t.index(t.startIndex, offsetBy: 2)
+    guard let closeBracket = t[altStart...].firstIndex(of: "]") else { return nil }
+    let openParen = t.index(after: closeBracket)
+    guard openParen < t.endIndex, t[openParen] == "(" else { return nil }
+    guard let (target, closeParen) = parseMarkdownLinkTarget(t, openParen: openParen) else { return nil }
+    guard t.index(after: closeParen) == t.endIndex else { return nil }
+    let lower = target.lowercased()
+    guard isRasterImagePath(target) || lower.hasPrefix("http://") || lower.hasPrefix("https://") else {
+        return nil
+    }
+    let alt = String(t[altStart..<closeBracket]).trimmingCharacters(in: .whitespaces)
+    return (alt, target)
+}
+
+private func extractStandaloneImagePaths(_ markdown: String) -> Set<String> {
+    var result: Set<String> = []
+    var inCode = false
+    for line in markdown.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("```") {
+            inCode.toggle()
+            continue
+        }
+        if inCode { continue }
+        if let img = parseStandaloneMarkdownImage(trimmed) {
+            result.insert(decodeFileURLPath(img.target))
+        }
+    }
+    return result
+}
+
+private func extractMarkdownImageRefs(_ markdown: String) -> [AgentImageRef] {
+    var refs: [AgentImageRef] = []
+    var seen: Set<String> = []
+    var inCode = false
+    for line in markdown.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("```") {
+            inCode.toggle()
+            continue
+        }
+        if inCode { continue }
+        var idx = line.startIndex
+        while idx < line.endIndex {
+            if line[idx] == "[" {
+                let labelStart = line.index(after: idx)
+                if let closeBracket = line[labelStart...].firstIndex(of: "]") {
+                    let openParen = line.index(after: closeBracket)
+                    if openParen < line.endIndex, line[openParen] == "(",
+                       let (target, closeParen) = parseMarkdownLinkTarget(line, openParen: openParen)
+                    {
+                        let decoded = decodeFileURLPath(target)
+                        if isRasterImagePath(decoded), !seen.contains(decoded) {
+                            seen.insert(decoded)
+                            let fn = (decoded as NSString).lastPathComponent
+                            let label = String(line[labelStart..<closeBracket]).trimmingCharacters(in: .whitespaces)
+                            refs.append(
+                                AgentImageRef(
+                                    path: decoded,
+                                    filename: fn.isEmpty ? (label.isEmpty ? "image" : label) : fn,
+                                    mimeType: nil
+                                )
+                            )
+                        }
+                        idx = line.index(after: closeParen)
+                        continue
+                    }
+                }
+            }
+            idx = line.index(after: idx)
+        }
+    }
+    return refs
 }
 
 struct AgentMarkdownView: View {
@@ -4112,6 +4559,9 @@ struct AgentMarkdownView: View {
     let lang: AppLanguage
     var compact: Bool = false
     let onCopy: (String) -> Void
+    var thumbImages: [String: UIImage] = [:]
+    var onNeedThumb: ((AgentImageRef) -> Void)? = nil
+    var onOpenImagePath: ((String) -> Void)? = nil
 
     var body: some View {
         let blocks = parseBlocks(markdown)
@@ -4214,7 +4664,123 @@ struct AgentMarkdownView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.8)
                     )
+
+                case .image(_, let alt, let target):
+                    markdownImageCard(alt: alt, target: target)
                 }
+            }
+        }
+        .tint(Color(rgb: theme.accent))
+        .environment(\.openURL, OpenURLAction { url in
+            let raw = url.absoluteString
+            let scheme = url.scheme?.lowercased()
+            if scheme == "http" || scheme == "https" {
+                return .systemAction
+            }
+            let decoded = url.isFileURL ? decodeFileURLPath(url.absoluteString) : decodeFileURLPath(raw)
+            if isRasterImagePath(decoded), let openImg = onOpenImagePath {
+                openImg(decoded)
+                return .handled
+            }
+            if !decoded.isEmpty {
+                onCopy(decoded)
+                return .handled
+            }
+            return .systemAction
+        })
+    }
+
+    @ViewBuilder
+    private func markdownImageCard(alt: String, target: String) -> some View {
+        let decodedPath = decodeFileURLPath(target)
+        let isRemoteHttp = decodedPath.lowercased().hasPrefix("http://") || decodedPath.lowercased().hasPrefix("https://")
+        let fn = (decodedPath as NSString).lastPathComponent
+        let filename = fn.isEmpty ? (alt.isEmpty ? "image" : alt) : fn
+        let caption = alt.isEmpty ? filename : alt
+        let ref = AgentImageRef(path: decodedPath, filename: filename, mimeType: nil)
+
+        Button {
+            if isRemoteHttp, let url = URL(string: decodedPath) {
+                UIApplication.shared.open(url)
+            } else {
+                onOpenImagePath?(decodedPath)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    Color(rgb: theme.paneHeaderBg)
+                    if let uiImg = thumbImages[decodedPath] {
+                        Image(uiImage: uiImg)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 240)
+                    } else if isRemoteHttp, let url = URL(string: decodedPath) {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity, maxHeight: 240)
+                            case .failure:
+                                HStack(spacing: 6) {
+                                    Image(systemName: "photo")
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                    Text(filename)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color(rgb: theme.textDim))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 88)
+                            default:
+                                ProgressView()
+                                    .frame(maxWidth: .infinity, minHeight: 110)
+                            }
+                        }
+                    } else {
+                        VStack(spacing: 6) {
+                            ProgressView()
+                                .scaleEffect(0.8)
+                            Text(filename)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 12)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 112)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                HStack(spacing: 6) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color(rgb: theme.textFaint))
+                    Text(caption)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.textDim))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.textFaint))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(rgb: theme.paneHeaderBg))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color(rgb: theme.borderSubtle), lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .onAppear {
+            if !isRemoteHttp {
+                onNeedThumb?(ref)
             }
         }
     }
@@ -4500,6 +5066,14 @@ struct AgentMarkdownView: View {
             if isHorizontalRule(trimmed) {
                 flushPara()
                 out.append(.divider(id: nextId))
+                nextId += 1
+                i += 1
+                continue
+            }
+
+            if let img = parseStandaloneMarkdownImage(trimmed) {
+                flushPara()
+                out.append(.image(id: nextId, alt: img.alt, target: img.target))
                 nextId += 1
                 i += 1
                 continue
@@ -5022,7 +5596,7 @@ private func formatShortModelShared(_ raw: String) -> String {
     if low.hasPrefix("gemini-") {
         return raw.split(separator: "-").prefix(3).map { $0.capitalized }.joined(separator: " ")
     }
-    return String(raw.prefix(22))
+    return String(raw.prefix(24))
 }
 
 /// Compact Desktop-style stacked 2–3 row progress-bar pill rendered inside the iPad pane

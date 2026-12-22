@@ -868,6 +868,26 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.host_metrics_style", lang: lang))
+                                Text(L10n.tr("settings.host_metrics_style_sub", lang: lang))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "gauge.with.dots.needle.33percent", color: .green)
+                        }
+                        Picker(L10n.tr("settings.host_metrics_style", lang: lang), selection: $vm.hostMetricsStyle) {
+                            Text(L10n.tr("settings.host_metrics_off", lang: lang)).tag("off")
+                            Text(L10n.tr("settings.host_metrics_ring", lang: lang)).tag("ring")
+                            Text(L10n.tr("settings.host_metrics_bars", lang: lang)).tag("bars")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 2)
+
                     Toggle(isOn: $vm.terminalInputField) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {

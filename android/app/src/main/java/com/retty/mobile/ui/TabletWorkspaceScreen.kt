@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1440,6 +1441,27 @@ private fun TabletSessionSwitcherPopup(
                                                 .background(rgbColor(theme.accent).copy(alpha = 0.14f))
                                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                                         )
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    val displayMetrics = if (state.hostMetricsStyle == "off") {
+                                        null
+                                    } else {
+                                        host.metrics ?: state.cachedHostMetrics[host.id]
+                                    }
+                                    val hostTimedOut = host.id in state.hostErrorTimedOut
+                                    if ((isOnline || !hostTimedOut) && displayMetrics != null) {
+                                        Box(modifier = Modifier.graphicsLayer { alpha = if (isOnline) 1f else 0.55f }) {
+                                            HostMetricsBadge(
+                                                metrics = displayMetrics,
+                                                style = state.hostMetricsStyle,
+                                                theme = theme,
+                                                compact = false,
+                                                onTap = {
+                                                    val isZh = lang.resolvedCode == "zh-Hans"
+                                                    viewModel.showToast("${host.label} · ${displayMetrics.formattedDetail(isZh)}")
+                                                },
+                                            )
+                                        }
                                         Spacer(Modifier.width(4.dp))
                                     }
                                     Box(

@@ -100,6 +100,8 @@ data class UiState(
     val copyOnSelect: Boolean = true,
     val autoSwitchAgentChat: Boolean = false,
     val chatFollowLatest: Boolean = true,
+    val hostMetricsStyle: String = "bars",
+    val cachedHostMetrics: Map<String, com.retty.mobile.model.HostMetricsState> = emptyMap(),
     val terminalInputField: Boolean = false,
     val agentNotifications: Boolean = true,
     val fitWidthOnPhone: Boolean = true,
@@ -249,6 +251,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             ?: "Android"
         RettyNativeBridge.nativeSetDeviceLabel(deviceLabel)
         RettyNativeBridge.nativeInit(app.filesDir.absolutePath, initial.systemDark)
+        RettyNativeBridge.setHostMetricsEnabled(initial.hostMetricsStyle != "off")
         refreshWorkspace(hydrateKeys = true)
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -326,6 +329,10 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
             autoSwitchAgentChat = prefs.getBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, false),
             chatFollowLatest = prefs.getBoolean(KEY_CHAT_FOLLOW_LATEST, true),
+            hostMetricsStyle = when (prefs.getString(KEY_HOST_METRICS_STYLE, "bars")) {
+                "off", "ring", "bars" -> prefs.getString(KEY_HOST_METRICS_STYLE, "bars") ?: "bars"
+                else -> "bars"
+            },
             terminalInputField = prefs.getBoolean(KEY_TERMINAL_INPUT_FIELD, false),
             agentNotifications = prefs.getBoolean(KEY_AGENT_NOTIFICATIONS, true),
             fitWidthOnPhone = prefs.getBoolean(KEY_FIT_WIDTH, true),
@@ -417,6 +424,18 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         reconcileAutoSwitchAgentChat(snap.hosts)
 
         _ui.update { cur ->
+            val nextMetricsCache = if (cur.hostMetricsStyle == "off") {
+                emptyMap()
+            } else {
+                val liveIds = snap.hosts.map { it.id }.toSet()
+                val merged = cur.cachedHostMetrics.filterKeys { it in liveIds }.toMutableMap()
+                for (h in snap.hosts) {
+                    if (h.metrics != null) {
+                        merged[h.id] = h.metrics
+                    }
+                }
+                merged
+            }
             val restore = pendingRestore
             if (restore != null) {
                 val restoredHost = snap.hosts.firstOrNull { it.id == restore.hostId }
@@ -437,6 +456,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     return@update cur.copy(
                         workspace = snap,
+                        cachedHostMetrics = nextMetricsCache,
                         selectedHostId = restoredHost.id,
                         selectedSessionId = restoredSession?.sessionId,
                         selectedWindowId = restoredWindow?.windowId,
@@ -453,6 +473,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 if (restoredHost != null && restoredHost.status != "online") {
                     return@update cur.copy(
                         workspace = snap,
+                        cachedHostMetrics = nextMetricsCache,
                         selectedHostId = restoredHost.id,
                     )
                 }
@@ -475,6 +496,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             }
             cur.copy(
                 workspace = snap,
+                cachedHostMetrics = nextMetricsCache,
                 selectedHostId = host?.id,
                 selectedSessionId = session?.sessionId,
                 selectedWindowId = window?.windowId,
@@ -598,6 +620,21 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun setChatFollowLatest(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_CHAT_FOLLOW_LATEST, enabled).apply()
         _ui.update { it.copy(chatFollowLatest = enabled) }
+    }
+
+    fun setHostMetricsStyle(style: String) {
+        val clean = when (style) {
+            "off", "ring", "bars" -> style
+            else -> "bars"
+        }
+        prefs.edit().putString(KEY_HOST_METRICS_STYLE, clean).apply()
+        _ui.update {
+            it.copy(
+                hostMetricsStyle = clean,
+                cachedHostMetrics = if (clean == "off") emptyMap() else it.cachedHostMetrics,
+            )
+        }
+        RettyNativeBridge.setHostMetricsEnabled(clean != "off")
     }
 
     fun setTerminalInputField(enabled: Boolean) {
@@ -2098,6 +2135,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_COPY_ON_SELECT = "copy_on_select"
         private const val KEY_AUTO_SWITCH_AGENT_CHAT = "auto_switch_agent_chat"
         private const val KEY_CHAT_FOLLOW_LATEST = "chat_follow_latest"
+        private const val KEY_HOST_METRICS_STYLE = "host_metrics_style"
         private const val KEY_TERMINAL_INPUT_FIELD = "terminal_input_field"
         private const val KEY_AGENT_NOTIFICATIONS = "agent_notifications"
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"

@@ -232,6 +232,9 @@ pub enum MobileCommand {
         ssh_private_key: String,
         ssh_key_passphrase: Option<String>,
     },
+    SetHostMetricsEnabled {
+        enabled: bool,
+    },
     DetectLinkAt {
         host_id: String,
         block_id: String,
@@ -1059,6 +1062,10 @@ impl MobileEngine {
                 });
                 return Ok(val.to_string());
             }
+            MobileCommand::SetHostMetricsEnabled { enabled } => {
+                self.backend.set_host_metrics_enabled(enabled);
+                return Ok(String::new());
+            }
             MobileCommand::DetectLinkAt {
                 host_id,
                 block_id,
@@ -1292,22 +1299,29 @@ impl MobileEngine {
 
                 let pane_pids =
                     retty_core::agent_chat::extract_pane_agent_pids(block_clone.as_ref(), hint);
-                let pid_changed =
-                    self.transcript_cache
-                        .pane_agent_pid_changed(&host_id, &block_id, &pane_pids);
+                let binding_invalidated = self.transcript_cache.evaluate_pane_binding_invalidation(
+                    &host_id,
+                    &block_id,
+                    &pane_pids,
+                    cwd.as_deref(),
+                    session_path.as_deref(),
+                );
                 let screen_state = live_plain_opt
                     .as_deref()
                     .map(|p| retty_core::agent_chat::classify_live_agent_screen(p, hint))
                     .unwrap_or(retty_core::agent_chat::LiveScreenSessionState::Ongoing);
                 let drop_auto_binding = !user_selected
                     && (screen_state == retty_core::agent_chat::LiveScreenSessionState::FreshEmpty
-                        || pid_changed
+                        || binding_invalidated
                         || (force_reload && session_path.is_some()));
                 let (effective_session_id, effective_session_path) = if drop_auto_binding {
                     (None, None)
                 } else {
                     (session_id, session_path)
                 };
+                let did_discover = effective_session_path
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty());
 
                 let backend = self.backend.clone();
                 let cache = self.transcript_cache.clone();
@@ -1337,6 +1351,22 @@ impl MobileEngine {
                                 screen_state,
                             );
                             let picked_owned = picked.cloned();
+                            if !user_selected {
+                                let exact_pid = disc.exact_session_id.is_some()
+                                    && picked_owned.as_ref().is_some_and(|c| {
+                                        Some(c.id.as_str()) == disc.exact_session_id.as_deref()
+                                    });
+                                cache.record_pane_auto_binding(
+                                    &host_id,
+                                    &block_id,
+                                    picked_owned.as_ref().map(|c| c.id.as_str()),
+                                    picked_owned.as_ref().map(|c| c.path.as_str()),
+                                    picked_owned.as_ref().and_then(|c| c.cwd.as_deref()),
+                                    &pane_pids,
+                                    cwd.as_deref(),
+                                    exact_pid,
+                                );
+                            }
                             available = disc.candidates;
                             picked_owned.map(|best| {
                                 let ft = if best.title.trim().is_empty() {
@@ -1347,6 +1377,27 @@ impl MobileEngine {
                                 (best.id, best.path, best.agent, ft)
                             })
                         };
+
+                    let make_empty_conv = || retty_core::agent_chat::AgentConversationSnapshot {
+                        session_id: String::new(),
+                        session_path: String::new(),
+                        agent: hint,
+                        driver: retty_core::agent_chat::AgentChatDriverKind::TranscriptPty,
+                        title: fallback_title.clone(),
+                        model: None,
+                        cwd: cwd.clone(),
+                        file_bytes: 0,
+                        total_steps: 0,
+                        turns: Vec::new(),
+                        available_sessions: Vec::new(),
+                        live_tail_lines: Vec::new(),
+                        tasks: Vec::new(),
+                        usage: None,
+                        vt_screen_lines: Vec::new(),
+                        pending_approval: None,
+                        has_earlier_history: false,
+                        earlier_bytes: 0,
+                    };
 
                     let mut conv = if let Some((
                         resolved_id,
@@ -1369,27 +1420,217 @@ impl MobileEngine {
                         )
                         .await?
                     } else {
-                        retty_core::agent_chat::AgentConversationSnapshot {
-                            session_id: String::new(),
-                            session_path: String::new(),
-                            agent: hint,
-                            driver: retty_core::agent_chat::AgentChatDriverKind::TranscriptPty,
-                            title: fallback_title,
-                            model: None,
-                            cwd: cwd.clone(),
-                            file_bytes: 0,
-                            total_steps: 0,
-                            turns: Vec::new(),
-                            available_sessions: Vec::new(),
-                            live_tail_lines: Vec::new(),
-                            tasks: Vec::new(),
-                            usage: None,
-                            vt_screen_lines: Vec::new(),
-                            pending_approval: None,
-                            has_earlier_history: false,
-                            earlier_bytes: 0,
-                        }
+                        make_empty_conv()
                     };
+
+                    // Self-healing post-fetch verification for existing auto-bound sessions:
+                    // 1) Guard 1: parsed transcript CWD conflicts with live pane CWD.
+                    // 2) Guard 2: live VT screen fingerprints disagree with bound turns, or a non-exact
+                    //    binding can be upgraded to a deterministic OS-level PID match.
+                    if !user_selected && !did_discover && !conv.session_path.is_empty() {
+                        let is_exact =
+                            cache.is_binding_exact_pid(&host_id, &block_id, &conv.session_path);
+                        let cwd_conflict = !is_exact
+                            && cwd.as_deref().is_some_and(|pane_cwd| {
+                                conv.cwd.as_deref().is_some_and(|sc| {
+                                    !retty_core::agent_chat::paths_match_cwd(sc, pane_cwd)
+                                })
+                            });
+                        if cwd_conflict {
+                            if let Ok(disc) = retty_core::agent_chat::discover_host_sessions_for_pane(
+                                &backend,
+                                &host_id,
+                                cwd.as_deref(),
+                                hint,
+                                pane_title.as_deref(),
+                                &screen_fps,
+                                &pane_pids,
+                            )
+                            .await
+                            {
+                                let picked = retty_core::agent_chat::select_best_session_candidate(
+                                    &disc.candidates,
+                                    hint,
+                                    cwd.as_deref(),
+                                    None,
+                                    disc.exact_session_id.as_deref(),
+                                    screen_state,
+                                )
+                                .cloned();
+                                let exact_pid = disc.exact_session_id.is_some()
+                                    && picked.as_ref().is_some_and(|c| {
+                                        Some(c.id.as_str()) == disc.exact_session_id.as_deref()
+                                    });
+                                cache.record_pane_auto_binding(
+                                    &host_id,
+                                    &block_id,
+                                    picked.as_ref().map(|c| c.id.as_str()),
+                                    picked.as_ref().map(|c| c.path.as_str()),
+                                    picked.as_ref().and_then(|c| c.cwd.as_deref()),
+                                    &pane_pids,
+                                    cwd.as_deref(),
+                                    exact_pid,
+                                );
+                                available = disc.candidates;
+                                match picked {
+                                    Some(cand) if cand.path != conv.session_path => {
+                                        let ft = if cand.title.trim().is_empty() {
+                                            fallback_title.clone()
+                                        } else {
+                                            cand.title.clone()
+                                        };
+                                        if let Ok(rebound) = fetch_transcript_snapshot_with_options(
+                                            &backend,
+                                            &cache,
+                                            &host_id,
+                                            &cand.id,
+                                            &cand.path,
+                                            cand.agent,
+                                            &ft,
+                                            is_working,
+                                            true,
+                                            false,
+                                        )
+                                        .await
+                                        {
+                                            conv = rebound;
+                                        }
+                                    }
+                                    None => {
+                                        conv = make_empty_conv();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        } else {
+                            let fp_conflict = screen_state
+                                == retty_core::agent_chat::LiveScreenSessionState::Ongoing
+                                && screen_fps.len() >= 2
+                                && !conv.turns.is_empty()
+                                && retty_core::agent_chat::snapshot_matches_screen_fingerprints(
+                                    &conv,
+                                    &screen_fps,
+                                ) == 0;
+                            let needs_exact_upgrade = !is_exact
+                                && !pane_pids.is_empty()
+                                && matches!(
+                                    hint,
+                                    AgentKind::Agy | AgentKind::Claude | AgentKind::Omp
+                                );
+                            let should_probe = (fp_conflict
+                                && cache.should_verify_binding_now(
+                                    &host_id,
+                                    &block_id,
+                                    std::time::Duration::from_secs(6),
+                                ))
+                                || (needs_exact_upgrade
+                                    && cache.should_verify_binding_now(
+                                        &host_id,
+                                        &block_id,
+                                        std::time::Duration::from_secs(8),
+                                    ));
+                            if should_probe {
+                                cache.mark_binding_verified(&host_id, &block_id);
+                                if let Ok(disc) =
+                                    retty_core::agent_chat::discover_host_sessions_for_pane(
+                                        &backend,
+                                        &host_id,
+                                        cwd.as_deref(),
+                                        hint,
+                                        pane_title.as_deref(),
+                                        &screen_fps,
+                                        &pane_pids,
+                                    )
+                                    .await
+                                {
+                                    let decision =
+                                        retty_core::agent_chat::pick_verified_rebind_candidate(
+                                            &conv.session_id,
+                                            &conv.session_path,
+                                            &disc,
+                                            hint,
+                                            cwd.as_deref(),
+                                            screen_state,
+                                            fp_conflict,
+                                        )
+                                        .map(|opt| opt.cloned());
+                                    match decision {
+                                        None => {
+                                            if disc.exact_session_id.as_deref()
+                                                == Some(conv.session_id.as_str())
+                                            {
+                                                cache.record_pane_auto_binding(
+                                                    &host_id,
+                                                    &block_id,
+                                                    Some(&conv.session_id),
+                                                    Some(&conv.session_path),
+                                                    conv.cwd.as_deref(),
+                                                    &pane_pids,
+                                                    cwd.as_deref(),
+                                                    true,
+                                                );
+                                            }
+                                        }
+                                        Some(None) => {
+                                            cache.record_pane_auto_binding(
+                                                &host_id,
+                                                &block_id,
+                                                None,
+                                                None,
+                                                None,
+                                                &pane_pids,
+                                                cwd.as_deref(),
+                                                false,
+                                            );
+                                            available = disc.candidates;
+                                            conv = make_empty_conv();
+                                        }
+                                        Some(Some(cand)) => {
+                                            let exact_pid = disc.exact_session_id.as_deref()
+                                                == Some(cand.id.as_str());
+                                            cache.record_pane_auto_binding(
+                                                &host_id,
+                                                &block_id,
+                                                Some(&cand.id),
+                                                Some(&cand.path),
+                                                cand.cwd.as_deref(),
+                                                &pane_pids,
+                                                cwd.as_deref(),
+                                                exact_pid,
+                                            );
+                                            available = disc.candidates;
+                                            let ft = if cand.title.trim().is_empty() {
+                                                fallback_title.clone()
+                                            } else {
+                                                cand.title.clone()
+                                            };
+                                            if let Ok(rebound) =
+                                                fetch_transcript_snapshot_with_options(
+                                                    &backend,
+                                                    &cache,
+                                                    &host_id,
+                                                    &cand.id,
+                                                    &cand.path,
+                                                    cand.agent,
+                                                    &ft,
+                                                    is_working,
+                                                    true,
+                                                    false,
+                                                )
+                                                .await
+                                            {
+                                                conv = rebound;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if conv.cwd.is_none() {
+                        conv.cwd = cwd;
+                    }
                     if !available.is_empty() {
                         conv.available_sessions = available;
                     }
@@ -1397,11 +1638,13 @@ impl MobileEngine {
                     if let Some(ref plain) = live_plain_opt {
                         conv.vt_screen_lines =
                             retty_core::agent_chat::extract_vt_screen_lines(plain, 24);
+                        let live_model = retty_core::agent_chat::extract_vt_live_model(plain);
+                        let effective_model = live_model.as_deref().or(conv.model.as_deref());
                         let vt_usage =
                             retty_core::agent_chat::extract_vt_usage_and_limits_for_model(
                                 plain,
                                 conv.agent,
-                                conv.model.as_deref(),
+                                effective_model,
                             );
                         conv.usage = retty_core::agent_chat::merge_usage(
                             conv.usage.take(),
@@ -1409,6 +1652,11 @@ impl MobileEngine {
                             conv.model.as_deref(),
                             conv.agent,
                         );
+                        if let Some(resolved_model) =
+                            conv.usage.as_ref().and_then(|u| u.model.clone())
+                        {
+                            conv.model = Some(resolved_model);
+                        }
                     }
                     if is_blocked {
                         conv.pending_approval = retty_core::agent_chat::extract_pending_approval(
@@ -1420,9 +1668,10 @@ impl MobileEngine {
                         );
                     }
                     let quota_model = conv
-                        .model
-                        .clone()
-                        .or_else(|| conv.usage.as_ref().and_then(|u| u.model.clone()));
+                        .usage
+                        .as_ref()
+                        .and_then(|u| u.model.clone())
+                        .or_else(|| conv.model.clone());
                     cache.merge_and_cache_quota(
                         &host_id,
                         conv.agent,

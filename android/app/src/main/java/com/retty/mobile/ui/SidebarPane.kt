@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +54,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -172,10 +178,16 @@ fun SidebarPane(
                             host = host,
                             collapsed = collapsed,
                             errorTimedOut = timedOut,
+                            metricsStyle = state.hostMetricsStyle,
+                            effectiveMetrics = if (state.hostMetricsStyle == "off") null else (host.metrics ?: state.cachedHostMetrics[host.id]),
                             theme = theme,
                             lang = state.appLanguage,
                             isCompact = isCompact,
                             onToggle = { viewModel.toggleHostCollapsed(host.id) },
+                            onTapMetrics = { m ->
+                                val isZh = state.appLanguage.resolvedCode == "zh-Hans"
+                                viewModel.showToast("${host.label} · ${m.formattedDetail(isZh)}")
+                            },
                             onNewSession = { viewModel.newSession(host.id) },
                             onReconnect = { viewModel.reconnectHost(host.id) },
                             onEdit = { viewModel.openEditHostDialog(host) },
@@ -552,14 +564,117 @@ fun SidebarPane(
 }
 
 @Composable
+internal fun HostMetricsBadge(
+    metrics: com.retty.mobile.model.HostMetricsState,
+    style: String,
+    theme: ThemePalette,
+    compact: Boolean,
+    onTap: () -> Unit,
+) {
+    fun heatColor(pct: Int): Color = when {
+        pct >= 85 -> rgbColor(theme.error)
+        pct >= 60 -> rgbColor(theme.blocked)
+        else -> rgbColor(theme.online)
+    }
+
+    val cpu = metrics.cpuPercent.coerceIn(0, 100)
+    val mem = metrics.memPercent.coerceIn(0, 100)
+    val track = if (theme.dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.11f)
+    val cpuColor = heatColor(cpu)
+    val memColor = heatColor(mem)
+
+    if (style == "ring") {
+        val sz = if (compact) 16.dp else 15.dp
+        val strokeDp = if (compact) 2.dp else 1.8.dp
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { onTap() }
+                .padding(horizontal = 3.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf(Triple(cpu, cpuColor, "C"), Triple(mem, memColor, "M")).forEach { (pct, col, lbl) ->
+                Box(modifier = Modifier.size(sz), contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val sw = strokeDp.toPx()
+                        val inset = sw / 2f
+                        val arcSize = Size(size.width - sw, size.height - sw)
+                        drawArc(
+                            color = track,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(width = sw),
+                        )
+                        drawArc(
+                            color = col,
+                            startAngle = -90f,
+                            sweepAngle = (pct.coerceAtLeast(3) / 100f) * 360f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(width = sw, cap = StrokeCap.Round),
+                        )
+                    }
+                    Text(
+                        text = lbl,
+                        color = rgbColor(theme.textDim),
+                        fontSize = if (compact) 7.sp else 6.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = if (compact) 7.sp else 6.5.sp,
+                    )
+                }
+            }
+        }
+    } else {
+        val barW = if (compact) 4.5.dp else 4.dp
+        val barH = if (compact) 15.5.dp else 14.5.dp
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { onTap() }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            listOf(cpu to cpuColor, mem to memColor).forEach { (pct, col) ->
+                val frac = (pct / 100f).coerceIn(0.14f, 1f)
+                Box(
+                    modifier = Modifier
+                        .width(barW)
+                        .height(barH)
+                        .clip(CircleShape)
+                        .background(track),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(frac)
+                            .clip(CircleShape)
+                            .background(col),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun HostHeaderRow(
     host: HostState,
     collapsed: Boolean,
     errorTimedOut: Boolean,
+    metricsStyle: String,
+    effectiveMetrics: com.retty.mobile.model.HostMetricsState?,
     theme: ThemePalette,
     lang: AppLanguage,
     isCompact: Boolean,
     onToggle: () -> Unit,
+    onTapMetrics: (com.retty.mobile.model.HostMetricsState) -> Unit,
     onNewSession: () -> Unit,
     onReconnect: () -> Unit,
     onEdit: () -> Unit,
@@ -645,6 +760,18 @@ private fun HostHeaderRow(
                     .padding(horizontal = 4.dp, vertical = 1.dp),
             )
             Spacer(Modifier.width(4.dp))
+        }
+        if ((host.status == "online" || !errorTimedOut) && metricsStyle != "off" && effectiveMetrics != null) {
+            Box(modifier = Modifier.graphicsLayer { alpha = if (host.status == "online") 1f else 0.55f }) {
+                HostMetricsBadge(
+                    metrics = effectiveMetrics,
+                    style = metricsStyle,
+                    theme = theme,
+                    compact = isCompact,
+                    onTap = { onTapMetrics(effectiveMetrics) },
+                )
+            }
+            Spacer(Modifier.width(2.dp))
         }
         Box(
             modifier = Modifier

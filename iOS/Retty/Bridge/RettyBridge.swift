@@ -295,6 +295,13 @@ final class RettyBridge {
         return String(cString: ptr)
     }
 
+    func setHostMetricsEnabled(_ enabled: Bool) {
+        _ = dispatch([
+            "type": "set_host_metrics_enabled",
+            "enabled": enabled,
+        ])
+    }
+
     func detectLinkAt(hostId: String, blockId: String, col: UInt16, row: UInt16) -> DetectedTerminalLink? {
         let resp = dispatch([
             "type": "detect_link_at",

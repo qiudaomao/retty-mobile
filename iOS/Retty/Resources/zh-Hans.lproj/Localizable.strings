@@ -230,6 +230,11 @@
 "settings.auto_switch_agent_chat_sub" = "检测到窗格内新启动 Claude Code、Codex、Antigravity、OpenCode、Hermes、OMP 或 Pi 时自动切换为对话视图";
 "settings.chat_follow_latest" = "对话始终保持显示最新";
 "settings.chat_follow_latest_sub" = "有新回复或流式输出时自动滚动到底部";
+"settings.host_metrics_style" = "侧边栏主机 CPU / 内存监控";
+"settings.host_metrics_style_sub" = "在在线主机右侧显示实时 CPU 与内存利用率（选「无」停止采样）";
+"settings.host_metrics_off" = "无";
+"settings.host_metrics_ring" = "独立圆环";
+"settings.host_metrics_bars" = "垂直进度条";
 "settings.terminal_input_field" = "终端输入框";
 "settings.terminal_input_field_sub" = "在终端底部的输入框中编辑文本后再发送到终端";
 "terminal.input_placeholder" = "输入命令或文本…";

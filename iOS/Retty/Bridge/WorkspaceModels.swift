@@ -279,6 +279,46 @@ struct JumpHopState: Codable, Equatable {
     }
 }
 
+struct HostMetricsState: Codable, Equatable {
+    let cpuPercent: Int
+    let memPercent: Int
+    let cpuCores: Int?
+    let memUsedBytes: UInt64?
+    let memTotalBytes: UInt64?
+    let loadAvg1m: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case cpuPercent = "cpu_percent"
+        case memPercent = "mem_percent"
+        case cpuCores = "cpu_cores"
+        case memUsedBytes = "mem_used_bytes"
+        case memTotalBytes = "mem_total_bytes"
+        case loadAvg1m = "load_avg_1m"
+    }
+
+    func formattedDetail(isZh: Bool) -> String {
+        var parts: [String] = []
+        if let cores = cpuCores, cores > 0 {
+            parts.append(isZh ? "CPU \(cpuPercent)% (\(cores)核)" : "CPU \(cpuPercent)% (\(cores)c)")
+        } else {
+            parts.append("CPU \(cpuPercent)%")
+        }
+        if let used = memUsedBytes, let total = memTotalBytes, total > 0 {
+            let gb = 1024.0 * 1024.0 * 1024.0
+            let uStr = String(format: "%.1f", Double(used) / gb)
+            let tStr = String(format: "%.1f", Double(total) / gb)
+            parts.append("MEM \(memPercent)% (\(uStr) / \(tStr) GB)")
+        } else {
+            parts.append("MEM \(memPercent)%")
+        }
+        if let load = loadAvg1m {
+            let lStr = String(format: "%.2f", load)
+            parts.append(isZh ? "负载 \(lStr)" : "Load \(lStr)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 struct HostState: Codable, Identifiable, Equatable {
     let id: String
     let label: String
@@ -294,11 +334,12 @@ struct HostState: Codable, Identifiable, Equatable {
     let status: String
     let error: String?
     let missingServer: Bool
+    let metrics: HostMetricsState?
     let sessions: [SessionState]
     let blocks: [String: BlockMetaState]
 
     enum CodingKeys: String, CodingKey {
-        case id, label, url, backend, status, error, sessions, blocks
+        case id, label, url, backend, status, error, metrics, sessions, blocks
         case backupUrl = "backup_url"
         case activeUrl = "active_url"
         case usingBackup = "using_backup"
@@ -325,6 +366,7 @@ struct HostState: Codable, Identifiable, Equatable {
         status = try c.decode(String.self, forKey: .status)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         missingServer = (try? c.decodeIfPresent(Bool.self, forKey: .missingServer)) ?? false
+        metrics = try? c.decodeIfPresent(HostMetricsState.self, forKey: .metrics)
         sessions = (try? c.decodeIfPresent([SessionState].self, forKey: .sessions)) ?? []
         blocks = (try? c.decodeIfPresent([String: BlockMetaState].self, forKey: .blocks)) ?? [:]
     }

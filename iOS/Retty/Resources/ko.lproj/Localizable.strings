@@ -230,6 +230,11 @@
 "settings.auto_switch_agent_chat_sub" = "패널에서 Claude Code, Codex, Antigravity, OMP 또는 Pi가 새로 시작되면 자동으로 채팅 UI로 전환";
 "settings.chat_follow_latest" = "항상 최신 응답 따라가기";
 "settings.chat_follow_latest_sub" = "새 응답이나 스트리밍 출력이 도착하면 채팅 화면을 자동으로 맨 아래로 스크롤";
+"settings.host_metrics_style" = "사이드바 호스트 CPU / 메모리";
+"settings.host_metrics_style_sub" = "온라인 호스트 오른쪽에 실시간 CPU 및 메모리 사용률 표시(끔 선택 시 수집 중지)";
+"settings.host_metrics_off" = "없음";
+"settings.host_metrics_ring" = "링";
+"settings.host_metrics_bars" = "세로 막대";
 "settings.terminal_input_field" = "터미널 입력창";
 "settings.terminal_input_field_sub" = "터미널 하단 입력창에서 텍스트를 작성한 뒤 전송";
 "terminal.input_placeholder" = "명령어 또는 텍스트 입력…";

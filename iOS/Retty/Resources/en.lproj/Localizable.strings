@@ -230,6 +230,11 @@
 "settings.auto_switch_agent_chat_sub" = "Automatically open Chat UI when Claude Code, Codex, Antigravity, OpenCode, Hermes, OMP, or Pi starts in a pane";
 "settings.chat_follow_latest" = "Always follow latest reply";
 "settings.chat_follow_latest_sub" = "Automatically scroll Chat Mode to the bottom whenever new replies stream in";
+"settings.host_metrics_style" = "Sidebar host CPU & memory";
+"settings.host_metrics_style_sub" = "Show live CPU & memory load next to each online host (Off stops polling)";
+"settings.host_metrics_off" = "Off";
+"settings.host_metrics_ring" = "Rings";
+"settings.host_metrics_bars" = "Bars";
 "settings.terminal_input_field" = "Terminal Input Field";
 "settings.terminal_input_field_sub" = "Compose text in a bottom input bar before sending to the terminal";
 "terminal.input_placeholder" = "Type command or text…";
