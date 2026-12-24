@@ -357,6 +357,12 @@ impl MobileEngine {
                 let _ = fs::create_dir_all(&dir);
                 let config_path = dir.join("mobile_config.json");
 
+                // Persist TOFU SSH host-key trust (russh `check_server_key`) in the app data dir.
+                // Mobile sandboxes have no platform config dir for retty-core's default
+                // `<config_dir>/retty/known_hosts`, so first-use trust would otherwise be
+                // lost on every app restart.
+                retty_core::ssh_russh::set_known_hosts_path(Some(dir.join("known_hosts")));
+
                 let mut cfg = fs::read_to_string(&config_path)
                     .ok()
                     .and_then(|txt| serde_json::from_str::<AppConfig>(&txt).ok())
