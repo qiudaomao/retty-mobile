@@ -447,8 +447,291 @@ final class RettyViewModel: ObservableObject {
         }
     }
 
+    @Published var chatQueues: [String: [QueuedUserMessage]] = [:]
+    @Published var chatQueueSending: Set<String> = []
+    @Published var chatQueueUploadStatus: [String: String] = [:]
+    @Published var chatQueueDispatchTick: [String: Int] = [:]
+    private var chatQueueTargets: [String: (hostId: String, sessionId: String, blockId: String)] = [:]
+    private var chatQueueFlushTasks: [String: Task<Void, Never>] = [:]
+    private var chatQueueFallbackTasks: [String: Task<Void, Never>] = [:]
+    private var chatQueueDispatchState: [String: (dispatchedAt: Date, sawBusy: Bool)] = [:]
+
     func agentChatKey(hostId: String, blockId: String) -> String {
         "\(hostId):\(blockId)"
+    }
+
+    func queuedChatMessages(hostId: String, blockId: String) -> [QueuedUserMessage] {
+        chatQueues[agentChatKey(hostId: hostId, blockId: blockId)] ?? []
+    }
+
+    func isChatQueueSending(hostId: String, blockId: String) -> Bool {
+        chatQueueSending.contains(agentChatKey(hostId: hostId, blockId: blockId))
+    }
+
+    func enqueueChatMessage(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        text: String,
+        attachments: [PendingChatAttachment]
+    ) {
+        let key = agentChatKey(hostId: hostId, blockId: blockId)
+        chatQueueTargets[key] = (hostId: hostId, sessionId: sessionId, blockId: blockId)
+        var list = chatQueues[key] ?? []
+        list.append(QueuedUserMessage(id: UUID(), text: text, attachments: attachments))
+        chatQueues[key] = list
+        reconcileChatQueueForPane(key: key, ws: workspace)
+    }
+
+    @discardableResult
+    func removeQueuedChatMessage(hostId: String, blockId: String, id: UUID) -> QueuedUserMessage? {
+        let key = agentChatKey(hostId: hostId, blockId: blockId)
+        guard var list = chatQueues[key],
+              let idx = list.firstIndex(where: { $0.id == id })
+        else { return nil }
+        let removed = list.remove(at: idx)
+        if list.isEmpty {
+            chatQueues.removeValue(forKey: key)
+            chatQueueFlushTasks[key]?.cancel()
+            chatQueueFlushTasks.removeValue(forKey: key)
+            if chatQueueDispatchState[key] == nil {
+                chatQueueTargets.removeValue(forKey: key)
+            }
+        } else {
+            chatQueues[key] = list
+        }
+        return removed
+    }
+
+    func clearChatQueue(hostId: String, blockId: String) {
+        clearChatQueue(key: agentChatKey(hostId: hostId, blockId: blockId))
+    }
+
+    private func clearChatQueue(key: String) {
+        chatQueues.removeValue(forKey: key)
+        chatQueueFlushTasks[key]?.cancel()
+        chatQueueFlushTasks.removeValue(forKey: key)
+        chatQueueFallbackTasks[key]?.cancel()
+        chatQueueFallbackTasks.removeValue(forKey: key)
+        chatQueueDispatchState.removeValue(forKey: key)
+        chatQueueTargets.removeValue(forKey: key)
+        chatQueueUploadStatus.removeValue(forKey: key)
+    }
+
+    func markChatPromptDispatched(hostId: String, sessionId: String, blockId: String) {
+        let key = agentChatKey(hostId: hostId, blockId: blockId)
+        chatQueueTargets[key] = (hostId: hostId, sessionId: sessionId, blockId: blockId)
+        let now = Date()
+        chatQueueDispatchState[key] = (dispatchedAt: now, sawBusy: false)
+        chatQueueFlushTasks[key]?.cancel()
+        chatQueueFlushTasks.removeValue(forKey: key)
+        armChatQueueFallback(key: key, dispatchedAt: now)
+    }
+
+    func sendQueuedChatMessageNow(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        id: UUID,
+        agentKey: String,
+        isBusy: Bool
+    ) {
+        let key = agentChatKey(hostId: hostId, blockId: blockId)
+        guard !chatQueueSending.contains(key),
+              let item = removeQueuedChatMessage(hostId: hostId, blockId: blockId, id: id)
+        else { return }
+        chatQueueTargets[key] = (hostId: hostId, sessionId: sessionId, blockId: blockId)
+        dispatchQueuedChatItem(
+            key: key,
+            hostId: hostId,
+            sessionId: sessionId,
+            blockId: blockId,
+            item: item,
+            sendImmediately: true,
+            agentKey: agentKey,
+            wasBusy: isBusy
+        )
+    }
+
+    private func armChatQueueFallback(key: String, dispatchedAt: Date) {
+        chatQueueFallbackTasks[key]?.cancel()
+        chatQueueFallbackTasks[key] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.chatQueueFallbackTasks.removeValue(forKey: key)
+            if let st = self.chatQueueDispatchState[key], st.dispatchedAt == dispatchedAt {
+                self.reconcileChatQueueForPane(key: key, ws: self.workspace)
+            }
+        }
+    }
+
+    private func dispatchQueuedChatItem(
+        key: String,
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        item: QueuedUserMessage,
+        sendImmediately: Bool,
+        agentKey: String,
+        wasBusy: Bool
+    ) {
+        chatQueueSending.insert(key)
+        chatQueueFlushTasks[key]?.cancel()
+        chatQueueFlushTasks.removeValue(forKey: key)
+        let useAltM = sendImmediately && agentKey == "agy" && wasBusy
+        let isZh = appLanguage.resolvedCode == "zh-Hans"
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                if !item.attachments.isEmpty {
+                    let total = item.attachments.count
+                    for (idx, att) in item.attachments.enumerated() {
+                        self.chatQueueUploadStatus[key] = isZh
+                            ? "正在上传附件 \(idx + 1)/\(total): \(att.name)…"
+                            : "Uploading \(idx + 1)/\(total): \(att.name)…"
+                        RettyBridge.shared.attachFile(
+                            hostId: hostId,
+                            sessionId: sessionId,
+                            blockId: blockId,
+                            name: att.name,
+                            data: att.data
+                        )
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    self.chatQueueUploadStatus.removeValue(forKey: key)
+                }
+
+                if !item.text.isEmpty {
+                    let payload = item.attachments.isEmpty ? item.text : " \(item.text)"
+                    try await RettyBridge.shared.sendAgentChatPrompt(
+                        hostId: hostId,
+                        sessionId: sessionId,
+                        blockId: blockId,
+                        text: payload,
+                        submitKey: useAltM ? "alt_m" : nil
+                    )
+                } else if !item.attachments.isEmpty {
+                    try await RettyBridge.shared.sendAgentQuickInput(
+                        hostId: hostId,
+                        sessionId: sessionId,
+                        blockId: blockId,
+                        sequence: useAltM ? "alt_m" : "enter"
+                    )
+                }
+
+                let now = Date()
+                self.chatQueueDispatchState[key] = (dispatchedAt: now, sawBusy: false)
+                self.chatQueueDispatchTick[key] = (self.chatQueueDispatchTick[key] ?? 0) + 1
+                self.armChatQueueFallback(key: key, dispatchedAt: now)
+            } catch {
+                self.showToast(error.localizedDescription)
+            }
+            self.chatQueueUploadStatus.removeValue(forKey: key)
+            self.chatQueueSending.remove(key)
+        }
+    }
+
+    private func reconcileChatQueues(with ws: MobileWorkspace) {
+        let keys = Set(chatQueues.keys).union(chatQueueDispatchState.keys)
+        guard !keys.isEmpty else { return }
+        for key in keys {
+            reconcileChatQueueForPane(key: key, ws: ws)
+        }
+    }
+
+    private func reconcileChatQueueForPane(key: String, ws: MobileWorkspace) {
+        guard let target = chatQueueTargets[key] else {
+            clearChatQueue(key: key)
+            return
+        }
+        guard let host = ws.hosts.first(where: { $0.id == target.hostId }) else {
+            clearChatQueue(key: key)
+            return
+        }
+        guard host.status == "online" else {
+            chatQueueFlushTasks[key]?.cancel()
+            chatQueueFlushTasks.removeValue(forKey: key)
+            return
+        }
+        guard let meta = host.blocks[target.blockId], meta.agentChatKind != nil else {
+            // Agent exited back to shell or pane was closed — drop queued AI prompts safely.
+            clearChatQueue(key: key)
+            return
+        }
+        let located = locatePane(in: host, blockId: target.blockId)
+        let resolvedSessionId = located?.session.sessionId ?? target.sessionId
+        chatQueueTargets[key] = (hostId: target.hostId, sessionId: resolvedSessionId, blockId: target.blockId)
+
+        let isBusy = meta.statusState == "working" || meta.statusState == "blocked"
+        if isBusy {
+            chatQueueFlushTasks[key]?.cancel()
+            chatQueueFlushTasks.removeValue(forKey: key)
+            if var st = chatQueueDispatchState[key], !st.sawBusy {
+                st.sawBusy = true
+                chatQueueDispatchState[key] = st
+            }
+            return
+        }
+
+        if let st = chatQueueDispatchState[key] {
+            if st.sawBusy || Date().timeIntervalSince(st.dispatchedAt) >= 6.0 {
+                chatQueueDispatchState.removeValue(forKey: key)
+                chatQueueFallbackTasks[key]?.cancel()
+                chatQueueFallbackTasks.removeValue(forKey: key)
+            } else {
+                return
+            }
+        }
+
+        guard let list = chatQueues[key], !list.isEmpty else {
+            if chatQueueDispatchState[key] == nil {
+                chatQueueTargets.removeValue(forKey: key)
+            }
+            return
+        }
+        guard !chatQueueSending.contains(key), chatQueueFlushTasks[key] == nil else {
+            return
+        }
+
+        let hid = target.hostId
+        let bid = target.blockId
+        chatQueueFlushTasks[key] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.chatQueueFlushTasks.removeValue(forKey: key)
+
+            guard let h = self.workspace.hosts.first(where: { $0.id == hid }),
+                  h.status == "online",
+                  let m = h.blocks[bid],
+                  let kind = m.agentChatKind,
+                  m.statusState != "working",
+                  m.statusState != "blocked",
+                  !self.chatQueueSending.contains(key),
+                  self.chatQueueDispatchState[key] == nil,
+                  var cur = self.chatQueues[key],
+                  !cur.isEmpty
+            else { return }
+
+            let next = cur.removeFirst()
+            if cur.isEmpty {
+                self.chatQueues.removeValue(forKey: key)
+            } else {
+                self.chatQueues[key] = cur
+            }
+            let sid = self.locatePane(in: h, blockId: bid)?.session.sessionId ?? resolvedSessionId
+            self.dispatchQueuedChatItem(
+                key: key,
+                hostId: hid,
+                sessionId: sid,
+                blockId: bid,
+                item: next,
+                sendImmediately: false,
+                agentKey: kind,
+                wasBusy: false
+            )
+        }
     }
 
     func isAgentChatActive(hostId: String, blockId: String) -> Bool {
@@ -728,6 +1011,7 @@ final class RettyViewModel: ObservableObject {
             allowedStates: liveActivityStates,
             isForeground: !isInBackground
         )
+        reconcileChatQueues(with: ws)
 
         // Attempt to resume the exact host / session / tab / pane from before app close
         if let target = pendingRestore {
@@ -1648,6 +1932,7 @@ final class RettyViewModel: ObservableObject {
             allowedStates: liveActivityStates,
             isForeground: true
         )
+        reconcileChatQueues(with: workspace)
         guard let entered = backgroundEnteredAt else {
             // Cold launch or brief Control Center / Face ID `.inactive -> .active` — never disrupt live sockets
             return

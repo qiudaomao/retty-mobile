@@ -2074,7 +2074,9 @@ private fun TabletPaneCard(
             }
 
             if (state.isAgentChatActive(host.id, blockId)) {
+                val qKey = "${host.id}:$blockId"
                 AgentChatView(
+                    viewModel = viewModel,
                     pane = paneRef,
                     blockMeta = meta,
                     theme = theme,
@@ -2082,6 +2084,10 @@ private fun TabletPaneCard(
                     isActive = focused,
                     showUsageFooter = false,
                     defaultFollowLatest = state.chatFollowLatest,
+                    queuedMessages = state.chatQueues[qKey].orEmpty(),
+                    isQueueSending = qKey in state.chatQueueSending,
+                    queueUploadStatus = state.chatQueueUploadStatus[qKey],
+                    queueDispatchTick = state.chatQueueDispatchTick[qKey] ?: 0,
                     onSwitchToTerminal = { viewModel.setAgentChatActive(false, host.id, blockId) },
                     onOpenImagePath = { path ->
                         viewModel.openTerminalLink(

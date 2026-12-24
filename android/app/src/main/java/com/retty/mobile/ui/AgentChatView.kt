@@ -223,7 +223,7 @@ private object AgentChatMemoryCache {
     }
 }
 
-private class PendingChatAttachment(
+class PendingChatAttachment(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val bytes: ByteArray,
@@ -231,7 +231,7 @@ private class PendingChatAttachment(
     val isImage: Boolean,
 )
 
-private class QueuedUserMessage(
+class QueuedUserMessage(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
     val attachments: List<PendingChatAttachment>,
@@ -270,6 +270,7 @@ private fun decodeSampledThumbnail(data: ByteArray, maxDim: Int = 200): Bitmap? 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentChatView(
+    viewModel: RettyViewModel,
     pane: OrderedPaneRef,
     blockMeta: BlockMetaState?,
     theme: ThemePalette,
@@ -277,6 +278,10 @@ fun AgentChatView(
     isActive: Boolean,
     showUsageFooter: Boolean = true,
     defaultFollowLatest: Boolean = true,
+    queuedMessages: List<QueuedUserMessage> = emptyList(),
+    isQueueSending: Boolean = false,
+    queueUploadStatus: String? = null,
+    queueDispatchTick: Int = 0,
     onSwitchToTerminal: () -> Unit,
     onOpenImagePath: (String) -> Unit,
     onToast: (String) -> Unit,
@@ -337,7 +342,7 @@ fun AgentChatView(
 
     val pendingAttachments = remember(paneKey) { mutableStateListOf<PendingChatAttachment>() }
     val pendingPrompts = remember(paneKey) { mutableStateListOf<PendingUserPrompt>() }
-    val queuedMessages = remember(paneKey) { mutableStateListOf<QueuedUserMessage>() }
+    val anySending = isSending || isQueueSending
     val expandedTurnIds = remember(paneKey) {
         mutableStateMapOf<String, Boolean>().apply {
             val lastTurn = cachedPane?.snapshot?.turns?.lastOrNull()
@@ -779,7 +784,8 @@ fun AgentChatView(
     val latestActiveAgentKey by rememberUpdatedState(snapshot?.agent ?: agentKindHint ?: "")
     val latestAgentKindHint by rememberUpdatedState(agentKindHint)
     val latestIsBusyForUsage by rememberUpdatedState(isAgentBusy)
-    val latestIsSendingForUsage by rememberUpdatedState(isSending)
+    val latestIsSendingForUsage by rememberUpdatedState(anySending)
+    val latestQueuedMessages by rememberUpdatedState(queuedMessages)
 
     // After an Antigravity conversation turn settles to idle in Chat mode, run inner `/usage`
     // once inside the pane PTY to refresh 5h/7d quota without any external CLI polling.
@@ -795,7 +801,7 @@ fun AgentChatView(
             if (!latestIsBusyForUsage &&
                 !latestIsSendingForUsage &&
                 !isProbingUsage &&
-                queuedMessages.isEmpty() &&
+                latestQueuedMessages.isEmpty() &&
                 pendingPrompts.isEmpty() &&
                 latestActiveAgentKey == "agy" &&
                 latestAgentKindHint != null
@@ -831,7 +837,7 @@ fun AgentChatView(
         staged: List<PendingChatAttachment>,
         sendImmediately: Boolean = false,
     ) {
-        if ((text.isEmpty() && staged.isEmpty()) || isSending) return
+        if ((text.isEmpty() && staged.isEmpty()) || anySending) return
         isSending = true
         val useAltM = sendImmediately && latestActiveAgentKey == "agy" && latestIsBusyForUsage
         val slashInfo = if (staged.isEmpty()) AgentSlashCommand.classify(text) else null
@@ -845,7 +851,7 @@ fun AgentChatView(
             focusManager.clearFocus()
             keyboardController?.hide()
             pendingPrompts.clear()
-            queuedMessages.clear()
+            viewModel.clearChatQueue(pane.hostId, pane.blockId)
             scope.launch {
                 try {
                     RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, text)
@@ -884,6 +890,7 @@ fun AgentChatView(
                 ),
             )
             burstUntilMs = System.currentTimeMillis() + 18_000L
+            viewModel.markChatPromptDispatched(pane.hostId, pane.sessionId, pane.blockId)
         }
         scope.launch {
             try {
@@ -939,23 +946,21 @@ fun AgentChatView(
     fun submitPrompt(overrideText: String? = null) {
         val text = (overrideText ?: draftText).trim()
         val staged = if (overrideText == null) pendingAttachments.toList() else emptyList()
-        if ((text.isEmpty() && staged.isEmpty()) || isSending) return
+        if ((text.isEmpty() && staged.isEmpty()) || anySending) return
         if (overrideText == null) {
             draftText = ""
             pendingAttachments.clear()
         }
         val slashInfo = if (staged.isEmpty()) AgentSlashCommand.classify(text) else null
         if (slashInfo == null && (isAgentBusy || pendingPrompts.isNotEmpty() || queuedMessages.isNotEmpty())) {
-            queuedMessages.add(QueuedUserMessage(text = text, attachments = staged))
+            viewModel.enqueueChatMessage(pane.hostId, pane.sessionId, pane.blockId, text, staged)
             return
         }
         dispatchPromptNow(text, staged)
     }
 
     fun editQueuedMessage(id: String) {
-        val idx = queuedMessages.indexOfFirst { it.id == id }
-        if (idx < 0) return
-        val item = queuedMessages.removeAt(idx)
+        val item = viewModel.removeQueuedChatMessage(pane.hostId, pane.blockId, id) ?: return
         if (item.attachments.isNotEmpty()) {
             pendingAttachments.addAll(0, item.attachments)
         }
@@ -968,22 +973,24 @@ fun AgentChatView(
     }
 
     fun sendQueuedMessageNow(id: String) {
-        if (isSending) return
-        val idx = queuedMessages.indexOfFirst { it.id == id }
-        if (idx < 0) return
-        val item = queuedMessages.removeAt(idx)
-        dispatchPromptNow(item.text, item.attachments, sendImmediately = true)
+        if (anySending) return
+        sentPromptThisTurn = true
+        viewModel.sendQueuedChatMessageNow(
+            hostId = pane.hostId,
+            sessionId = pane.sessionId,
+            blockId = pane.blockId,
+            id = id,
+            agentKey = latestActiveAgentKey,
+            isBusy = latestIsBusyForUsage,
+        )
     }
 
-    val latestAgentBusy by rememberUpdatedState(isAgentBusy)
-    val latestSending by rememberUpdatedState(isSending)
-    LaunchedEffect(isActive, isAgentBusy, isSending, pendingPrompts.size, queuedMessages.size) {
-        if (isActive && !isAgentBusy && !isSending && pendingPrompts.isEmpty() && queuedMessages.isNotEmpty()) {
-            delay(650L)
-            if (!latestAgentBusy && !latestSending && pendingPrompts.isEmpty() && queuedMessages.isNotEmpty()) {
-                val next = queuedMessages.removeAt(0)
-                dispatchPromptNow(next.text, next.attachments)
-            }
+    LaunchedEffect(queueDispatchTick) {
+        if (queueDispatchTick > 0 && isActive) {
+            sentPromptThisTurn = true
+            burstUntilMs = System.currentTimeMillis() + 12_000L
+            delay(400L)
+            performRefresh(forceReload = false, initial = false)
         }
     }
 
@@ -1861,7 +1868,7 @@ fun AgentChatView(
                 lang = lang,
                 onEdit = { editQueuedMessage(it) },
                 onSendNow = { sendQueuedMessageNow(it) },
-                onRemove = { id -> queuedMessages.removeAll { it.id == id } },
+                onRemove = { id -> viewModel.removeQueuedChatMessage(pane.hostId, pane.blockId, id) },
             )
         }
 
@@ -2026,7 +2033,7 @@ fun AgentChatView(
         }
 
         // Live upload progress banner above composer
-        val activeUploadMsg = uploadStatusText
+        val activeUploadMsg = uploadStatusText ?: queueUploadStatus
         if (activeUploadMsg != null) {
             Row(
                 modifier = Modifier
@@ -2057,7 +2064,7 @@ fun AgentChatView(
 
         // 4. Taller 2-Row Composer Card (Centered max 720.dp on Tablet; full width on Phone)
         val trimmedDraft = draftText.trim()
-        val canSend = (trimmedDraft.isNotEmpty() || pendingAttachments.isNotEmpty()) && !isSending
+        val canSend = (trimmedDraft.isNotEmpty() || pendingAttachments.isNotEmpty()) && !anySending
         val imeOpen = composerFocused || WindowInsets.ime.getBottom(density) > 0
         val composerShape = RoundedCornerShape(18.dp)
         val usageSummary = snapshot?.usage

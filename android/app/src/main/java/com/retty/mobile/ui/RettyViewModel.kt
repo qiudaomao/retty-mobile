@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -140,6 +141,10 @@ data class UiState(
     val recentUpdates: List<ReleaseHistoryEntry> = emptyList(),
     val toastMessage: String? = null,
     val agentChatPaneKeys: Set<String> = emptySet(),
+    val chatQueues: Map<String, List<QueuedUserMessage>> = emptyMap(),
+    val chatQueueSending: Set<String> = emptySet(),
+    val chatQueueUploadStatus: Map<String, String> = emptyMap(),
+    val chatQueueDispatchTick: Map<String, Int> = emptyMap(),
 ) {
     fun isAgentChatActive(hostId: String, blockId: String): Boolean =
         agentChatPaneKeys.contains("$hostId:$blockId")
@@ -422,6 +427,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         }
         reconcileHostErrorTimers(snap.hosts)
         reconcileAutoSwitchAgentChat(snap.hosts)
+        reconcileChatQueues(snap.hosts)
 
         _ui.update { cur ->
             val nextMetricsCache = if (cur.hostMetricsStyle == "off") {
@@ -583,6 +589,298 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearToast() = _ui.update { it.copy(toastMessage = null) }
     fun showToast(msg: String) = _ui.update { it.copy(toastMessage = msg) }
+
+    // ─── Persistent Per-Pane Agent Chat Queues (Survive Tab/Session/Mode Switches) ───
+    private data class ChatQueueTarget(val hostId: String, val sessionId: String, val blockId: String)
+    private data class ChatQueueDispatchGate(val dispatchedAtMs: Long, val sawBusy: Boolean)
+
+    private val chatQueueTargets = mutableMapOf<String, ChatQueueTarget>()
+    private val chatQueueFlushJobs = mutableMapOf<String, Job>()
+    private val chatQueueFallbackJobs = mutableMapOf<String, Job>()
+    private val chatQueueDispatchState = mutableMapOf<String, ChatQueueDispatchGate>()
+
+    private fun chatQueueKey(hostId: String, blockId: String): String = "$hostId:$blockId"
+
+    internal fun enqueueChatMessage(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        text: String,
+        attachments: List<PendingChatAttachment>,
+    ) {
+        val key = chatQueueKey(hostId, blockId)
+        chatQueueTargets[key] = ChatQueueTarget(hostId, sessionId, blockId)
+        val item = QueuedUserMessage(text = text, attachments = attachments)
+        _ui.update { cur ->
+            val nextList = (cur.chatQueues[key].orEmpty()) + item
+            cur.copy(chatQueues = cur.chatQueues + (key to nextList))
+        }
+        reconcileChatQueueForPane(key, _ui.value.workspace.hosts)
+    }
+
+    internal fun removeQueuedChatMessage(hostId: String, blockId: String, id: String): QueuedUserMessage? {
+        val key = chatQueueKey(hostId, blockId)
+        val curList = _ui.value.chatQueues[key] ?: return null
+        val idx = curList.indexOfFirst { it.id == id }
+        if (idx < 0) return null
+        val removed = curList[idx]
+        val nextList = curList.toMutableList().apply { removeAt(idx) }
+        _ui.update { cur ->
+            val nextMap = if (nextList.isEmpty()) {
+                cur.chatQueues - key
+            } else {
+                cur.chatQueues + (key to nextList)
+            }
+            cur.copy(chatQueues = nextMap)
+        }
+        if (nextList.isEmpty()) {
+            chatQueueFlushJobs.remove(key)?.cancel()
+            if (!chatQueueDispatchState.containsKey(key)) {
+                chatQueueTargets.remove(key)
+            }
+        }
+        return removed
+    }
+
+    internal fun clearChatQueue(hostId: String, blockId: String) {
+        clearChatQueueByKey(chatQueueKey(hostId, blockId))
+    }
+
+    private fun clearChatQueueByKey(key: String) {
+        chatQueueFlushJobs.remove(key)?.cancel()
+        chatQueueFallbackJobs.remove(key)?.cancel()
+        chatQueueDispatchState.remove(key)
+        chatQueueTargets.remove(key)
+        _ui.update { cur ->
+            cur.copy(
+                chatQueues = cur.chatQueues - key,
+                chatQueueUploadStatus = cur.chatQueueUploadStatus - key,
+            )
+        }
+    }
+
+    internal fun markChatPromptDispatched(hostId: String, sessionId: String, blockId: String) {
+        val key = chatQueueKey(hostId, blockId)
+        chatQueueTargets[key] = ChatQueueTarget(hostId, sessionId, blockId)
+        val now = System.currentTimeMillis()
+        chatQueueDispatchState[key] = ChatQueueDispatchGate(now, sawBusy = false)
+        chatQueueFlushJobs.remove(key)?.cancel()
+        armChatQueueFallback(key, now)
+    }
+
+    internal fun sendQueuedChatMessageNow(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        id: String,
+        agentKey: String,
+        isBusy: Boolean,
+    ) {
+        val key = chatQueueKey(hostId, blockId)
+        if (key in _ui.value.chatQueueSending) return
+        val item = removeQueuedChatMessage(hostId, blockId, id) ?: return
+        chatQueueTargets[key] = ChatQueueTarget(hostId, sessionId, blockId)
+        dispatchQueuedChatItem(
+            key = key,
+            hostId = hostId,
+            sessionId = sessionId,
+            blockId = blockId,
+            item = item,
+            sendImmediately = true,
+            agentKey = agentKey,
+            wasBusy = isBusy,
+        )
+    }
+
+    private fun armChatQueueFallback(key: String, dispatchedAtMs: Long) {
+        chatQueueFallbackJobs.remove(key)?.cancel()
+        chatQueueFallbackJobs[key] = viewModelScope.launch {
+            delay(6_500L)
+            chatQueueFallbackJobs.remove(key)
+            val gate = chatQueueDispatchState[key]
+            if (gate != null && gate.dispatchedAtMs == dispatchedAtMs) {
+                reconcileChatQueueForPane(key, _ui.value.workspace.hosts)
+            }
+        }
+    }
+
+    private fun dispatchQueuedChatItem(
+        key: String,
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        item: QueuedUserMessage,
+        sendImmediately: Boolean,
+        agentKey: String,
+        wasBusy: Boolean,
+    ) {
+        chatQueueFlushJobs.remove(key)?.cancel()
+        _ui.update { it.copy(chatQueueSending = it.chatQueueSending + key) }
+        val useAltM = sendImmediately && agentKey == "agy" && wasBusy
+        val isZh = _ui.value.appLanguage.resolvedCode == "zh-Hans"
+
+        viewModelScope.launch {
+            try {
+                if (item.attachments.isNotEmpty()) {
+                    val total = item.attachments.size
+                    item.attachments.forEachIndexed { idx, att ->
+                        val msg = if (isZh) {
+                            "正在上传附件 ${idx + 1}/$total: ${att.name}…"
+                        } else {
+                            "Uploading ${idx + 1}/$total: ${att.name}…"
+                        }
+                        _ui.update { it.copy(chatQueueUploadStatus = it.chatQueueUploadStatus + (key to msg)) }
+                        withContext(Dispatchers.IO) {
+                            RettyNativeBridge.nativeAttachFile(hostId, sessionId, blockId, att.name, att.bytes)
+                        }
+                        delay(200L)
+                    }
+                    delay(450L)
+                    _ui.update { it.copy(chatQueueUploadStatus = it.chatQueueUploadStatus - key) }
+                }
+
+                if (item.text.isNotEmpty()) {
+                    val payload = if (item.attachments.isEmpty()) item.text else " ${item.text}"
+                    RettyNativeBridge.sendAgentChatPrompt(
+                        hostId = hostId,
+                        sessionId = sessionId,
+                        blockId = blockId,
+                        text = payload,
+                        submitKey = if (useAltM) "alt_m" else null,
+                    ).onFailure { showToast(it.message ?: "Send failed") }
+                } else if (item.attachments.isNotEmpty()) {
+                    RettyNativeBridge.sendAgentQuickInput(
+                        hostId,
+                        sessionId,
+                        blockId,
+                        if (useAltM) "alt_m" else "enter",
+                    ).onFailure { showToast(it.message ?: "Send failed") }
+                }
+
+                val now = System.currentTimeMillis()
+                chatQueueDispatchState[key] = ChatQueueDispatchGate(now, sawBusy = false)
+                _ui.update { cur ->
+                    val nextTick = (cur.chatQueueDispatchTick[key] ?: 0) + 1
+                    cur.copy(chatQueueDispatchTick = cur.chatQueueDispatchTick + (key to nextTick))
+                }
+                armChatQueueFallback(key, now)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                showToast(e.message ?: "Send failed")
+            } finally {
+                _ui.update {
+                    it.copy(
+                        chatQueueUploadStatus = it.chatQueueUploadStatus - key,
+                        chatQueueSending = it.chatQueueSending - key,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun reconcileChatQueues(hosts: List<HostState>) {
+        val keys = (_ui.value.chatQueues.keys + chatQueueDispatchState.keys).toSet()
+        if (keys.isEmpty()) return
+        for (key in keys) {
+            reconcileChatQueueForPane(key, hosts)
+        }
+    }
+
+    private fun reconcileChatQueueForPane(key: String, hosts: List<HostState>) {
+        val target = chatQueueTargets[key]
+        if (target == null) {
+            clearChatQueueByKey(key)
+            return
+        }
+        val host = hosts.firstOrNull { it.id == target.hostId }
+        if (host == null) {
+            clearChatQueueByKey(key)
+            return
+        }
+        if (host.status != "online") {
+            chatQueueFlushJobs.remove(key)?.cancel()
+            return
+        }
+        val meta = host.blocks[target.blockId]
+        val agentKind = meta?.agentChatKind
+        if (meta == null || agentKind == null) {
+            // Foreground agent exited back to raw shell or block closed — clear queued AI prompts safely.
+            clearChatQueueByKey(key)
+            return
+        }
+        val resolvedSessionId = host.sessions
+            .firstOrNull { s -> s.orderedPanes.any { it.blockId == target.blockId } }
+            ?.sessionId
+            ?: target.sessionId
+        chatQueueTargets[key] = target.copy(sessionId = resolvedSessionId)
+
+        val isBusy = meta.statusState == "working" || meta.statusState == "blocked"
+        if (isBusy) {
+            chatQueueFlushJobs.remove(key)?.cancel()
+            val gate = chatQueueDispatchState[key]
+            if (gate != null && !gate.sawBusy) {
+                chatQueueDispatchState[key] = gate.copy(sawBusy = true)
+            }
+            return
+        }
+
+        val gate = chatQueueDispatchState[key]
+        if (gate != null) {
+            if (gate.sawBusy || (System.currentTimeMillis() - gate.dispatchedAtMs) >= 6_000L) {
+                chatQueueDispatchState.remove(key)
+                chatQueueFallbackJobs.remove(key)?.cancel()
+            } else {
+                return
+            }
+        }
+
+        val queue = _ui.value.chatQueues[key].orEmpty()
+        if (queue.isEmpty()) {
+            if (!chatQueueDispatchState.containsKey(key)) {
+                chatQueueTargets.remove(key)
+            }
+            return
+        }
+        if (key in _ui.value.chatQueueSending || chatQueueFlushJobs.containsKey(key)) return
+
+        val hid = target.hostId
+        val bid = target.blockId
+        chatQueueFlushJobs[key] = viewModelScope.launch {
+            delay(650L)
+            chatQueueFlushJobs.remove(key)
+            val curState = _ui.value
+            val latestHost = curState.workspace.hosts.firstOrNull { it.id == hid } ?: return@launch
+            if (latestHost.status != "online") return@launch
+            val latestMeta = latestHost.blocks[bid] ?: return@launch
+            val latestKind = latestMeta.agentChatKind ?: return@launch
+            if (latestMeta.statusState == "working" || latestMeta.statusState == "blocked") return@launch
+            if (key in curState.chatQueueSending || chatQueueDispatchState.containsKey(key)) return@launch
+            val latestQueue = curState.chatQueues[key].orEmpty()
+            if (latestQueue.isEmpty()) return@launch
+
+            val next = latestQueue.first()
+            val remaining = latestQueue.drop(1)
+            _ui.update { cur ->
+                val nextMap = if (remaining.isEmpty()) cur.chatQueues - key else cur.chatQueues + (key to remaining)
+                cur.copy(chatQueues = nextMap)
+            }
+            val latestSid = latestHost.sessions
+                .firstOrNull { s -> s.orderedPanes.any { it.blockId == bid } }
+                ?.sessionId
+                ?: resolvedSessionId
+            dispatchQueuedChatItem(
+                key = key,
+                hostId = hid,
+                sessionId = latestSid,
+                blockId = bid,
+                item = next,
+                sendImmediately = false,
+                agentKey = latestKind,
+                wasBusy = false,
+            )
+        }
+    }
 
     fun setSidebarFilter(q: String) = _ui.update { it.copy(sidebarFilter = q) }
 

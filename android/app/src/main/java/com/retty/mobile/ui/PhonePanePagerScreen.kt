@@ -396,13 +396,19 @@ fun PhonePanePagerScreen(
                     val active = page == pagerState.settledPage
                     val chatActive = state.isAgentChatActive(pane.hostId, pane.blockId)
                     if (chatActive) {
+                        val qKey = "${pane.hostId}:${pane.blockId}"
                         AgentChatView(
+                            viewModel = viewModel,
                             pane = pane,
                             blockMeta = host?.blocks?.get(pane.blockId),
                             theme = theme,
                             lang = lang,
                             isActive = active,
                             defaultFollowLatest = state.chatFollowLatest,
+                            queuedMessages = state.chatQueues[qKey].orEmpty(),
+                            isQueueSending = qKey in state.chatQueueSending,
+                            queueUploadStatus = state.chatQueueUploadStatus[qKey],
+                            queueDispatchTick = state.chatQueueDispatchTick[qKey] ?: 0,
                             onSwitchToTerminal = {
                                 viewModel.setAgentChatActive(false, pane.hostId, pane.blockId)
                             },

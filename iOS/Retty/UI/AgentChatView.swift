@@ -342,7 +342,6 @@ final class AgentChatStore: ObservableObject {
     @Published var draftText: String = ""
     @Published var isSending: Bool = false
     @Published var pendingPrompts: [PendingUserPrompt] = []
-    @Published var queuedMessages: [QueuedUserMessage] = []
     @Published var expandedTurnIds: Set<String> = []
     @Published var inspectedStepGroup: AgentStepGroupData? = nil
     @Published var thumbImages: [String: UIImage] = [:]
@@ -392,7 +391,6 @@ final class AgentChatStore: ObservableObject {
     private var pollTask: Task<Void, Never>? = nil
     private var dirtyCancellable: AnyCancellable? = nil
     private var dirtyDebounceTask: Task<Void, Never>? = nil
-    private var queueFlushTask: Task<Void, Never>? = nil
     private var postTurnUsageTask: Task<Void, Never>? = nil
     var sentPromptThisTurn: Bool = false
     private var didAutoExpandLastTurnId: String? = nil
@@ -404,35 +402,7 @@ final class AgentChatStore: ObservableObject {
         pollTask?.cancel()
         dirtyCancellable?.cancel()
         dirtyDebounceTask?.cancel()
-        queueFlushTask?.cancel()
         postTurnUsageTask?.cancel()
-    }
-
-    func scheduleQueueFlush(
-        isBusy: @escaping () -> Bool,
-        dispatchNext: @escaping (QueuedUserMessage) -> Void
-    ) {
-        guard !queuedMessages.isEmpty, !isSending, pendingPrompts.isEmpty, !isBusy() else {
-            return
-        }
-        if queueFlushTask != nil { return }
-        queueFlushTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            guard let self, !Task.isCancelled else { return }
-            self.queueFlushTask = nil
-            guard !self.queuedMessages.isEmpty,
-                  !self.isSending,
-                  self.pendingPrompts.isEmpty,
-                  !isBusy()
-            else { return }
-            let next = self.queuedMessages.removeFirst()
-            dispatchNext(next)
-        }
-    }
-
-    func cancelQueueFlush() {
-        queueFlushTask?.cancel()
-        queueFlushTask = nil
     }
 
     func cancelPostTurnUsageProbe() {
@@ -446,9 +416,10 @@ final class AgentChatStore: ObservableObject {
         blockId: String,
         agentKey: String,
         agentHint: String?,
+        hasQueuedMessages: @escaping () -> Bool,
         isBusy: @escaping () -> Bool
     ) {
-        guard agentKey == "agy", queuedMessages.isEmpty, pendingPrompts.isEmpty, !isSending else {
+        guard agentKey == "agy", !hasQueuedMessages(), pendingPrompts.isEmpty, !isSending else {
             return
         }
         let initiatedHere = sentPromptThisTurn
@@ -461,7 +432,7 @@ final class AgentChatStore: ObservableObject {
             try? await Task.sleep(nanoseconds: delayNs)
             guard let self, !Task.isCancelled else { return }
             self.postTurnUsageTask = nil
-            guard self.queuedMessages.isEmpty,
+            guard !hasQueuedMessages(),
                   self.pendingPrompts.isEmpty,
                   !self.isSending,
                   !isBusy()
@@ -922,6 +893,18 @@ struct AgentChatView: View {
     @State private var workspaceFilesCwd: String? = nil
     @State private var workspaceFilesLoading: Bool = false
 
+    private var paneQueueKey: String {
+        vm.agentChatKey(hostId: pane.hostId, blockId: pane.blockId)
+    }
+
+    private var queuedMessages: [QueuedUserMessage] {
+        vm.queuedChatMessages(hostId: pane.hostId, blockId: pane.blockId)
+    }
+
+    private var isAnySending: Bool {
+        store.isSending || vm.isChatQueueSending(hostId: pane.hostId, blockId: pane.blockId)
+    }
+
     private var effectiveStatusState: String? {
         blockMeta != nil ? blockMeta?.statusState : pane.statusState
     }
@@ -1064,7 +1047,7 @@ struct AgentChatView: View {
                     }
                 }
 
-                if !store.queuedMessages.isEmpty {
+                if !queuedMessages.isEmpty {
                     queuedMessagesCard
                 }
 
@@ -1076,14 +1059,14 @@ struct AgentChatView: View {
                     slashCommandStrip
                 }
 
-                if let uploadMsg = uploadStatusText {
+                if let uploadMsg = uploadStatusText ?? vm.chatQueueUploadStatus[paneQueueKey] {
                     uploadStatusBanner(uploadMsg)
                 }
 
                 if hasClipboardImage
                     && usedPasteboardChangeCount != UIPasteboard.general.changeCount
                     && pendingAttachments.isEmpty
-                    && !store.isSending {
+                    && !isAnySending {
                     clipboardImageQuickBar
                 }
 
@@ -1116,7 +1099,6 @@ struct AgentChatView: View {
                         return st == "working" || st == "blocked"
                     }
                 )
-                scheduleQueueAutoFlush()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
@@ -1136,11 +1118,9 @@ struct AgentChatView: View {
         }
         .onChange(of: isAgentBusy) { busy in
             if busy {
-                store.cancelQueueFlush()
                 store.cancelPostTurnUsageProbe()
             } else {
-                scheduleQueueAutoFlush()
-                if isActive && activeAgentKey == "agy" && store.queuedMessages.isEmpty {
+                if isActive && activeAgentKey == "agy" && queuedMessages.isEmpty {
                     let hid = pane.hostId
                     let sid = pane.sessionId
                     let bid = pane.blockId
@@ -1152,6 +1132,9 @@ struct AgentChatView: View {
                         blockId: bid,
                         agentKey: akey,
                         agentHint: ahint,
+                        hasQueuedMessages: { [weak vm] in
+                            !(vm?.queuedChatMessages(hostId: hid, blockId: bid).isEmpty ?? true)
+                        },
                         isBusy: { [weak vm] in
                             let st = vm?.workspace.hosts
                                 .first(where: { $0.id == hid })?
@@ -1210,23 +1193,20 @@ struct AgentChatView: View {
                     initial: false
                 )
             }
-            if !isAgentBusy {
-                scheduleQueueAutoFlush()
-            }
         }
-        .onChange(of: store.isSending) { sending in
-            if !sending && !isAgentBusy {
-                scheduleQueueAutoFlush()
-            }
-        }
-        .onChange(of: store.pendingPrompts.count) { count in
-            if count == 0 && !isAgentBusy {
-                scheduleQueueAutoFlush()
-            }
-        }
-        .onChange(of: store.queuedMessages.count) { count in
-            if count > 0 && !isAgentBusy {
-                scheduleQueueAutoFlush()
+        .onChange(of: vm.chatQueueDispatchTick[paneQueueKey]) { tick in
+            guard isActive, (tick ?? 0) > 0 else { return }
+            store.sentPromptThisTurn = true
+            store.triggerBurstPolling(seconds: 12)
+            Task {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await store.refresh(
+                    hostId: pane.hostId,
+                    blockId: pane.blockId,
+                    agentHint: agentKindHint,
+                    forceReload: false,
+                    initial: false
+                )
             }
         }
         .onChange(of: store.draftText) { newDraft in
@@ -3381,10 +3361,11 @@ struct AgentChatView: View {
 
     @ViewBuilder
     private var queuedMessagesCard: some View {
-        let count = store.queuedMessages.count
+        let items = queuedMessages
+        let count = items.count
         let isZh = lang.resolvedCode == "zh-Hans"
         let rowsContent = VStack(spacing: 4) {
-            ForEach(Array(store.queuedMessages.enumerated()), id: \.element.id) { idx, q in
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, q in
                 let firstThumb = q.attachments.compactMap { $0.thumbnail }.first
                 let attCount = q.attachments.count
                 let previewText: String = {
@@ -3465,7 +3446,7 @@ struct AgentChatView: View {
 
                     Button {
                         withAnimation(.easeOut(duration: 0.15)) {
-                            store.queuedMessages.removeAll { $0.id == q.id }
+                            _ = vm.removeQueuedChatMessage(hostId: pane.hostId, blockId: pane.blockId, id: q.id)
                         }
                     } label: {
                         Image(systemName: "xmark")
@@ -3528,8 +3509,7 @@ struct AgentChatView: View {
     }
 
     private func editQueuedMessage(_ id: UUID) {
-        guard let idx = store.queuedMessages.firstIndex(where: { $0.id == id }) else { return }
-        let item = store.queuedMessages.remove(at: idx)
+        guard let item = vm.removeQueuedChatMessage(hostId: pane.hostId, blockId: pane.blockId, id: id) else { return }
         if !item.attachments.isEmpty {
             pendingAttachments = item.attachments + pendingAttachments
         }
@@ -3544,28 +3524,17 @@ struct AgentChatView: View {
     }
 
     private func sendQueuedMessageNow(_ id: UUID) {
-        guard !store.isSending,
-              let idx = store.queuedMessages.firstIndex(where: { $0.id == id })
-        else { return }
-        let item = store.queuedMessages.remove(at: idx)
-        dispatchPromptNow(text: item.text, staged: item.attachments, sendImmediately: true)
-    }
-
-    private func scheduleQueueAutoFlush() {
-        let hostId = pane.hostId
-        let blockId = pane.blockId
-        store.scheduleQueueFlush(
-            isBusy: { [weak vm] in
-                guard let vm else { return false }
-                let host = vm.workspace.hosts.first(where: { $0.id == hostId })
-                if let meta = host?.blocks[blockId] {
-                    return meta.statusState == "working" || meta.statusState == "blocked"
-                }
-                return false
-            },
-            dispatchNext: { item in
-                dispatchPromptNow(text: item.text, staged: item.attachments)
-            }
+        guard !isAnySending else { return }
+        store.sentPromptThisTurn = true
+        store.cancelPostTurnUsageProbe()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        vm.sendQueuedChatMessageNow(
+            hostId: pane.hostId,
+            sessionId: pane.sessionId,
+            blockId: pane.blockId,
+            id: id,
+            agentKey: activeAgentKey,
+            isBusy: isAgentBusy
         )
     }
 
@@ -3619,10 +3588,14 @@ struct AgentChatView: View {
         let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
 
         // Queue normal messages while the agent is busy (or behind existing queued/pending items)
-        if slashInfo == nil && (isAgentBusy || !store.pendingPrompts.isEmpty || !store.queuedMessages.isEmpty) {
+        if slashInfo == nil && (isAgentBusy || !store.pendingPrompts.isEmpty || !queuedMessages.isEmpty || isAnySending) {
             withAnimation(.easeOut(duration: 0.16)) {
-                store.queuedMessages.append(
-                    QueuedUserMessage(id: UUID(), text: text, attachments: staged)
+                vm.enqueueChatMessage(
+                    hostId: pane.hostId,
+                    sessionId: pane.sessionId,
+                    blockId: pane.blockId,
+                    text: text,
+                    attachments: staged
                 )
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -3637,7 +3610,7 @@ struct AgentChatView: View {
         staged: [PendingChatAttachment],
         sendImmediately: Bool = false
     ) {
-        guard (!text.isEmpty || !staged.isEmpty), !store.isSending else { return }
+        guard (!text.isEmpty || !staged.isEmpty), !isAnySending else { return }
         store.isSending = true
         let useAltM = sendImmediately && activeAgentKey == "agy" && isAgentBusy
         let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
@@ -3650,7 +3623,7 @@ struct AgentChatView: View {
             inlineVtCmdLabel = nil
             composerFocused = false
             store.pendingPrompts.removeAll()
-            store.queuedMessages.removeAll()
+            vm.clearChatQueue(hostId: pane.hostId, blockId: pane.blockId)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             Task {
                 try? await RettyBridge.shared.sendAgentChatPrompt(
@@ -3684,6 +3657,7 @@ struct AgentChatView: View {
             store.sentPromptThisTurn = true
             store.cancelPostTurnUsageProbe()
             store.enqueueOptimisticPrompt(text, attachments: staged)
+            vm.markChatPromptDispatched(hostId: pane.hostId, sessionId: pane.sessionId, blockId: pane.blockId)
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Task {
