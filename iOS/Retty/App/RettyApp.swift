@@ -205,10 +205,11 @@ struct RettyRootView: View {
         // Use the wide iPad workspace on iPads and unfolded iPhone Duo (951x669 / 669x951 pt),
         // while keeping standard iPhones (even landscape 956x440 pt) and folded iPhone Duo
         // (466x678 / 678x466 pt) in compact Phone mode.
-        let isCompact = rootSize.width < 600 || rootSize.height < 550
+        let isNaturallyCompact = rootSize.width < 600 || rootSize.height < 550
+        let usePhoneLayout = isNaturallyCompact || vm.tabletPhoneMode
 
         ZStack {
-            if isCompact {
+            if usePhoneLayout {
                 NavigationStack(path: $vm.compactNavPath) {
                     PhoneSessionsView(vm: vm)
                         .navigationDestination(for: SessionNavTarget.self) { target in
@@ -260,12 +261,15 @@ struct RettyRootView: View {
                 Color.clear
                     .onAppear {
                         rootSize = geo.size
-                        vm.setFormFactorCompact(geo.size.width < 600 || geo.size.height < 550)
+                        let nowCompact = geo.size.width < 600 || geo.size.height < 550
+                        vm.isWideScreen = !nowCompact
+                        vm.setFormFactorCompact(nowCompact)
                     }
                     .onChange(of: geo.size) { newSize in
                         let wasCompact = rootSize.width < 600 || rootSize.height < 550
                         let nowCompact = newSize.width < 600 || newSize.height < 550
                         rootSize = newSize
+                        vm.isWideScreen = !nowCompact
                         if wasCompact != nowCompact {
                             vm.setFormFactorCompact(nowCompact)
                             if nowCompact,
@@ -294,7 +298,7 @@ struct RettyRootView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $vm.waitingSheetOpen) {
-            WaitingAgentsSheet(vm: vm, isCompact: isCompact)
+            WaitingAgentsSheet(vm: vm, isCompact: usePhoneLayout)
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $vm.sessionPanesSheetOpen) {

@@ -136,7 +136,9 @@ fun PhonePanePagerScreen(
     var inputFocusTick by remember { mutableIntStateOf(0) }
 
     BackHandler {
-        if (state.searchOpen) {
+        if (state.sessionSwitcherOpen) {
+            viewModel.setSessionSwitcherOpen(false)
+        } else if (state.searchOpen) {
             viewModel.setSearchOpen(false)
         } else {
             viewModel.backToSidebar()
@@ -181,7 +183,7 @@ fun PhonePanePagerScreen(
     val currentBadge = statusBadgeColor(currentPane?.statusState, currentPane?.unseen == true, theme)
     val currentWorking = currentPane?.statusState == "working"
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(rgbColor(theme.paneBg))
@@ -189,7 +191,10 @@ fun PhonePanePagerScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Compact Phone Top Bar (matching iPhone Retty: Back circle | Icon+Title/Subtitle | Search circle)
+    Column(
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        // Compact Phone Top Bar: [< Back] [Sessions Popover] | Icon+Title/Subtitle | [Chat] [Tablet] [Search]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -203,6 +208,21 @@ fun PhonePanePagerScreen(
                 onClick = { viewModel.backToSidebar() },
             ) {
                 RettyIcons.ChevronLeft(tint = rgbColor(theme.text), size = 16.dp)
+            }
+
+            if (state.isWideScreen && state.tabletPhoneMode) {
+                Spacer(Modifier.width(6.dp))
+
+                FrostedGlassCircleButton(
+                    theme = theme,
+                    size = 34.dp,
+                    onClick = { viewModel.setSessionSwitcherOpen(!state.sessionSwitcherOpen) },
+                ) {
+                    RettyIcons.Sidebar(
+                        tint = if (state.sessionSwitcherOpen) rgbColor(theme.accent) else rgbColor(theme.text),
+                        size = 15.dp,
+                    )
+                }
             }
 
             Spacer(Modifier.width(8.dp))
@@ -289,6 +309,17 @@ fun PhonePanePagerScreen(
                     }
                     Spacer(Modifier.width(6.dp))
                 }
+            }
+
+            if (state.isWideScreen && state.tabletPhoneMode) {
+                FrostedGlassCircleButton(
+                    theme = theme,
+                    size = 34.dp,
+                    onClick = { viewModel.setTabletPhoneMode(false) },
+                ) {
+                    RettyIcons.TabletMode(tint = rgbColor(theme.accent), size = 15.dp)
+                }
+                Spacer(Modifier.width(6.dp))
             }
 
             FrostedGlassCircleButton(
@@ -627,6 +658,16 @@ fun PhonePanePagerScreen(
                     focusManager.clearFocus()
                     keyboardController?.hide()
                 },
+            )
+        }
+    }
+
+        if (state.sessionSwitcherOpen) {
+            TabletSessionSwitcherPopup(
+                state = state,
+                viewModel = viewModel,
+                enterCompactPane = true,
+                onDismiss = { viewModel.setSessionSwitcherOpen(false) },
             )
         }
     }

@@ -1406,12 +1406,13 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
         // Pinned right-side Quick Toggle (Input Field) + Hide Keyboard button
         let inputBtn = makeSymbolButton(
-            systemName: "character.textbox",
+            systemName: "square.and.pencil",
             pointSize: 15,
             minWidth: 38
         ) { [weak self] in
             self?.onToggleInputField?()
         }
+        inputBtn.setImage(RettyIcons.editNoteUIImage(size: 18), for: .normal)
         inputBtn.translatesAutoresizingMaskIntoConstraints = false
         bar.addSubview(inputBtn)
         inputFieldButton = inputBtn

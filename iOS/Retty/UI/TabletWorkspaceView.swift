@@ -308,7 +308,7 @@ struct TabletWorkspaceView: View {
                         useRightUtilityRail: useRightUtilityRail,
                         filterBarExpanded: $duoFilterExpanded
                     )
-                    .frame(width: 264)
+                    .frame(width: 288)
                     .ignoresSafeArea(.container, edges: .bottom)
                 }
 
@@ -1032,9 +1032,9 @@ private struct TabletTabBarView: View {
                 Spacer()
             }
 
-            // Far-right macOS Retty Tab Bar buttons (Liquid Glass circles): [Add Tab (+)] and [Add Floating Pane]
-            if let host, let session {
-                HStack(spacing: 6) {
+            // Far-right macOS Retty Tab Bar buttons (Liquid Glass circles): [Add Tab (+)] [Add Floating Pane] [Phone Mode]
+            HStack(spacing: 6) {
+                if let host, let session {
                     Button {
                         vm.newTab(hostId: host.id, sessionId: session.sessionId, anchorBlockId: vm.focusedBlockId)
                     } label: {
@@ -1060,6 +1060,21 @@ private struct TabletTabBarView: View {
                     .buttonStyle(.plain)
                     .rettyGlassCircle()
                 }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        vm.setTabletPhoneMode(true)
+                    }
+                } label: {
+                    Image(systemName: "iphone")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(Color(rgb: theme.text))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .rettyGlassCircle()
+                .accessibilityLabel(L10n.tr("layout.phone_mode", lang: vm.appLanguage))
             }
         }
         .frame(height: 48)
@@ -1148,7 +1163,7 @@ private struct TabletSessionSwitcherButton: View {
         .rettyGlassCapsule()
         .popover(isPresented: $vm.sessionSwitcherOpen, arrowEdge: .top) {
             TabletSessionSwitcherPopover(vm: vm)
-                .frame(width: 340, height: 460)
+                .frame(width: 380, height: 520)
         }
     }
 }
@@ -1175,8 +1190,9 @@ private struct ClampedWidthLayout: Layout {
     }
 }
 
-private struct TabletSessionSwitcherPopover: View {
+struct TabletSessionSwitcherPopover: View {
     @ObservedObject var vm: RettyViewModel
+    var enterCompactPane: Bool = false
     @State private var filterText: String = ""
 
     var body: some View {
@@ -1215,7 +1231,11 @@ private struct TabletSessionSwitcherPopover: View {
                 Button {
                     vm.sessionSwitcherOpen = false
                     withAnimation(.easeOut(duration: 0.18)) {
-                        vm.sidebarVisibleOnTablet = true
+                        if enterCompactPane {
+                            vm.compactNavPath.removeAll()
+                        } else {
+                            vm.sidebarVisibleOnTablet = true
+                        }
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -1347,7 +1367,7 @@ private struct TabletSessionSwitcherPopover: View {
                                     HStack(spacing: 6) {
                                         Button {
                                             vm.sessionSwitcherOpen = false
-                                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
+                                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: enterCompactPane)
                                         } label: {
                                             HStack(spacing: 6) {
                                                 Text(session.label)
@@ -1397,6 +1417,7 @@ private struct TabletSessionSwitcherPopover: View {
                                             session: session,
                                             isSessionSelected: isSel,
                                             vm: vm,
+                                            enterCompactPane: enterCompactPane,
                                             onSelectTab: { vm.sessionSwitcherOpen = false }
                                         )
                                         .padding(.bottom, 4)
@@ -1413,7 +1434,7 @@ private struct TabletSessionSwitcherPopover: View {
                                     HStack(spacing: 8) {
                                         Button {
                                             vm.sessionSwitcherOpen = false
-                                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
+                                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: enterCompactPane)
                                         } label: {
                                             HStack(spacing: 8) {
                                                 VerticalStackedSessionGlyphs(

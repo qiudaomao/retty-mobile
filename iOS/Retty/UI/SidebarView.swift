@@ -379,6 +379,13 @@ private struct PhoneSessionsBarsModifier<TitleView: View>: ViewModifier {
                     .sharedBackgroundVisibility(.hidden)
                     .axisBehavior(.horizontalOnly)
 
+                    if vm.isWideScreen && vm.tabletPhoneMode {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            tabletModeToolbarButton
+                        }
+                        .axisBehavior(.horizontalOnly)
+                    }
+
                     ToolbarItem(placement: .bottomBar) {
                         eyeToolbarButton
                     }
@@ -405,6 +412,12 @@ private struct PhoneSessionsBarsModifier<TitleView: View>: ViewModifier {
                     }
                     .sharedBackgroundVisibility(.hidden)
 
+                    if vm.isWideScreen && vm.tabletPhoneMode {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            tabletModeToolbarButton
+                        }
+                    }
+
                     ToolbarItem(placement: .bottomBar) {
                         eyeToolbarButton
                     }
@@ -425,11 +438,28 @@ private struct PhoneSessionsBarsModifier<TitleView: View>: ViewModifier {
                     ToolbarItem(placement: .topBarLeading) {
                         titleView
                     }
+                    if vm.isWideScreen && vm.tabletPhoneMode {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            tabletModeToolbarButton
+                        }
+                    }
                 }
                 .safeAreaInset(edge: .bottom) {
                     legacyBottomBar
                 }
         }
+    }
+
+    private var tabletModeToolbarButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                vm.setTabletPhoneMode(false)
+            }
+        } label: {
+            Image(systemName: "ipad.landscape")
+                .foregroundStyle(Color(rgb: theme.accent))
+        }
+        .accessibilityLabel(L10n.tr("layout.tablet_mode", lang: lang))
     }
 
     private var eyeToolbarButton: some View {
@@ -1383,6 +1413,8 @@ struct SidebarView: View {
                     Text("Retty")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Color(rgb: theme.text, alpha: 0.68))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.leading, 4)
 
@@ -1426,6 +1458,23 @@ struct SidebarView: View {
                         }
                         .buttonStyle(.plain)
                         .rettyGlassCircle()
+                    }
+
+                    if vm.verticalTabs {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                vm.setTabletPhoneMode(true)
+                            }
+                        } label: {
+                            Image(systemName: "iphone")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.text))
+                                .frame(width: 34, height: 34)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .rettyGlassCircle()
+                        .accessibilityLabel(L10n.tr("layout.phone_mode", lang: lang))
                     }
 
                     // Show / Hide Sidebar button
@@ -1725,6 +1774,7 @@ struct SidebarVerticalTabsList: View {
     let session: SessionState
     let isSessionSelected: Bool
     @ObservedObject var vm: RettyViewModel
+    var enterCompactPane: Bool = false
     var onSelectTab: (() -> Void)? = nil
 
     var body: some View {
@@ -1792,7 +1842,7 @@ struct SidebarVerticalTabsList: View {
                 HStack(spacing: 8) {
                     Button {
                         if !isSessionSelected {
-                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: false)
+                            vm.openSession(hostId: host.id, sessionId: session.sessionId, enterCompactPane: enterCompactPane)
                         }
                         vm.selectWindow(hostId: host.id, sessionId: session.sessionId, windowId: win.windowId)
                         onSelectTab?()

@@ -396,11 +396,14 @@ fun SidebarPane(
                 color = rgbColor(theme.text).copy(alpha = if (isCompact) 0.96f else 0.78f),
                 fontSize = if (isCompact) 20.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
 
             if (!isCompact) {
-                // Tablet Sidebar Top-Right Frosted Glass Buttons: [Eye] [⌘ Action Menu] [Show/Hide Sidebar]
+                // Tablet Sidebar Top-Right Frosted Glass Buttons: [Eye] [⌘ Action Menu] ([Phone Mode]) [Show/Hide Sidebar]
                 FrostedGlassCircleButton(
                     theme = theme,
                     size = 32.dp,
@@ -429,6 +432,16 @@ fun SidebarPane(
                 ) {
                     RettyIcons.Command(tint = rgbColor(theme.textDim), size = 14.dp)
                 }
+                if (state.verticalTabs) {
+                    Spacer(Modifier.width(6.dp))
+                    FrostedGlassCircleButton(
+                        theme = theme,
+                        size = 32.dp,
+                        onClick = { viewModel.setTabletPhoneMode(true) },
+                    ) {
+                        RettyIcons.PhoneMode(tint = rgbColor(theme.textDim), size = 14.5.dp)
+                    }
+                }
                 Spacer(Modifier.width(6.dp))
                 // Show/Hide Sidebar button placed to the right of Action button (matching iPad)
                 FrostedGlassCircleButton(
@@ -437,6 +450,14 @@ fun SidebarPane(
                     onClick = { viewModel.toggleTabletSidebar() },
                 ) {
                     RettyIcons.Sidebar(tint = rgbColor(theme.textDim), size = 14.5.dp)
+                }
+            } else if (state.isWideScreen && state.tabletPhoneMode) {
+                FrostedGlassCircleButton(
+                    theme = theme,
+                    size = 36.dp,
+                    onClick = { viewModel.setTabletPhoneMode(false) },
+                ) {
+                    RettyIcons.TabletMode(tint = rgbColor(theme.accent), size = 16.dp)
                 }
             }
         }

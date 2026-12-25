@@ -263,3 +263,5 @@
 "update.loading_releases" = "최근 릴리스 불러오는 중…";
 "update.badge_latest" = "최신";
 "common.refresh" = "새로고침";
+"layout.phone_mode" = "모바일 모드";
+"layout.tablet_mode" = "태블릿 모드";

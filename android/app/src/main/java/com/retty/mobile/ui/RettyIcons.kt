@@ -57,6 +57,35 @@ object RettyIcons {
     }
 
     @Composable
+    fun PhoneMode(tint: Color, size: Dp = 15.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.4f, modifier) { s, stroke, c ->
+            drawRoundRect(
+                color = c,
+                topLeft = Offset(4.2f * s, 1.8f * s),
+                size = Size(7.6f * s, 12.4f * s),
+                cornerRadius = CornerRadius(1.6f * s, 1.6f * s),
+                style = stroke,
+            )
+            drawLine(c, Offset(6.8f * s, 11.9f * s), Offset(9.2f * s, 11.9f * s), stroke.width, StrokeCap.Round)
+        }
+    }
+
+    @Composable
+    fun TabletMode(tint: Color, size: Dp = 15.dp, modifier: Modifier = Modifier) {
+        StrokeIcon(size, tint, 1.4f, modifier) { s, stroke, c ->
+            drawRoundRect(
+                color = c,
+                topLeft = Offset(2f * s, 2.5f * s),
+                size = Size(12f * s, 11f * s),
+                cornerRadius = CornerRadius(2f * s, 2f * s),
+                style = stroke,
+            )
+            drawLine(c, Offset(5.6f * s, 2.5f * s), Offset(5.6f * s, 13.5f * s), stroke.width, StrokeCap.Round)
+            drawLine(c, Offset(5.6f * s, 8f * s), Offset(14f * s, 8f * s), stroke.width, StrokeCap.Round)
+        }
+    }
+
+    @Composable
     fun Eye(tint: Color, size: Dp = 16.dp, modifier: Modifier = Modifier) {
         StrokeIcon(size, tint, 1.4f, modifier) { s, stroke, c ->
             val p = Path().apply {

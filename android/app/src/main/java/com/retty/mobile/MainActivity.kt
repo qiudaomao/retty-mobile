@@ -212,13 +212,15 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
         // Adaptive breakpoint:
         // < 700dp  -> 2-level phone layout (Level 1 Sessions Home <-> Level 2 swipeable Pane Pager)
         // >= 700dp -> Exact macOS 3-level tablet layout (Sidebar + Capsule Tabs + Split Panes)
-        val isCompact = maxWidth < 700.dp
-        LaunchedEffect(isCompact) {
-            viewModel.setFormFactorCompact(isCompact)
+        val isNaturallyCompact = maxWidth < 700.dp
+        val usePhoneLayout = isNaturallyCompact || state.tabletPhoneMode
+        LaunchedEffect(isNaturallyCompact) {
+            viewModel.setFormFactorCompact(isNaturallyCompact)
+            viewModel.setWideScreen(!isNaturallyCompact)
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            if (isCompact) {
+            if (usePhoneLayout) {
                 AnimatedContent(
                     targetState = state.compactLevel,
                     transitionSpec = {
@@ -290,7 +292,7 @@ private fun RettyRootScreen(viewModel: RettyViewModel) {
         if (state.showWaitingSheet) {
             WaitingAgentsSheet(
                 state = state,
-                isCompact = isCompact,
+                isCompact = usePhoneLayout,
                 viewModel = viewModel,
                 onDismiss = { viewModel.openWaitingSheet(false) },
             )

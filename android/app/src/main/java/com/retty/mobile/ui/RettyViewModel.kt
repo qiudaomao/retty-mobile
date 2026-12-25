@@ -93,6 +93,8 @@ data class UiState(
     val focusedBlockId: String? = null,
     val lastFocusedBlockByWindow: Map<String, String> = emptyMap(),
     val compactLevel: CompactLevel = CompactLevel.SIDEBAR,
+    val isWideScreen: Boolean = false,
+    val tabletPhoneMode: Boolean = false,
     val sidebarVisibleOnTablet: Boolean = true,
     val sessionSwitcherOpen: Boolean = false,
     val sidebarFilter: String = "",
@@ -333,6 +335,52 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         applySavedFontSizeForFormFactor()
     }
 
+    fun setWideScreen(wide: Boolean) {
+        if (_ui.value.isWideScreen == wide) return
+        _ui.update { it.copy(isWideScreen = wide) }
+    }
+
+    fun setTabletPhoneMode(enabled: Boolean) {
+        val cur = _ui.value
+        if (cur.tabletPhoneMode == enabled) return
+        prefs.edit().putBoolean(KEY_TABLET_PHONE_MODE, enabled).apply()
+        val host = cur.activeHost
+        val session = cur.activeSession
+        val next = if (enabled) {
+            if (host != null && session != null) {
+                cur.copy(
+                    tabletPhoneMode = true,
+                    selectedHostId = host.id,
+                    selectedSessionId = session.sessionId,
+                    compactLevel = CompactLevel.PANE_PAGER,
+                    sessionSwitcherOpen = false,
+                    searchOpen = false,
+                    selectionActive = false,
+                )
+            } else {
+                cur.copy(
+                    tabletPhoneMode = true,
+                    compactLevel = CompactLevel.SIDEBAR,
+                    sessionSwitcherOpen = false,
+                    searchOpen = false,
+                    selectionActive = false,
+                )
+            }
+        } else {
+            cur.copy(
+                tabletPhoneMode = false,
+                searchOpen = false,
+                selectionActive = false,
+            )
+        }
+        _ui.value = next
+        persistSelection(next)
+    }
+
+    fun toggleTabletPhoneMode() {
+        setTabletPhoneMode(!_ui.value.tabletPhoneMode)
+    }
+
     private fun loadInitialUiState(app: Application): UiState {
         val sysDark = isSystemDark(app)
         val lang = AppLanguage.fromCode(prefs.getString(KEY_LANGUAGE, null))
@@ -341,6 +389,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         val customShortcuts = loadCustomShortcuts()
         return UiState(
             systemDark = sysDark,
+            tabletPhoneMode = prefs.getBoolean(KEY_TABLET_PHONE_MODE, false),
             smoothScrolling = prefs.getBoolean(KEY_SMOOTH_SCROLL, true),
             copyOnSelect = prefs.getBoolean(KEY_COPY_ON_SELECT, true),
             autoSwitchAgentChat = prefs.getBoolean(KEY_AUTO_SWITCH_AGENT_CHAT, false),
@@ -986,7 +1035,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                         val isFocusedVisible = !isInBackground &&
                             curUi.selectedHostId == h.id &&
                             curUi.focusedBlockId == bid &&
-                            (!isCompactFormFactor || curUi.compactLevel == CompactLevel.PANE_PAGER)
+                            (!(isCompactFormFactor || curUi.tabletPhoneMode) || curUi.compactLevel == CompactLevel.PANE_PAGER)
                         if (!isFocusedVisible) {
                             val located = locatePane(h, bid)
                             if (located != null) {
@@ -1213,7 +1262,12 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun backToSidebar() {
         pendingRestore = null
         _ui.update {
-            it.copy(compactLevel = CompactLevel.SIDEBAR, searchOpen = false, selectionActive = false)
+            it.copy(
+                compactLevel = CompactLevel.SIDEBAR,
+                sessionSwitcherOpen = false,
+                searchOpen = false,
+                selectionActive = false,
+            )
         }
         persistSelection(_ui.value)
     }
@@ -2434,6 +2488,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_FIT_WIDTH = "fit_width_on_phone"
         private const val KEY_PANE_CUTOUT = "pane_icon_cutout"
         private const val KEY_VERTICAL_TABS = "vertical_tabs"
+        private const val KEY_TABLET_PHONE_MODE = "tablet_phone_mode"
         private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_WORKING_GLOW = "working_icon_effect"
         private const val KEY_APP_ICON = "app_icon"

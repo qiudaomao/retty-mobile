@@ -1222,46 +1222,47 @@ struct AgentChatView: View {
             ZStack(alignment: .bottomTrailing) {
                 chatBodyContent
 
-                HStack(spacing: 8) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        followLatest.toggle()
-                        userDisabledFollow = !followLatest
-                        if followLatest {
-                            isPinnedToBottom = true
-                            withAnimation(.easeOut(duration: 0.22)) {
-                                showScrollToBottom = false
+                if showScrollToBottom {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            followLatest.toggle()
+                            userDisabledFollow = !followLatest
+                            if followLatest {
+                                isPinnedToBottom = true
+                                withAnimation(.easeOut(duration: 0.22)) {
+                                    showScrollToBottom = false
+                                }
+                                NotificationCenter.default.post(
+                                    name: .rettyAgentChatScrollBottom,
+                                    object: pane.id
+                                )
                             }
-                            NotificationCenter.default.post(
-                                name: .rettyAgentChatScrollBottom,
-                                object: pane.id
-                            )
-                        }
-                    } label: {
-                        Image(systemName: "arrow.down.to.line")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(followLatest ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
-                            .frame(width: 36, height: 36)
-                            .background(
-                                Circle()
-                                    .fill(
-                                        followLatest
-                                            ? Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14)
-                                            : Color(rgb: theme.paneHeaderBg).opacity(0.92)
-                                    )
-                                    .overlay(
-                                        Circle().stroke(
-                                            followLatest ? Color(rgb: theme.accent).opacity(0.55) : Color(rgb: theme.border),
-                                            lineWidth: 0.8
+                        } label: {
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(followLatest ? Color(rgb: theme.accent) : Color(rgb: theme.textDim))
+                                .frame(width: 36, height: 36)
+                                .background(
+                                    Circle()
+                                        .fill(
+                                            followLatest
+                                                ? Color(rgb: theme.accent).opacity(theme.dark ? 0.22 : 0.14)
+                                                : Color(rgb: theme.paneHeaderBg).opacity(0.92)
                                         )
-                                    )
-                                    .shadow(color: .black.opacity(theme.dark ? 0.35 : 0.12), radius: 8, y: 3)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.tr("settings.chat_follow_latest", lang: lang))
+                                        .overlay(
+                                            Circle().stroke(
+                                                followLatest ? Color(rgb: theme.accent).opacity(0.55) : Color(rgb: theme.border),
+                                                lineWidth: 0.8
+                                            )
+                                        )
+                                        .shadow(color: .black.opacity(theme.dark ? 0.35 : 0.12), radius: 8, y: 3)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.tr("settings.chat_follow_latest", lang: lang))
 
-                    if showScrollToBottom {
                         Button {
                             if vm.chatFollowLatest && !userDisabledFollow {
                                 followLatest = true
@@ -1286,11 +1287,13 @@ struct AgentChatView: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     }
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
-                .padding(.trailing, 14)
-                .padding(.bottom, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -2259,6 +2262,8 @@ struct AgentChatView: View {
                             .padding(.horizontal, 16)
                             .padding(.top, 14)
                             .padding(.bottom, 18)
+                            .frame(maxWidth: 780)
+                            .frame(maxWidth: .infinity)
                             .background(
                                 ScrollViewBottomDeltaPreserver(
                                     controller: scrollController,
@@ -2985,9 +2990,9 @@ struct AgentChatView: View {
                             )
                         } label: {
                             Image(systemName: "keyboard.chevron.compact.down")
-                                .font(.system(size: 13.5, weight: .medium))
+                                .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(Color(rgb: theme.textDim))
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .background(
                                     Circle()
                                         .fill(theme.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))

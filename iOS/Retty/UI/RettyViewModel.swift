@@ -140,6 +140,17 @@ final class RettyViewModel: ObservableObject {
             }
         }
     }
+    @Published var isWideScreen: Bool = false
+    @Published var tabletPhoneMode: Bool = {
+        UserDefaults.standard.bool(forKey: "retty.tabletPhoneMode")
+    }() {
+        didSet {
+            UserDefaults.standard.set(tabletPhoneMode, forKey: "retty.tabletPhoneMode")
+        }
+    }
+    var isEffectiveCompact: Bool {
+        isCompactFormFactor || tabletPhoneMode
+    }
     @Published var sessionSwitcherOpen: Bool = false
     @Published var sidebarFilter: String = ""
     @Published var collapsedHosts: Set<String> = []
@@ -962,7 +973,7 @@ final class RettyViewModel: ObservableObject {
                     if isBlockedTransition || isDoneOrErrorTransition {
                         let isFocusedVisible = !isInBackground
                             && focusedBlockId == bid
-                            && (!isCompactFormFactor || !compactNavPath.isEmpty)
+                            && (!isEffectiveCompact || !compactNavPath.isEmpty)
                         if !isFocusedVisible, let located = locatePane(in: h, blockId: bid) {
                             let agentName: String = {
                                 switch curKind {
@@ -1113,6 +1124,29 @@ final class RettyViewModel: ObservableObject {
     }
 
     // MARK: - Navigation & Focus
+    func setTabletPhoneMode(_ enabled: Bool) {
+        guard tabletPhoneMode != enabled else { return }
+        searchOpen = false
+        selectionActive = false
+        sessionSwitcherOpen = false
+        if enabled {
+            if let hId = selectedHostId ?? activeHost?.id,
+               let sId = selectedSessionId ?? activeSession?.sessionId {
+                selectedHostId = hId
+                selectedSessionId = sId
+                compactNavPath = [SessionNavTarget(hostId: hId, sessionId: sId)]
+            } else {
+                compactNavPath = []
+            }
+        }
+        tabletPhoneMode = enabled
+        persistCurrentSelection()
+    }
+
+    func toggleTabletPhoneMode() {
+        setTabletPhoneMode(!tabletPhoneMode)
+    }
+
     func openSession(hostId: String, sessionId: String, enterCompactPane: Bool) {
         pendingRestore = nil
         let host = workspace.hosts.first { $0.id == hostId }

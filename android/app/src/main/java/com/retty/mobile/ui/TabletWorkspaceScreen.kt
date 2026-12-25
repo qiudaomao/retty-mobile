@@ -426,7 +426,7 @@ fun TabletWorkspaceScreen(
                     viewModel = viewModel,
                     isCompact = false,
                     modifier = Modifier
-                        .width(268.dp)
+                        .width(288.dp)
                         .fillMaxHeight(),
                 )
             }
@@ -1104,6 +1104,14 @@ private fun TabletTabBar(
                 RettyIcons.NewFloat(tint = rgbColor(theme.textDim), size = 14.5.dp)
             }
         }
+        Spacer(Modifier.width(6.dp))
+        FrostedGlassCircleButton(
+            theme = theme,
+            size = 32.dp,
+            onClick = { viewModel.setTabletPhoneMode(true) },
+        ) {
+            RettyIcons.PhoneMode(tint = rgbColor(theme.textDim), size = 14.5.dp)
+        }
     }
 }
 
@@ -1208,10 +1216,11 @@ private fun TabletSessionSwitcherButton(
 }
 
 @Composable
-private fun TabletSessionSwitcherPopup(
+internal fun TabletSessionSwitcherPopup(
     state: UiState,
     viewModel: RettyViewModel,
     onDismiss: () -> Unit,
+    enterCompactPane: Boolean = false,
 ) {
     val theme = state.theme
     val lang = state.appLanguage
@@ -1256,9 +1265,10 @@ private fun TabletSessionSwitcherPopup(
     ) {
         Column(
             modifier = Modifier
-                .padding(start = 12.dp, top = 50.dp)
-                .width(340.dp)
-                .heightIn(max = 480.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 50.dp)
+                .widthIn(max = 380.dp)
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
                 .shadow(18.dp, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(rgbColor(theme.sidebarBg))
@@ -1289,7 +1299,9 @@ private fun TabletSessionSwitcherPopup(
                         .background(rgbColor(theme.sidebarHover))
                         .clickable {
                             onDismiss()
-                            if (!state.sidebarVisibleOnTablet) {
+                            if (enterCompactPane) {
+                                viewModel.backToSidebar()
+                            } else if (!state.sidebarVisibleOnTablet) {
                                 viewModel.toggleTabletSidebar()
                             }
                         }
@@ -1498,7 +1510,7 @@ private fun TabletSessionSwitcherPopup(
                                             .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 2.dp)
                                             .clickable {
                                                 onDismiss()
-                                                viewModel.openSession(host.id, session.sessionId, enterCompactPane = false)
+                                                viewModel.openSession(host.id, session.sessionId, enterCompactPane = enterCompactPane)
                                             },
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -1559,6 +1571,7 @@ private fun TabletSessionSwitcherPopup(
                                             state = state,
                                             viewModel = viewModel,
                                             modifier = Modifier.padding(bottom = 4.dp),
+                                            enterCompactPane = enterCompactPane,
                                             onSelectTab = onDismiss,
                                         )
                                     }
@@ -1600,7 +1613,7 @@ private fun TabletSessionSwitcherPopup(
                                             .background(rowBg)
                                             .clickable {
                                                 onDismiss()
-                                                viewModel.openSession(host.id, session.sessionId, enterCompactPane = false)
+                                                viewModel.openSession(host.id, session.sessionId, enterCompactPane = enterCompactPane)
                                             }
                                             .padding(horizontal = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,

@@ -1195,8 +1195,8 @@ fun AgentChatView(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .widthIn(max = 720.dp)
+                        .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -1470,6 +1470,7 @@ fun AgentChatView(
                         state = listState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (didInitialScroll) 1f else 0f },
@@ -1563,7 +1564,12 @@ fun AgentChatView(
                         }
 
                         items(pendingPrompts, key = { it.id }) { pending ->
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .widthIn(max = 780.dp)
+                                    .fillMaxWidth(),
+                            ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1655,6 +1661,7 @@ fun AgentChatView(
                                 val lastLine = snap.liveTailLines.lastOrNull().orEmpty()
                                 Column(
                                     modifier = Modifier
+                                        .widthIn(max = 780.dp)
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(11.dp))
                                         .background(rgbColor(theme.paneHeaderBg))
@@ -1744,77 +1751,83 @@ fun AgentChatView(
                         }
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 14.dp, bottom = 12.dp),
-                    ) {
+                    if (didInitialScroll && !isNearBottom) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .shadow(6.dp, CircleShape)
-                                .clip(CircleShape)
-                                .background(
-                                    if (followLatest) {
-                                        rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.24f else 0.16f)
-                                    } else {
-                                        rgbColor(theme.paneHeaderBg)
-                                    },
-                                )
-                                .border(
-                                    0.8.dp,
-                                    if (followLatest) rgbColor(theme.accent).copy(alpha = 0.6f) else rgbColor(theme.border),
-                                    CircleShape,
-                                )
-                                .clickable {
-                                    followLatest = !followLatest
-                                    userDisabledFollow = !followLatest
-                                    if (followLatest) {
-                                        pinnedToBottom = true
-                                        val count = listState.layoutInfo.totalItemsCount
-                                        if (count > 0) {
-                                            scope.launch { listState.animateScrollToItem(count - 1) }
-                                        }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
+                                .align(Alignment.BottomCenter)
+                                .widthIn(max = 780.dp)
+                                .fillMaxWidth()
+                                .padding(end = 14.dp, bottom = 12.dp),
+                            contentAlignment = Alignment.BottomEnd,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.VerticalAlignBottom,
-                                contentDescription = L10n.tr("settings.chat_follow_latest", lang),
-                                tint = if (followLatest) rgbColor(theme.accent) else rgbColor(theme.textDim),
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-
-                        if (didInitialScroll && !isNearBottom) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .shadow(6.dp, CircleShape)
-                                    .clip(CircleShape)
-                                    .background(rgbColor(theme.paneHeaderBg))
-                                    .border(0.8.dp, rgbColor(theme.border), CircleShape)
-                                    .clickable {
-                                        if (defaultFollowLatest && !userDisabledFollow) {
-                                            followLatest = true
-                                        }
-                                        pinnedToBottom = true
-                                        val count = listState.layoutInfo.totalItemsCount
-                                        if (count > 0) {
-                                            scope.launch { listState.animateScrollToItem(count - 1) }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowDownward,
-                                    contentDescription = null,
-                                    tint = rgbColor(theme.text),
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .shadow(6.dp, CircleShape)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (followLatest) {
+                                                rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.24f else 0.16f)
+                                            } else {
+                                                rgbColor(theme.paneHeaderBg)
+                                            },
+                                        )
+                                        .border(
+                                            0.8.dp,
+                                            if (followLatest) rgbColor(theme.accent).copy(alpha = 0.6f) else rgbColor(theme.border),
+                                            CircleShape,
+                                        )
+                                        .clickable {
+                                            followLatest = !followLatest
+                                            userDisabledFollow = !followLatest
+                                            if (followLatest) {
+                                                pinnedToBottom = true
+                                                val count = listState.layoutInfo.totalItemsCount
+                                                if (count > 0) {
+                                                    scope.launch { listState.animateScrollToItem(count - 1) }
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VerticalAlignBottom,
+                                        contentDescription = L10n.tr("settings.chat_follow_latest", lang),
+                                        tint = if (followLatest) rgbColor(theme.accent) else rgbColor(theme.textDim),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .shadow(6.dp, CircleShape)
+                                        .clip(CircleShape)
+                                        .background(rgbColor(theme.paneHeaderBg))
+                                        .border(0.8.dp, rgbColor(theme.border), CircleShape)
+                                        .clickable {
+                                            if (defaultFollowLatest && !userDisabledFollow) {
+                                                followLatest = true
+                                            }
+                                            pinnedToBottom = true
+                                            val count = listState.layoutInfo.totalItemsCount
+                                            if (count > 0) {
+                                                scope.launch { listState.animateScrollToItem(count - 1) }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDownward,
+                                        contentDescription = null,
+                                        tint = rgbColor(theme.text),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1829,8 +1842,8 @@ fun AgentChatView(
         ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 720.dp)
+                .fillMaxWidth(),
         ) {
         if (inlineVtOpen) {
             AgentInlineVtCard(
@@ -2666,7 +2679,7 @@ fun AgentChatView(
                 if (imeOpen) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
                             .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
                             .clickable {
@@ -2679,7 +2692,7 @@ fun AgentChatView(
                             imageVector = Icons.Rounded.KeyboardHide,
                             contentDescription = null,
                             tint = rgbColor(theme.textDim),
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(16.5.dp),
                         )
                     }
                 }
@@ -2861,7 +2874,12 @@ private fun AgentTurnItem(
     onTapImage: (AgentImageRef) -> Unit,
     onCopy: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+        modifier = Modifier
+            .widthIn(max = 780.dp)
+            .fillMaxWidth(),
+    ) {
         // 1. User message bubble + images
         if (turn.userText.isNotEmpty() || turn.userImages.isNotEmpty()) {
             Column(

@@ -897,7 +897,12 @@ struct SettingsSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                         } icon: {
-                            SettingsIconBadge(systemName: "character.textbox", color: .orange)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.orange.gradient)
+                                    .frame(width: 28, height: 28)
+                                RettyIcons.editNote(color: .white, size: 16)
+                            }
                         }
                     }
 

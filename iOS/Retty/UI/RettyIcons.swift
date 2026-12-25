@@ -1,7 +1,60 @@
 import SwiftUI
+import UIKit
 
 /// Exact 16×16 Lucide-style stroke icons matching macOS Retty (`src/ui/icons.rs`).
 enum RettyIcons {
+    /// Material `EditNote`-style compose icon (text lines + pencil), matching Android's terminal composer button.
+    static func editNote(color: Color, size: CGFloat = 17) -> some View {
+        strokeCanvas(size: size, color: color, strokeWidth16: 1.45) { ctx, s, style, c in
+            var lines = Path()
+            lines.move(to: CGPoint(x: 2.0 * s, y: 4.0 * s))
+            lines.addLine(to: CGPoint(x: 11.4 * s, y: 4.0 * s))
+            lines.move(to: CGPoint(x: 2.0 * s, y: 7.4 * s))
+            lines.addLine(to: CGPoint(x: 11.4 * s, y: 7.4 * s))
+            lines.move(to: CGPoint(x: 2.0 * s, y: 10.8 * s))
+            lines.addLine(to: CGPoint(x: 6.8 * s, y: 10.8 * s))
+            ctx.stroke(lines, with: .color(c), style: style)
+
+            var pencil = Path()
+            pencil.move(to: CGPoint(x: 8.8 * s, y: 13.6 * s))
+            pencil.addLine(to: CGPoint(x: 9.3 * s, y: 11.4 * s))
+            pencil.addLine(to: CGPoint(x: 13.1 * s, y: 7.6 * s))
+            pencil.addLine(to: CGPoint(x: 14.6 * s, y: 9.1 * s))
+            pencil.addLine(to: CGPoint(x: 10.8 * s, y: 12.9 * s))
+            pencil.closeSubpath()
+            ctx.stroke(pencil, with: .color(c), style: StrokeStyle(lineWidth: 1.25 * s, lineCap: .round, lineJoin: .round))
+        }
+    }
+
+    static func editNoteUIImage(size: CGFloat = 18) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        let img = renderer.image { ctx in
+            let s = size / 16.0
+            let cg = ctx.cgContext
+            cg.setStrokeColor(UIColor.black.cgColor)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+
+            cg.setLineWidth(1.45 * s)
+            cg.move(to: CGPoint(x: 2.0 * s, y: 4.0 * s))
+            cg.addLine(to: CGPoint(x: 11.4 * s, y: 4.0 * s))
+            cg.move(to: CGPoint(x: 2.0 * s, y: 7.4 * s))
+            cg.addLine(to: CGPoint(x: 11.4 * s, y: 7.4 * s))
+            cg.move(to: CGPoint(x: 2.0 * s, y: 10.8 * s))
+            cg.addLine(to: CGPoint(x: 6.8 * s, y: 10.8 * s))
+            cg.strokePath()
+
+            cg.setLineWidth(1.25 * s)
+            cg.move(to: CGPoint(x: 8.8 * s, y: 13.6 * s))
+            cg.addLine(to: CGPoint(x: 9.3 * s, y: 11.4 * s))
+            cg.addLine(to: CGPoint(x: 13.1 * s, y: 7.6 * s))
+            cg.addLine(to: CGPoint(x: 14.6 * s, y: 9.1 * s))
+            cg.addLine(to: CGPoint(x: 10.8 * s, y: 12.9 * s))
+            cg.closePath()
+            cg.strokePath()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
     private static func strokeCanvas(
         size: CGFloat,
         color: Color,

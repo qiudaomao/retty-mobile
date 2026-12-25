@@ -328,6 +328,8 @@ object L10n {
         "update.check_failed" to "Failed to check for updates",
         "update.download_failed" to "Failed to download APK",
         "update.install_failed" to "Failed to launch installer",
+        "layout.phone_mode" to "Phone Mode",
+        "layout.tablet_mode" to "Tablet Mode",
     )
 
     private val zhHans: Map<String, String> = mapOf(
@@ -591,6 +593,8 @@ object L10n {
         "update.check_failed" to "检查更新失败",
         "update.download_failed" to "下载 APK 失败",
         "update.install_failed" to "启动安装程序失败",
+        "layout.phone_mode" to "手机模式",
+        "layout.tablet_mode" to "平板桌面模式",
     )
 
     private val ko: Map<String, String> = mapOf(
@@ -854,6 +858,8 @@ object L10n {
         "update.check_failed" to "업데이트 확인 실패",
         "update.download_failed" to "APK 다운로드 실패",
         "update.install_failed" to "설치 프로그램 실행 실패",
+        "layout.phone_mode" to "모바일 모드",
+        "layout.tablet_mode" to "태블릿 모드",
     )
 
     private val ja: Map<String, String> = mapOf(
@@ -1117,5 +1123,7 @@ object L10n {
         "update.check_failed" to "更新の確認に失敗しました",
         "update.download_failed" to "APK のダウンロードに失敗しました",
         "update.install_failed" to "インストーラーの起動に失敗しました",
+        "layout.phone_mode" to "モバイルモード",
+        "layout.tablet_mode" to "タブレットモード",
     )
 }

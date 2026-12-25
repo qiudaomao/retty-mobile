@@ -375,6 +375,28 @@ struct PhonePanePagerView: View {
         .toolbar {
             // Centered tappable [Process Icon + Comet/Breathing halo + superscript status dot] [Title / Subtitle]
             if #available(iOS 27.1, *) {
+                if vm.isWideScreen && vm.tabletPhoneMode {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            vm.sessionSwitcherOpen.toggle()
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                                .foregroundStyle(vm.sessionSwitcherOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                        }
+                        .accessibilityLabel(L10n.tr("switcher.title", lang: lang))
+                        .popover(isPresented: $vm.sessionSwitcherOpen, arrowEdge: .top) {
+                            TabletSessionSwitcherPopover(vm: vm, enterCompactPane: true)
+                                .frame(
+                                    idealWidth: vm.isWideScreen ? 380 : nil,
+                                    minHeight: vm.isWideScreen ? 460 : nil,
+                                    idealHeight: vm.isWideScreen ? 520 : nil
+                                )
+                                .frame(width: vm.isWideScreen ? 380 : nil, height: vm.isWideScreen ? 520 : nil)
+                        }
+                    }
+                    .axisBehavior(.horizontalOnly)
+                }
+
                 ToolbarItem(placement: .principal) {
                     paneHeaderPrincipal(
                         currentPane: currentPane,
@@ -402,6 +424,18 @@ struct PhonePanePagerView: View {
                         }
                     }
 
+                    if vm.isWideScreen && vm.tabletPhoneMode {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                vm.setTabletPhoneMode(false)
+                            }
+                        } label: {
+                            Image(systemName: "ipad.landscape")
+                                .foregroundStyle(Color(rgb: theme.accent))
+                        }
+                        .accessibilityLabel(L10n.tr("layout.tablet_mode", lang: lang))
+                    }
+
                     Button {
                         vm.searchOpen.toggle()
                         if !vm.searchOpen { vm.updateSearchQuery("") }
@@ -413,6 +447,28 @@ struct PhonePanePagerView: View {
                 }
                 .axisBehavior(.verticalPreferred)
             } else {
+                if vm.isWideScreen && vm.tabletPhoneMode {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            vm.sessionSwitcherOpen.toggle()
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(vm.sessionSwitcherOpen ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                        }
+                        .accessibilityLabel(L10n.tr("switcher.title", lang: lang))
+                        .popover(isPresented: $vm.sessionSwitcherOpen, arrowEdge: .top) {
+                            TabletSessionSwitcherPopover(vm: vm, enterCompactPane: true)
+                                .frame(
+                                    idealWidth: vm.isWideScreen ? 380 : nil,
+                                    minHeight: vm.isWideScreen ? 460 : nil,
+                                    idealHeight: vm.isWideScreen ? 520 : nil
+                                )
+                                .frame(width: vm.isWideScreen ? 380 : nil, height: vm.isWideScreen ? 520 : nil)
+                        }
+                    }
+                }
+
                 ToolbarItem(placement: .principal) {
                     paneHeaderPrincipal(
                         currentPane: currentPane,
@@ -440,6 +496,19 @@ struct PhonePanePagerView: View {
                         }
                     }
 
+                    if vm.isWideScreen && vm.tabletPhoneMode {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                vm.setTabletPhoneMode(false)
+                            }
+                        } label: {
+                            Image(systemName: "ipad.landscape")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Color(rgb: theme.accent))
+                        }
+                        .accessibilityLabel(L10n.tr("layout.tablet_mode", lang: lang))
+                    }
+
                     Button {
                         vm.searchOpen.toggle()
                         if !vm.searchOpen { vm.updateSearchQuery("") }
@@ -461,6 +530,7 @@ struct PhonePanePagerView: View {
         }
         .onDisappear {
             vm.searchOpen = false
+            vm.sessionSwitcherOpen = false
         }
         .onChange(of: panes.map(\.blockId)) { ids in
             if !ids.contains(currentBlockId) {
@@ -550,7 +620,7 @@ struct PhonePanePagerView: View {
                 }
             }
         }
-        .frame(maxWidth: 240)
+        .frame(maxWidth: vm.isWideScreen ? 640 : 240)
         .contentShape(Rectangle())
         .onTapGesture {
             vm.sessionPanesSheetOpen = true
@@ -1325,9 +1395,7 @@ struct TerminalInputFieldBar: View {
                         inputFocused = false
                         onCollapse(true)
                     } label: {
-                        Image(systemName: "character.textbox")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.white)
+                        RettyIcons.editNote(color: .white, size: 17)
                             .frame(width: 34, height: 30)
                             .background(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)

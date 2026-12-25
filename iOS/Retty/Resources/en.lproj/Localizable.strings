@@ -263,3 +263,5 @@
 "update.loading_releases" = "Loading recent releases…";
 "update.badge_latest" = "Latest";
 "common.refresh" = "Refresh";
+"layout.phone_mode" = "Phone Mode";
+"layout.tablet_mode" = "Tablet Mode";

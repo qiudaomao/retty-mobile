@@ -263,3 +263,5 @@
 "update.loading_releases" = "正在加载更新日志…";
 "update.badge_latest" = "最新";
 "common.refresh" = "刷新";
+"layout.phone_mode" = "手机模式";
+"layout.tablet_mode" = "平板桌面模式";
