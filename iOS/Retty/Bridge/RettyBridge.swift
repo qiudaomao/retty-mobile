@@ -187,6 +187,48 @@ final class RettyBridge {
         }
     }
 
+    /// Upload an attachment and suspend until remote upload + terminal paste have completed.
+    func attachFileAndWait(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        name: String,
+        data: Data
+    ) async throws {
+        guard !data.isEmpty else { return }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let errText: String? = hostId.withCString { cH in
+                    sessionId.withCString { cS in
+                        blockId.withCString { cB in
+                            name.withCString { cN in
+                                data.withUnsafeBytes { rawBuf in
+                                    guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else {
+                                        return nil
+                                    }
+                                    guard let rawErr = retty_attach_file_sync(cH, cS, cB, cN, base, data.count) else {
+                                        return nil
+                                    }
+                                    defer { retty_free_string(rawErr) }
+                                    return String(cString: rawErr)
+                                }
+                            }
+                        }
+                    }
+                }
+                if let errText, !errText.isEmpty {
+                    cont.resume(throwing: NSError(
+                        domain: "RettyAttach",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: errText]
+                    ))
+                } else {
+                    cont.resume(returning: ())
+                }
+            }
+        }
+    }
+
     func resizeTerminal(
         hostId: String,
         sessionId: String,

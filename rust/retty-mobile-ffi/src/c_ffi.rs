@@ -319,6 +319,34 @@ pub unsafe extern "C" fn retty_attach_file(
     }
 }
 
+/// Upload an attachment and block until remote upload + terminal paste finish.
+/// Returns NULL on success, or a heap-allocated UTF-8 error message (free with `retty_free_string`).
+#[no_mangle]
+pub unsafe extern "C" fn retty_attach_file_sync(
+    host_id: *const c_char,
+    session_id: *const c_char,
+    block_id: *const c_char,
+    name: *const c_char,
+    bytes_ptr: *const u8,
+    bytes_len: usize,
+) -> *mut c_char {
+    if bytes_ptr.is_null() || bytes_len == 0 {
+        return std::ptr::null_mut();
+    }
+    let h = cstr_to_string(host_id);
+    let s = cstr_to_string(session_id);
+    let b = cstr_to_string(block_id);
+    let n = cstr_to_string(name);
+    let bytes = std::slice::from_raw_parts(bytes_ptr, bytes_len).to_vec();
+    match MobileEngine::get() {
+        Some(e) => match e.attach_file_bytes_sync(&h, &s, &b, n, bytes) {
+            Ok(()) => std::ptr::null_mut(),
+            Err(err) => string_to_c(err),
+        },
+        None => string_to_c("Retty engine not initialized".to_string()),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn retty_resize_terminal(
     host_id: *const c_char,

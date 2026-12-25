@@ -306,6 +306,41 @@ pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nati
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nativeAttachFileSync(
+    mut env: JNIEnv,
+    _class: JClass,
+    host_id: JString,
+    session_id: JString,
+    block_id: JString,
+    name: JString,
+    data: JByteArray,
+) -> jstring {
+    let h = jstr(&mut env, host_id);
+    let s = jstr(&mut env, session_id);
+    let b = jstr(&mut env, block_id);
+    let n = jstr(&mut env, name);
+    let bytes = match env.convert_byte_array(data) {
+        Ok(v) => v,
+        Err(e) => {
+            return env
+                .new_string(format!("Failed to read attachment bytes: {e}"))
+                .map(|s| s.into_raw())
+                .unwrap_or(std::ptr::null_mut());
+        }
+    };
+    let msg = match MobileEngine::get() {
+        Some(e) => match e.attach_file_bytes_sync(&h, &s, &b, n, bytes) {
+            Ok(()) => String::new(),
+            Err(err) => err,
+        },
+        None => "Retty engine not initialized".to_string(),
+    };
+    env.new_string(msg)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_retty_mobile_nativebridge_RettyNativeBridge_nativeResizeTerminal(
     mut env: JNIEnv,
     _class: JClass,

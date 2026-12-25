@@ -1791,8 +1791,13 @@ impl MobileEngine {
                         .terminal_state(&host_id, &block_id)
                         .map(|s| s.bracketed_paste())
                         .unwrap_or(true);
+                    let paste_text = if text.starts_with(' ') {
+                        format!(" {trimmed}")
+                    } else {
+                        trimmed.to_string()
+                    };
                     let paste_payload =
-                        String::from_utf8_lossy(&encode_bracketed_paste(trimmed, bracketed))
+                        String::from_utf8_lossy(&encode_bracketed_paste(&paste_text, bracketed))
                             .into_owned();
                     self.backend.send(HostCommand::WriteBlock {
                         host_id: host_id.clone(),
@@ -2048,6 +2053,25 @@ impl MobileEngine {
             block_id: block_id.to_string(),
             items: vec![FileAttachment::Bytes { name, bytes }],
         });
+    }
+
+    pub fn attach_file_bytes_sync(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        block_id: &str,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        if bytes.is_empty() || host_id.is_empty() || session_id.is_empty() || block_id.is_empty() {
+            return Ok(());
+        }
+        self.backend.attach_files_blocking(
+            host_id.to_string(),
+            session_id.to_string(),
+            block_id.to_string(),
+            vec![FileAttachment::Bytes { name, bytes }],
+        )
     }
 
     pub fn resize_terminal(

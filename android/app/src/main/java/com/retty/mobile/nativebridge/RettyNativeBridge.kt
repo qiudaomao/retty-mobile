@@ -93,6 +93,7 @@ object RettyNativeBridge {
     )
     external fun nativeSendPaste(hostId: String, sessionId: String, blockId: String, text: String)
     external fun nativeAttachFile(hostId: String, sessionId: String, blockId: String, name: String, data: ByteArray)
+    external fun nativeAttachFileSync(hostId: String, sessionId: String, blockId: String, name: String, data: ByteArray): String
     external fun nativeResizeTerminal(
         hostId: String,
         sessionId: String,
@@ -272,6 +273,22 @@ object RettyNativeBridge {
         forceReload = forceReload,
         knownRev = null,
     ).mapCatching { it ?: error("Unexpected unchanged conversation response") }
+
+    suspend fun attachFileAndWait(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        name: String,
+        data: ByteArray,
+    ): Result<Unit> = runCatching {
+        if (data.isEmpty()) return@runCatching
+        val err = withContext(Dispatchers.IO) {
+            nativeAttachFileSync(hostId, sessionId, blockId, name, data)
+        }
+        if (err.isNotBlank()) {
+            error(err)
+        }
+    }
 
     suspend fun sendAgentChatPrompt(
         hostId: String,

@@ -74,6 +74,14 @@ void retty_attach_file(
     const uint8_t *bytes_ptr,
     size_t bytes_len
 );
+char *retty_attach_file_sync(
+    const char *host_id,
+    const char *session_id,
+    const char *block_id,
+    const char *name,
+    const uint8_t *bytes_ptr,
+    size_t bytes_len
+);
 void retty_resize_terminal(
     const char *host_id,
     const char *session_id,

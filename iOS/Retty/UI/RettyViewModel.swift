@@ -590,14 +590,13 @@ final class RettyViewModel: ObservableObject {
                         self.chatQueueUploadStatus[key] = isZh
                             ? "正在上传附件 \(idx + 1)/\(total): \(att.name)…"
                             : "Uploading \(idx + 1)/\(total): \(att.name)…"
-                        RettyBridge.shared.attachFile(
+                        try await RettyBridge.shared.attachFileAndWait(
                             hostId: hostId,
                             sessionId: sessionId,
                             blockId: blockId,
                             name: att.name,
                             data: att.data
                         )
-                        try? await Task.sleep(nanoseconds: 200_000_000)
                     }
                     try? await Task.sleep(nanoseconds: 450_000_000)
                     self.chatQueueUploadStatus.removeValue(forKey: key)

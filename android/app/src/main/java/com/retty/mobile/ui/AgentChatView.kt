@@ -902,16 +902,18 @@ fun AgentChatView(
                         } else {
                             "Uploading ${idx + 1}/$total: ${att.name}…"
                         }
-                        withContext(Dispatchers.IO) {
-                            RettyNativeBridge.nativeAttachFile(
-                                pane.hostId,
-                                pane.sessionId,
-                                pane.blockId,
-                                att.name,
-                                att.bytes,
-                            )
+                        val uploadRes = RettyNativeBridge.attachFileAndWait(
+                            pane.hostId,
+                            pane.sessionId,
+                            pane.blockId,
+                            att.name,
+                            att.bytes,
+                        )
+                        if (uploadRes.isFailure) {
+                            pendingPrompts.removeAll { it.text == text && it.attachmentNames.size == staged.size }
+                            onToast(uploadRes.exceptionOrNull()?.message ?: "Upload failed")
+                            return@launch
                         }
-                        delay(200L)
                     }
                     delay(450L)
                     uploadStatusText = null

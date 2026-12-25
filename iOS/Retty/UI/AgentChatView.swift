@@ -4,6 +4,263 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+// MARK: - Native UIKit Chat Composer (Reliable IME Flush & Clear)
+
+/// Imperative controller attached to the backing `UITextView` of the Agent Chat composer.
+/// Prevents the classic SwiftUI `TextField(..., axis: .vertical)` iOS bug where clearing
+/// `$draftText` while CJK IME (`markedTextRange`), autocorrect, or voice dictation is active
+/// leaves stale text stuck in the composer after a message is sent.
+private final class ChatComposerController: ObservableObject {
+    weak var textView: ComposerUITextView?
+    var isProgrammaticChange: Bool = false
+    var hasUserTypedSinceClear: Bool = true
+    private var clearSequence: UInt64 = 0
+
+    /// Finalize any uncommitted IME/dictation composition and return the exact visible text.
+    func flushAndReadText() -> String? {
+        guard let tv = textView else { return nil }
+        if tv.markedTextRange != nil {
+            tv.unmarkText()
+        }
+        return tv.text
+    }
+
+    /// Synchronously wipe both UIKit text storage and iOS keyboard IME/autocorrect state,
+    /// then guard against any deferred RunLoop IME echo without dropping new user keystrokes.
+    func forceClear(onEchoCleared: @escaping () -> Void) {
+        clearSequence &+= 1
+        let seq = clearSequence
+        hasUserTypedSinceClear = false
+        applyClearNow()
+
+        let verifyAndReClear: () -> Void = { [weak self] in
+            guard let self, self.clearSequence == seq, !self.hasUserTypedSinceClear else { return }
+            guard let tv = self.textView else { return }
+            if tv.markedTextRange != nil || !(tv.text ?? "").isEmpty {
+                self.applyClearNow()
+                onEchoCleared()
+            }
+        }
+        DispatchQueue.main.async(execute: verifyAndReClear)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: verifyAndReClear)
+    }
+
+    private func applyClearNow() {
+        guard let tv = textView else { return }
+        isProgrammaticChange = true
+        if tv.markedTextRange != nil {
+            tv.unmarkText()
+        }
+        tv.inputDelegate?.textWillChange(tv)
+        tv.text = ""
+        tv.selectedRange = NSRange(location: 0, length: 0)
+        tv.contentOffset = .zero
+        tv.inputDelegate?.textDidChange(tv)
+        tv.updatePlaceholderVisibility()
+        tv.invalidateIntrinsicContentSize()
+        isProgrammaticChange = false
+    }
+}
+
+private final class ComposerUITextView: UITextView {
+    let placeholderLabel = UILabel()
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        backgroundColor = .clear
+        font = .systemFont(ofSize: 15.5)
+        textContainerInset = UIEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        self.textContainer.lineFragmentPadding = 0
+        isScrollEnabled = false
+        alwaysBounceHorizontal = false
+        showsHorizontalScrollIndicator = false
+        adjustsFontForContentSizeCategory = false
+
+        placeholderLabel.font = font
+        placeholderLabel.numberOfLines = 1
+        placeholderLabel.lineBreakMode = .byTruncatingTail
+        placeholderLabel.isUserInteractionEnabled = false
+        addSubview(placeholderLabel)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updatePlaceholderVisibility() {
+        let hasText = !(text ?? "").isEmpty || markedTextRange != nil
+        placeholderLabel.isHidden = hasText
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let x = textContainerInset.left + textContainer.lineFragmentPadding
+        let y = textContainerInset.top
+        let w = max(0, bounds.width - x - textContainerInset.right - textContainer.lineFragmentPadding)
+        let h = ceil((font ?? .systemFont(ofSize: 15.5)).lineHeight)
+        placeholderLabel.frame = CGRect(x: x, y: y, width: w, height: h)
+    }
+}
+
+private struct ChatComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let controller: ChatComposerController
+    let placeholder: String
+    let textColor: UIColor
+    let placeholderColor: UIColor
+    let tintColor: UIColor
+    let keyboardAppearance: UIKeyboardAppearance
+    var maxLines: Int = 6
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> ComposerUITextView {
+        let tv = ComposerUITextView()
+        tv.delegate = context.coordinator
+        tv.text = text
+        tv.textColor = textColor
+        tv.tintColor = tintColor
+        tv.keyboardAppearance = keyboardAppearance
+        tv.placeholderLabel.text = placeholder
+        tv.placeholderLabel.textColor = placeholderColor
+        tv.updatePlaceholderVisibility()
+        controller.textView = tv
+        return tv
+    }
+
+    func updateUIView(_ uiView: ComposerUITextView, context: Context) {
+        context.coordinator.parent = self
+        controller.textView = uiView
+
+        if uiView.textColor != textColor {
+            uiView.textColor = textColor
+        }
+        if uiView.tintColor != tintColor {
+            uiView.tintColor = tintColor
+        }
+        if uiView.keyboardAppearance != keyboardAppearance {
+            uiView.keyboardAppearance = keyboardAppearance
+            if uiView.isFirstResponder {
+                uiView.reloadInputViews()
+            }
+        }
+        if uiView.placeholderLabel.text != placeholder {
+            uiView.placeholderLabel.text = placeholder
+        }
+        if uiView.placeholderLabel.textColor != placeholderColor {
+            uiView.placeholderLabel.textColor = placeholderColor
+        }
+
+        if uiView.text != text {
+            if text.isEmpty {
+                // Always honor explicit model clears even if an IME marked range was dangling.
+                context.coordinator.applyProgrammaticText("", to: uiView)
+            } else if uiView.markedTextRange == nil {
+                context.coordinator.applyProgrammaticText(text, to: uiView)
+            }
+        }
+        uiView.updatePlaceholderVisibility()
+
+        if isFocused && !uiView.isFirstResponder && uiView.window != nil {
+            DispatchQueue.main.async {
+                if self.isFocused && !uiView.isFirstResponder && uiView.window != nil {
+                    uiView.becomeFirstResponder()
+                }
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if !self.isFocused && uiView.isFirstResponder {
+                    uiView.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    @available(iOS 16.0, *)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerUITextView, context: Context) -> CGSize? {
+        let width = max(1, proposal.width ?? uiView.bounds.width)
+        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let lineHeight = (uiView.font ?? .systemFont(ofSize: 15.5)).lineHeight
+        let insets = uiView.textContainerInset
+        let minHeight: CGFloat = 34
+        let maxHeight = ceil(lineHeight * CGFloat(maxLines) + insets.top + insets.bottom)
+        let targetHeight = min(max(ceil(fitting.height), minHeight), maxHeight)
+        let shouldScroll = fitting.height > maxHeight + 1.0
+        if uiView.isScrollEnabled != shouldScroll {
+            uiView.isScrollEnabled = shouldScroll
+        }
+        return CGSize(width: width, height: targetHeight)
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ChatComposerTextView
+
+        init(parent: ChatComposerTextView) {
+            self.parent = parent
+        }
+
+        func applyProgrammaticText(_ newText: String, to tv: ComposerUITextView) {
+            parent.controller.isProgrammaticChange = true
+            if tv.markedTextRange != nil {
+                tv.unmarkText()
+            }
+            tv.inputDelegate?.textWillChange(tv)
+            tv.text = newText
+            let endLoc = (newText as NSString).length
+            tv.selectedRange = NSRange(location: endLoc, length: 0)
+            if newText.isEmpty {
+                tv.contentOffset = .zero
+            }
+            tv.inputDelegate?.textDidChange(tv)
+            tv.updatePlaceholderVisibility()
+            tv.invalidateIntrinsicContentSize()
+            parent.controller.isProgrammaticChange = false
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            if !parent.controller.isProgrammaticChange {
+                parent.controller.hasUserTypedSinceClear = true
+            }
+            return true
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard !parent.controller.isProgrammaticChange else { return }
+            if let tv = textView as? ComposerUITextView {
+                tv.updatePlaceholderVisibility()
+            }
+            let current = textView.text ?? ""
+            if parent.text != current {
+                parent.text = current
+            }
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused {
+                DispatchQueue.main.async {
+                    self.parent.isFocused = true
+                }
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                DispatchQueue.main.async {
+                    self.parent.isFocused = false
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Per-Pane Agent Chat State Controller
 
 /// Imperative controller bridged to the enclosing SwiftUI `UIScrollView` so we can:
@@ -867,7 +1124,8 @@ struct AgentChatView: View {
             wrappedValue: AgentChatStore.restoring(hostId: pane.hostId, blockId: pane.blockId)
         )
     }
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused: Bool = false
+    @StateObject private var composerController = ChatComposerController()
     @State private var photoPickerItem: PhotosPickerItem? = nil
     @State private var showPhotoPicker: Bool = false
     @State private var showFileImporter: Bool = false
@@ -886,6 +1144,7 @@ struct AgentChatView: View {
     @State private var liveActivityExpanded: Bool = false
     @State private var inlineVtCmdLabel: String? = nil
     @State private var pendingAttachments: [PendingChatAttachment] = []
+    @State private var loadingPhotoCount: Int = 0
     @State private var uploadStatusText: String? = nil
     @State private var hasClipboardImage: Bool = false
     @State private var usedPasteboardChangeCount: Int? = nil
@@ -1253,7 +1512,13 @@ struct AgentChatView: View {
         .onChange(of: photoPickerItem) { item in
             guard let item else { return }
             photoPickerItem = nil
+            loadingPhotoCount += 1
             Task {
+                defer {
+                    Task { @MainActor in
+                        loadingPhotoCount = max(0, loadingPhotoCount - 1)
+                    }
+                }
                 if let rawData = try? await item.loadTransferable(type: Data.self), !rawData.isEmpty {
                     let uiImg = UIImage(data: rawData)
                     // Normalize HEIC/unusual formats to JPEG/PNG so remote CLI agents always decode them
@@ -2319,7 +2584,7 @@ struct AgentChatView: View {
 
     private var chatComposerBar: some View {
         let trimmed = store.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canSend = (!trimmed.isEmpty || !pendingAttachments.isEmpty) && !store.isSending
+        let canSend = (!trimmed.isEmpty || !pendingAttachments.isEmpty) && !store.isSending && loadingPhotoCount == 0
         let usage = store.snapshot?.usage
         let modelCmd = activeAgentKey == "opencode" ? "/models" : "/model"
         let isZh = lang.resolvedCode == "zh-Hans"
@@ -2328,30 +2593,45 @@ struct AgentChatView: View {
         let modeText = usage?.modeLabel
 
         return VStack(alignment: .leading, spacing: 8) {
-                if !pendingAttachments.isEmpty {
+                if !pendingAttachments.isEmpty || loadingPhotoCount > 0 {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color(rgb: theme.online))
-                            .frame(width: 6, height: 6)
-                        Text(
-                            lang.resolvedCode == "zh-Hans"
-                                ? "已附加 \(pendingAttachments.count) 个附件 · 发送时上传"
-                                : "\(pendingAttachments.count) attached · uploads on send"
-                        )
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color(rgb: theme.textDim))
-                        Spacer(minLength: 0)
-                        Button {
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                pendingAttachments.removeAll()
-                            }
-                        } label: {
-                            Text(lang.resolvedCode == "zh-Hans" ? "清空" : "Clear")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color(rgb: theme.textFaint))
+                        if loadingPhotoCount > 0 {
+                            ProgressView()
+                                .scaleEffect(0.65)
+                                .frame(width: 12, height: 12)
+                            Text(
+                                lang.resolvedCode == "zh-Hans"
+                                    ? "正在处理图片…"
+                                    : "Preparing photo…"
+                            )
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.accent))
+                        } else {
+                            Circle()
+                                .fill(Color(rgb: theme.online))
+                                .frame(width: 6, height: 6)
+                            Text(
+                                lang.resolvedCode == "zh-Hans"
+                                    ? "已附加 \(pendingAttachments.count) 个附件 · 发送时上传"
+                                    : "\(pendingAttachments.count) attached · uploads on send"
+                            )
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color(rgb: theme.textDim))
                         }
-                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                        if !pendingAttachments.isEmpty {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    pendingAttachments.removeAll()
+                                }
+                            } label: {
+                                Text(lang.resolvedCode == "zh-Hans" ? "清空" : "Clear")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -2441,15 +2721,21 @@ struct AgentChatView: View {
                 .padding(.top, 2)
             }
 
-                // Top row inside composer card: full-width multiline input
-                TextField(composerPlaceholder, text: $store.draftText, axis: .vertical)
-                    .font(.system(size: 15.5))
-                    .foregroundStyle(Color(rgb: theme.text))
-                    .lineLimit(1...6)
-                    .focused($composerFocused)
-                    .frame(minHeight: 34, alignment: .topLeading)
-                    .padding(.top, 2)
-                    .padding(.horizontal, 4)
+                // Top row inside composer card: full-width multiline input (native UITextView for reliable CJK IME clear)
+                ChatComposerTextView(
+                    text: $store.draftText,
+                    isFocused: $composerFocused,
+                    controller: composerController,
+                    placeholder: composerPlaceholder,
+                    textColor: UIColor(rgb: theme.text),
+                    placeholderColor: UIColor(rgb: theme.textFaint),
+                    tintColor: UIColor(rgb: theme.accent),
+                    keyboardAppearance: theme.dark ? .dark : .light,
+                    maxLines: 6
+                )
+                .frame(minHeight: 34)
+                .padding(.top, 2)
+                .padding(.horizontal, 4)
 
                 // Bottom toolbar inside composer card:
                 // Left: + (attach/session), Inline VT, Mode pill; Right: Model, Thinking, Keyboard hide, Send/Stop
@@ -2963,8 +3249,7 @@ struct AgentChatView: View {
                             store.draftText = "\(cmd.command) "
                             composerFocused = true
                         } else {
-                            store.draftText = cmd.command
-                            submitPrompt()
+                            submitPrompt(overrideText: cmd.command)
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -3579,11 +3864,16 @@ struct AgentChatView: View {
         return String(raw.prefix(24))
     }
 
-    private func submitPrompt() {
-        let text = store.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func submitPrompt(overrideText: String? = nil) {
+        guard loadingPhotoCount == 0 else { return }
+        let rawText = overrideText ?? composerController.flushAndReadText() ?? store.draftText
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let staged = pendingAttachments
         guard (!text.isEmpty || !staged.isEmpty), !store.isSending else { return }
         store.draftText = ""
+        composerController.forceClear { [weak store] in
+            store?.draftText = ""
+        }
         pendingAttachments = []
         let slashInfo = staged.isEmpty ? AgentSlashCommand.classify(text) : nil
 
@@ -3668,16 +3958,16 @@ struct AgentChatView: View {
                         uploadStatusText = lang.resolvedCode == "zh-Hans"
                             ? "正在上传附件 \(idx + 1)/\(total): \(att.name)…"
                             : "Uploading \(idx + 1)/\(total): \(att.name)…"
-                        RettyBridge.shared.attachFile(
+                        try await RettyBridge.shared.attachFileAndWait(
                             hostId: pane.hostId,
                             sessionId: pane.sessionId,
                             blockId: pane.blockId,
                             name: att.name,
                             data: att.data
                         )
-                        try? await Task.sleep(nanoseconds: 200_000_000)
                     }
                     // Give the remote CLI agent time to ingest the pasted image path(s)
+                    // after upload & paste have genuinely completed.
                     try? await Task.sleep(nanoseconds: 450_000_000)
                     uploadStatusText = nil
                 }
@@ -3710,6 +4000,9 @@ struct AgentChatView: View {
                 )
             } catch {
                 uploadStatusText = nil
+                if !staged.isEmpty {
+                    store.pendingPrompts.removeAll { $0.text == text && $0.attachmentNames.count == staged.count }
+                }
                 onToast(error.localizedDescription)
             }
             uploadStatusText = nil

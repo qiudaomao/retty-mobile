@@ -237,6 +237,19 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     private var isInBackground: Boolean = false
     private var pendingNetworkReconnect: Boolean = false
     private var lastNetworkToastMs: Long = 0L
+    private var isCompactFormFactor: Boolean = (app.resources.configuration.smallestScreenWidthDp < 600)
+    private val pendingInstallGuideHostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val seededAgentHosts = mutableSetOf<String>()
+    private val knownPaneAgents = mutableMapOf<String, String>()
+    private val knownPaneStates = mutableMapOf<String, String?>()
+
+    private data class ChatQueueTarget(val hostId: String, val sessionId: String, val blockId: String)
+    private data class ChatQueueDispatchGate(val dispatchedAtMs: Long, val sawBusy: Boolean)
+
+    private val chatQueueTargets = mutableMapOf<String, ChatQueueTarget>()
+    private val chatQueueFlushJobs = mutableMapOf<String, Job>()
+    private val chatQueueFallbackJobs = mutableMapOf<String, Job>()
+    private val chatQueueDispatchState = mutableMapOf<String, ChatQueueDispatchGate>()
 
     private val _ui = MutableStateFlow(loadInitialUiState(app))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -285,8 +298,6 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         networkMonitor = null
         super.onCleared()
     }
-
-    private var isCompactFormFactor: Boolean = (app.resources.configuration.smallestScreenWidthDp < 600)
 
     private fun formFactorPrefix(): String = if (isCompactFormFactor) "phone" else "tablet"
     private fun verticalTabsPrefKey(): String = "${formFactorPrefix()}_$KEY_VERTICAL_TABS"
@@ -512,8 +523,6 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val pendingInstallGuideHostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-
     /**
      * Breathing yellow indicator with an 8-second grace window before surfacing red error state.
      */
@@ -591,14 +600,6 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
     fun showToast(msg: String) = _ui.update { it.copy(toastMessage = msg) }
 
     // ─── Persistent Per-Pane Agent Chat Queues (Survive Tab/Session/Mode Switches) ───
-    private data class ChatQueueTarget(val hostId: String, val sessionId: String, val blockId: String)
-    private data class ChatQueueDispatchGate(val dispatchedAtMs: Long, val sawBusy: Boolean)
-
-    private val chatQueueTargets = mutableMapOf<String, ChatQueueTarget>()
-    private val chatQueueFlushJobs = mutableMapOf<String, Job>()
-    private val chatQueueFallbackJobs = mutableMapOf<String, Job>()
-    private val chatQueueDispatchState = mutableMapOf<String, ChatQueueDispatchGate>()
-
     private fun chatQueueKey(hostId: String, blockId: String): String = "$hostId:$blockId"
 
     internal fun enqueueChatMessage(
@@ -730,10 +731,8 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                             "Uploading ${idx + 1}/$total: ${att.name}…"
                         }
                         _ui.update { it.copy(chatQueueUploadStatus = it.chatQueueUploadStatus + (key to msg)) }
-                        withContext(Dispatchers.IO) {
-                            RettyNativeBridge.nativeAttachFile(hostId, sessionId, blockId, att.name, att.bytes)
-                        }
-                        delay(200L)
+                        RettyNativeBridge.attachFileAndWait(hostId, sessionId, blockId, att.name, att.bytes)
+                            .getOrThrow()
                     }
                     delay(450L)
                     _ui.update { it.copy(chatQueueUploadStatus = it.chatQueueUploadStatus - key) }
@@ -948,10 +947,6 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean(KEY_AGENT_NOTIFICATIONS, enabled).apply()
         _ui.update { it.copy(agentNotifications = enabled) }
     }
-
-    private val seededAgentHosts = mutableSetOf<String>()
-    private val knownPaneAgents = mutableMapOf<String, String>()
-    private val knownPaneStates = mutableMapOf<String, String?>()
 
     private fun reconcileAutoSwitchAgentChat(hosts: List<HostState>) {
         val curUi = _ui.value
