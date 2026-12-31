@@ -794,6 +794,50 @@ extension RettyBridge {
         return try? JSONDecoder().decode(AgentUsageSummary.self, from: data)
     }
 
+    func fetchAgentModels(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKind: String? = nil,
+        forceRefresh: Bool = false
+    ) async throws -> AgentModelCatalog {
+        var payload: [String: Any] = [
+            "type": "agent_chat_list_models",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+            "force_refresh": forceRefresh,
+        ]
+        if let agentKind, !agentKind.isEmpty { payload["agent_kind"] = agentKind }
+        let jsonStr = try await dispatchAsync(payload)
+        guard let data = jsonStr.data(using: .utf8) else {
+            throw AgentChatBridgeError.message("Empty model catalog response")
+        }
+        return try JSONDecoder().decode(AgentModelCatalog.self, from: data)
+    }
+
+    func switchAgentModel(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKind: String? = nil,
+        modelId: String? = nil,
+        modelLabel: String? = nil,
+        effort: String? = nil
+    ) async throws {
+        var payload: [String: Any] = [
+            "type": "agent_chat_switch_model",
+            "host_id": hostId,
+            "session_id": sessionId,
+            "block_id": blockId,
+        ]
+        if let agentKind, !agentKind.isEmpty { payload["agent_kind"] = agentKind }
+        if let modelId, !modelId.isEmpty { payload["model_id"] = modelId }
+        if let modelLabel, !modelLabel.isEmpty { payload["model_label"] = modelLabel }
+        if let effort, !effort.isEmpty { payload["effort"] = effort }
+        _ = try await dispatchAsync(payload)
+    }
+
     func fetchAgentThumbnail(
         hostId: String,
         blockId: String,
@@ -814,5 +858,72 @@ extension RettyBridge {
             return nil
         }
         return UIImage(data: imgData)
+    }
+}
+
+struct AgentModelEffortVariant: Codable, Equatable, Identifiable {
+    let label: String
+    let effort: String
+    let modelId: String?
+
+    var id: String { "\(effort):\(modelId ?? "")" }
+
+    enum CodingKeys: String, CodingKey {
+        case label
+        case effort
+        case modelId = "model_id"
+    }
+}
+
+struct AgentModelOption: Codable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let group: String?
+    let description: String?
+    let effortVariants: [AgentModelEffortVariant]
+    let defaultEffort: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case group
+        case description
+        case effortVariants = "effort_variants"
+        case defaultEffort = "default_effort"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        group = try c.decodeIfPresent(String.self, forKey: .group)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        effortVariants = try c.decodeIfPresent([AgentModelEffortVariant].self, forKey: .effortVariants) ?? []
+        defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+    }
+}
+
+struct AgentModelCatalog: Codable, Equatable {
+    let agent: String
+    let supportsDirectSwitch: Bool
+    let currentModel: String?
+    let models: [AgentModelOption]
+    let effortOptions: [AgentModelEffortVariant]
+
+    enum CodingKeys: String, CodingKey {
+        case agent
+        case supportsDirectSwitch = "supports_direct_switch"
+        case currentModel = "current_model"
+        case models
+        case effortOptions = "effort_options"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try c.decodeIfPresent(String.self, forKey: .agent) ?? "unknown"
+        supportsDirectSwitch = try c.decodeIfPresent(Bool.self, forKey: .supportsDirectSwitch) ?? true
+        currentModel = try c.decodeIfPresent(String.self, forKey: .currentModel)
+        models = try c.decodeIfPresent([AgentModelOption].self, forKey: .models) ?? []
+        effortOptions = try c.decodeIfPresent([AgentModelEffortVariant].self, forKey: .effortOptions) ?? []
     }
 }

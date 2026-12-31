@@ -1151,6 +1151,10 @@ struct AgentChatView: View {
     @State private var workspaceFiles: [String] = []
     @State private var workspaceFilesCwd: String? = nil
     @State private var workspaceFilesLoading: Bool = false
+    @State private var showModelPicker: Bool = false
+    @State private var modelCatalog: AgentModelCatalog? = nil
+    @State private var modelCatalogLoading: Bool = false
+    @State private var modelCatalogError: String? = nil
 
     private var paneQueueKey: String {
         vm.agentChatKey(hostId: pane.hostId, blockId: pane.blockId)
@@ -1510,6 +1514,39 @@ struct AgentChatView: View {
                     onToast(L10n.tr("pane.copied", lang: lang))
                 }
             )
+        }
+        .sheet(isPresented: $showModelPicker) {
+            let modelCmd = activeAgentKey == "opencode" ? "/models" : "/model"
+            let rawActiveModel = store.snapshot?.usage?.model
+                ?? store.snapshot?.model
+                ?? modelCatalog?.currentModel
+                ?? ""
+            let rawActiveEffort = store.snapshot?.usage?.thinkingLevel ?? ""
+            ModelPickerSheet(
+                catalog: modelCatalog,
+                isLoading: modelCatalogLoading,
+                errorMessage: modelCatalogError,
+                activeAgentKey: activeAgentKey,
+                activeModelRaw: rawActiveModel,
+                activeEffortRaw: rawActiveEffort,
+                theme: theme,
+                lang: lang,
+                onSelect: { modelId, modelLabel, effort in
+                    showModelPicker = false
+                    switchModelGraphically(modelId: modelId, modelLabel: modelLabel, effort: effort)
+                },
+                onRefresh: {
+                    loadModelCatalog(force: true)
+                },
+                onOpenTerminalPicker: {
+                    showModelPicker = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        openInteractiveSlash(modelCmd)
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoPickerItem, matching: .images)
         .onChange(of: photoPickerItem) { item in
@@ -2591,7 +2628,6 @@ struct AgentChatView: View {
         let trimmed = store.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let canSend = (!trimmed.isEmpty || !pendingAttachments.isEmpty) && !store.isSending && loadingPhotoCount == 0
         let usage = store.snapshot?.usage
-        let modelCmd = activeAgentKey == "opencode" ? "/models" : "/model"
         let isZh = lang.resolvedCode == "zh-Hans"
         let modelText = (usage?.model ?? store.snapshot?.model).map { formatShortModel($0) }
         let thinkingText = usage?.thinkingLevel
@@ -2912,7 +2948,7 @@ struct AgentChatView: View {
 
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            openInteractiveSlash(modelCmd)
+                            openModelPicker()
                         } label: {
                             HStack(spacing: 3) {
                                 Text(modelText ?? (isZh ? "模型" : "Model"))
@@ -2938,28 +2974,84 @@ struct AgentChatView: View {
                     )
 
                     // Thinking / Effort level pill
-                    if activeAgentKey == "claude" || activeAgentKey == "hermes" {
+                    if ["agy", "claude", "hermes", "codex"].contains(activeAgentKey) {
                         let isHermes = activeAgentKey == "hermes"
+                        let rawActiveModel = usage?.model ?? store.snapshot?.model ?? ""
+                        let effortVariants: [AgentModelEffortVariant] = {
+                            if let cat = modelCatalog, cat.agent == activeAgentKey {
+                                if let matched = cat.models.first(where: { !$0.effortVariants.isEmpty && iosModelMatchesActive($0, activeRaw: rawActiveModel) }) {
+                                    return matched.effortVariants
+                                }
+                                if !cat.effortOptions.isEmpty {
+                                    return cat.effortOptions
+                                }
+                            }
+                            switch activeAgentKey {
+                            case "hermes":
+                                return [
+                                    AgentModelEffortVariant(label: "Off", effort: "none", modelId: nil),
+                                    AgentModelEffortVariant(label: "Low", effort: "low", modelId: nil),
+                                    AgentModelEffortVariant(label: "Medium", effort: "medium", modelId: nil),
+                                    AgentModelEffortVariant(label: "High", effort: "high", modelId: nil),
+                                    AgentModelEffortVariant(label: "XHigh", effort: "xhigh", modelId: nil),
+                                    AgentModelEffortVariant(label: "Max", effort: "max", modelId: nil),
+                                ]
+                            case "agy":
+                                return [
+                                    AgentModelEffortVariant(label: "Low", effort: "low", modelId: nil),
+                                    AgentModelEffortVariant(label: "Medium", effort: "medium", modelId: nil),
+                                    AgentModelEffortVariant(label: "High", effort: "high", modelId: nil),
+                                    AgentModelEffortVariant(label: "XHigh", effort: "xhigh", modelId: nil),
+                                ]
+                            case "codex":
+                                return [
+                                    AgentModelEffortVariant(label: "Low", effort: "low", modelId: nil),
+                                    AgentModelEffortVariant(label: "Medium", effort: "medium", modelId: nil),
+                                    AgentModelEffortVariant(label: "High", effort: "high", modelId: nil),
+                                    AgentModelEffortVariant(label: "XHigh", effort: "xhigh", modelId: nil),
+                                    AgentModelEffortVariant(label: "Max", effort: "max", modelId: nil),
+                                ]
+                            default:
+                                return [
+                                    AgentModelEffortVariant(label: "Low", effort: "low", modelId: nil),
+                                    AgentModelEffortVariant(label: "Medium", effort: "medium", modelId: nil),
+                                    AgentModelEffortVariant(label: "High", effort: "high", modelId: nil),
+                                    AgentModelEffortVariant(label: "Max", effort: "max", modelId: nil),
+                                ]
+                            }
+                        }()
                         Menu {
-                            if isHermes {
-                                Button(isZh ? "关闭 (Off)" : "Off") { sendDirectEffort("none") }
+                            ForEach(effortVariants) { ev in
+                                Button {
+                                    if let mid = ev.modelId {
+                                        switchModelGraphically(modelId: mid, modelLabel: nil, effort: nil)
+                                    } else {
+                                        sendDirectEffort(ev.effort)
+                                    }
+                                } label: {
+                                    let lbl = iosLocalizedEffortLabel(effort: ev.effort, fallback: ev.label, isZh: isZh)
+                                    if let cur = thinkingText, cur.caseInsensitiveCompare(ev.label) == .orderedSame {
+                                        Label(lbl, systemImage: "checkmark")
+                                    } else {
+                                        Text(lbl)
+                                    }
+                                }
                             }
-                            Button(isZh ? "低 (Low)" : "Low") { sendDirectEffort("low") }
-                            Button(isZh ? "中 (Medium)" : "Medium") { sendDirectEffort("medium") }
-                            Button(isZh ? "高 (High)" : "High") { sendDirectEffort("high") }
-                            if isHermes {
-                                Button(isZh ? "极高 (XHigh)" : "XHigh") { sendDirectEffort("xhigh") }
-                            }
-                            Button(isZh ? "最高 (Max)" : "Max") { sendDirectEffort("max") }
                             Divider()
-                            if !isHermes {
+                            if activeAgentKey == "claude" || activeAgentKey == "agy" {
                                 Button(isZh ? "切换模式 (⇧Tab)" : "Cycle Mode (⇧Tab)") {
                                     sendQuickInput("shift_tab")
                                     store.triggerBurstPolling(seconds: 4)
                                 }
                             }
-                            Button(isHermes ? (isZh ? "打开 /reasoning…" : "Open /reasoning…") : (isZh ? "打开 /effort 选择器…" : "Open /effort picker…")) {
-                                openInteractiveSlash(isHermes ? "/reasoning" : "/effort")
+                            Button(
+                                isHermes
+                                    ? (isZh ? "在终端中打开 /reasoning…" : "Open /reasoning in terminal…")
+                                    : activeAgentKey == "codex"
+                                        ? (isZh ? "在终端中打开 /model…" : "Open /model in terminal…")
+                                        : (isZh ? "在终端中打开 /effort…" : "Open /effort in terminal…")
+                            ) {
+                                openInteractiveSlash(isHermes ? "/reasoning" : (activeAgentKey == "codex" ? "/model" : "/effort"))
                             }
                         } label: {
                             thinkingPillLabel(thinkingText, isZh: isZh)
@@ -2971,7 +3063,7 @@ struct AgentChatView: View {
                                 sendQuickInput("shift_tab")
                                 store.triggerBurstPolling(seconds: 4)
                             } else {
-                                openInteractiveSlash(modelCmd)
+                                openModelPicker()
                             }
                         } label: {
                             thinkingPillLabel(thinkingText, isZh: isZh)
@@ -3637,16 +3729,71 @@ struct AgentChatView: View {
         }
     }
 
-    private func sendDirectEffort(_ level: String) {
-        store.triggerBurstPolling(seconds: 5)
+    private func openModelPicker() {
+        composerFocused = false
+        showModelPicker = true
+        let needsFetch = modelCatalog == nil
+            || modelCatalog?.agent != activeAgentKey
+            || (modelCatalog?.models.isEmpty ?? true)
+        if needsFetch && !modelCatalogLoading {
+            loadModelCatalog(force: false)
+        }
+    }
+
+    private func loadModelCatalog(force: Bool) {
+        modelCatalogLoading = true
+        modelCatalogError = nil
+        let agentKey = activeAgentKey
         Task {
-            try? await RettyBridge.shared.sendAgentChatPrompt(
+            do {
+                let cat = try await RettyBridge.shared.fetchAgentModels(
+                    hostId: pane.hostId,
+                    sessionId: pane.sessionId,
+                    blockId: pane.blockId,
+                    agentKind: agentKey,
+                    forceRefresh: force
+                )
+                await MainActor.run {
+                    modelCatalog = cat
+                    modelCatalogLoading = false
+                    modelCatalogError = nil
+                }
+            } catch {
+                await MainActor.run {
+                    modelCatalogLoading = false
+                    modelCatalogError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func switchModelGraphically(modelId: String?, modelLabel: String?, effort: String?) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        store.triggerBurstPolling(seconds: 7)
+        let agentKey = activeAgentKey
+        Task {
+            try? await RettyBridge.shared.switchAgentModel(
                 hostId: pane.hostId,
                 sessionId: pane.sessionId,
                 blockId: pane.blockId,
-                text: activeAgentKey == "hermes" ? "/reasoning \(level)" : "/effort \(level)"
+                agentKind: agentKey,
+                modelId: modelId,
+                modelLabel: modelLabel,
+                effort: effort
+            )
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            await store.refresh(
+                hostId: pane.hostId,
+                blockId: pane.blockId,
+                agentHint: blockMeta?.agentChatKind,
+                forceReload: false,
+                initial: false
             )
         }
+    }
+
+    private func sendDirectEffort(_ level: String) {
+        switchModelGraphically(modelId: nil, modelLabel: nil, effort: level)
     }
 
     @ViewBuilder
@@ -6085,5 +6232,305 @@ struct TerminalAgentUsageHeaderPill: View {
         } catch {
             TerminalAgentUsageCache.shared.clearSession(hostId: hostId, blockId: blockId)
         }
+    }
+}
+
+private func iosLocalizedEffortLabel(effort: String, fallback: String, isZh: Bool) -> String {
+    guard isZh else { return fallback }
+    switch effort.lowercased() {
+    case "none": return "关闭 (Off)"
+    case "minimal": return "极低 (Minimal)"
+    case "low": return "低 (Low)"
+    case "medium": return "中 (Medium)"
+    case "high": return "高 (High)"
+    case "xhigh": return "极高 (XHigh)"
+    case "max": return "最高 (Max)"
+    case "ultra": return "极限 (Ultra)"
+    default: return fallback
+    }
+}
+
+private func iosModelMatchesActive(_ opt: AgentModelOption, activeRaw: String) -> Bool {
+    let active = activeRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !active.isEmpty else { return false }
+    let aLow = active.lowercased()
+    let idLow = opt.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let lblLow = opt.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if aLow == idLow || aLow == lblLow { return true }
+    if opt.effortVariants.contains(where: { ($0.modelId ?? "").caseInsensitiveCompare(active) == .orderedSame }) {
+        return true
+    }
+    let aBase = aLow.split(separator: "(").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? aLow
+    if !aBase.isEmpty && aBase == lblLow { return true }
+    let aShort = formatShortModelShared(active).lowercased()
+    let lblShort = formatShortModelShared(opt.label).lowercased()
+    let idShort = formatShortModelShared(opt.id).lowercased()
+    return !aShort.isEmpty && (aShort == lblShort || aShort == idShort)
+}
+
+private struct ModelPickerSheet: View {
+    let catalog: AgentModelCatalog?
+    let isLoading: Bool
+    let errorMessage: String?
+    let activeAgentKey: String
+    let activeModelRaw: String
+    let activeEffortRaw: String
+    let theme: ThemePalette
+    let lang: AppLanguage
+    let onSelect: (String?, String?, String?) -> Void
+    let onRefresh: () -> Void
+    let onOpenTerminalPicker: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText: String = ""
+
+    private var isZh: Bool { lang.resolvedCode == "zh-Hans" }
+
+    private var filteredModels: [AgentModelOption] {
+        let all = catalog?.models ?? []
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.filter { opt in
+            opt.label.lowercased().contains(q)
+                || opt.id.lowercased().contains(q)
+                || (opt.group?.lowercased().contains(q) ?? false)
+                || (opt.description?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var groupedSections: [(title: String, items: [AgentModelOption])] {
+        var order: [String] = []
+        var map: [String: [AgentModelOption]] = [:]
+        for opt in filteredModels {
+            let key = opt.group ?? ""
+            if map[key] == nil {
+                order.append(key)
+                map[key] = []
+            }
+            map[key]?.append(opt)
+        }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if (catalog?.models.count ?? 0) > 8 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                        TextField(isZh ? "筛选模型…" : "Filter models…", text: $searchText)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color(rgb: theme.text))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Color(rgb: theme.textFaint))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(rgb: theme.paneHeaderBg))
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        if isLoading && filteredModels.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(isZh ? "正在获取可用模型…" : "Fetching available models…")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Color(rgb: theme.textDim))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 28)
+                        } else if filteredModels.isEmpty {
+                            Text(
+                                errorMessage
+                                    ?? (isZh ? "未发现可用模型" : "No available models found")
+                            )
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
+                        } else {
+                            ForEach(Array(groupedSections.enumerated()), id: \.offset) { _, section in
+                                if !section.title.isEmpty {
+                                    Text(section.title)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Color(rgb: theme.textFaint))
+                                        .padding(.horizontal, 6)
+                                        .padding(.top, 8)
+                                        .padding(.bottom, 2)
+                                }
+                                ForEach(section.items) { opt in
+                                    modelRow(opt)
+                                }
+                            }
+                        }
+
+                        Divider()
+                            .padding(.vertical, 8)
+
+                        Button {
+                            onOpenTerminalPicker()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 12))
+                                Text(
+                                    activeAgentKey == "opencode"
+                                        ? (isZh ? "在终端中打开 /models…" : "Open /models in terminal…")
+                                        : (isZh ? "在终端中打开 /model…" : "Open /model in terminal…")
+                                )
+                                .font(.system(size: 13))
+                                Spacer()
+                            }
+                            .foregroundStyle(Color(rgb: theme.textFaint))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+            }
+            .background(Color(rgb: theme.paneBg).ignoresSafeArea())
+            .navigationTitle(isZh ? "切换模型" : "Switch Model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        onRefresh()
+                    } label: {
+                        if isLoading {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isZh ? "关闭" : "Done") {
+                        dismiss()
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func modelRow(_ opt: AgentModelOption) -> some View {
+        let isCur = iosModelMatchesActive(opt, activeRaw: activeModelRaw)
+        let defaultVariant: AgentModelEffortVariant? = {
+            guard !opt.effortVariants.isEmpty else { return nil }
+            if !activeEffortRaw.isEmpty,
+               let match = opt.effortVariants.first(where: { $0.label.caseInsensitiveCompare(activeEffortRaw) == .orderedSame }) {
+                return match
+            }
+            if let defEff = opt.defaultEffort,
+               let match = opt.effortVariants.first(where: { $0.effort.caseInsensitiveCompare(defEff) == .orderedSame }) {
+                return match
+            }
+            return opt.effortVariants.first
+        }()
+
+        VStack(alignment: .leading, spacing: 7) {
+            Button {
+                let targetId = defaultVariant?.modelId ?? opt.id
+                let targetEffort = activeAgentKey == "codex" ? defaultVariant?.effort : nil
+                onSelect(targetId, opt.label, targetEffort)
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(opt.label)
+                            .font(.system(size: 14, weight: isCur ? .semibold : .medium))
+                            .foregroundStyle(isCur ? Color(rgb: theme.accent) : Color(rgb: theme.text))
+                            .lineLimit(1)
+                        if let desc = opt.description, !desc.isEmpty {
+                            Text(desc)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(rgb: theme.textFaint))
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    if isCur {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(rgb: theme.accent))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !opt.effortVariants.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(opt.effortVariants) { ev in
+                            let evActive = isCur
+                                && !activeEffortRaw.isEmpty
+                                && ev.label.caseInsensitiveCompare(activeEffortRaw) == .orderedSame
+                            Button {
+                                let mid = ev.modelId ?? opt.id
+                                let eff = ev.modelId == nil ? ev.effort : nil
+                                onSelect(mid, opt.label, eff)
+                            } label: {
+                                Text(ev.label)
+                                    .font(.system(size: 11.5, weight: evActive ? .semibold : .medium))
+                                    .foregroundStyle(evActive ? Color.white : Color(rgb: theme.textDim))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(
+                                                evActive
+                                                    ? Color(rgb: theme.accent)
+                                                    : (theme.dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06))
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(
+                    isCur
+                        ? Color(rgb: theme.accent).opacity(theme.dark ? 0.16 : 0.10)
+                        : Color(rgb: theme.paneHeaderBg)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(
+                    isCur ? Color(rgb: theme.accent).opacity(0.45) : Color(rgb: theme.borderSubtle),
+                    lineWidth: 0.7
+                )
+        )
     }
 }

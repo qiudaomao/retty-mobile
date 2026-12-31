@@ -140,6 +140,9 @@ import androidx.compose.ui.unit.sp
 import com.retty.mobile.model.AgentApprovalOption
 import com.retty.mobile.model.AgentConversationSnapshot
 import com.retty.mobile.model.AgentImageRef
+import com.retty.mobile.model.AgentModelCatalog
+import com.retty.mobile.model.AgentModelEffortVariant
+import com.retty.mobile.model.AgentModelOption
 import com.retty.mobile.model.AgentSessionCandidate
 import com.retty.mobile.model.AgentSlashCommand
 import com.retty.mobile.model.AgentTaskItem
@@ -329,6 +332,7 @@ fun AgentChatView(
     var burstUntilMs by remember(paneKey) { mutableLongStateOf(0L) }
     var didAutoExpandTurnId by remember(paneKey) { mutableStateOf<String?>(null) }
     var inspectedGroup by remember(paneKey) { mutableStateOf<TimelineBlock.StepGroup?>(null) }
+    var modelPickerOpen by remember(paneKey) { mutableStateOf(false) }
     var sessionMenuExpanded by remember(paneKey) { mutableStateOf(false) }
     var attachMenuExpanded by remember(paneKey) { mutableStateOf(false) }
     var tasksExpandedOverride by remember(paneKey) { mutableStateOf<Boolean?>(null) }
@@ -371,6 +375,49 @@ fun AgentChatView(
         }
     }
     val agentKindHint = blockMeta?.agentChatKind
+    val sheetAgentKey = snapshot?.agent ?: agentKindHint ?: "claude"
+    var modelCatalog by remember(pane.hostId, sheetAgentKey) { mutableStateOf<AgentModelCatalog?>(null) }
+    var modelCatalogLoading by remember(pane.hostId, sheetAgentKey) { mutableStateOf(false) }
+    var modelCatalogError by remember(pane.hostId, sheetAgentKey) { mutableStateOf<String?>(null) }
+
+    fun loadModelCatalog(force: Boolean) {
+        modelCatalogLoading = true
+        modelCatalogError = null
+        val agentKey = sheetAgentKey
+        scope.launch {
+            val res = RettyNativeBridge.fetchAgentModels(
+                hostId = pane.hostId,
+                sessionId = pane.sessionId,
+                blockId = pane.blockId,
+                agentKind = agentKey,
+                forceRefresh = force,
+            )
+            modelCatalogLoading = false
+            res.onSuccess { cat ->
+                modelCatalog = cat
+                modelCatalogError = null
+            }.onFailure { err ->
+                modelCatalogError = err.message ?: "Failed to load models"
+            }
+        }
+    }
+
+    fun switchModelGraphically(modelId: String?, modelLabel: String?, effort: String?) {
+        modelPickerOpen = false
+        burstUntilMs = System.currentTimeMillis() + 7_000L
+        val agentKey = sheetAgentKey
+        scope.launch {
+            RettyNativeBridge.switchAgentModel(
+                hostId = pane.hostId,
+                sessionId = pane.sessionId,
+                blockId = pane.blockId,
+                agentKind = agentKey,
+                modelId = modelId,
+                modelLabel = modelLabel,
+                effort = effort,
+            )
+        }
+    }
 
     val activeAgentName = remember(snapshot?.agent, agentKindHint, lang) {
         snapshot?.agentDisplayName ?: when (agentKindHint) {
@@ -2084,11 +2131,22 @@ fun AgentChatView(
         val composerShape = RoundedCornerShape(18.dp)
         val usageSummary = snapshot?.usage
         val isZh = lang.resolvedCode == "zh-Hans"
-        val modelCmd = if (activeAgentKey == "opencode") "/models" else "/model"
         val modelText = (usageSummary?.model ?: snapshot?.model)?.let { formatShortModelNameKt(it) }
         val thinkingText = usageSummary?.thinkingLevel
         val modeText = usageSummary?.modeLabel
         var effortMenuExpanded by remember { mutableStateOf(false) }
+
+        fun openModelPicker() {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            modelPickerOpen = true
+            val needsFetch = modelCatalog == null ||
+                modelCatalog?.agent != activeAgentKey ||
+                modelCatalog?.models.isNullOrEmpty()
+            if (needsFetch && !modelCatalogLoading) {
+                loadModelCatalog(force = false)
+            }
+        }
 
         fun openInteractiveSlash(cmd: String) {
             inlineVtOpen = true
@@ -2544,7 +2602,7 @@ fun AgentChatView(
 
                     Row(
                         modifier = Modifier
-                            .clickable { openInteractiveSlash(modelCmd) }
+                            .clickable { openModelPicker() }
                             .padding(
                                 start = if (modelCtxPct != null) 2.dp else 6.dp,
                                 end = 6.dp,
@@ -2597,50 +2655,101 @@ fun AgentChatView(
                                         burstUntilMs = System.currentTimeMillis() + 5_000L
                                         sendQuickInput("shift_tab")
                                     }
-                                    "claude", "hermes" -> effortMenuExpanded = true
-                                    else -> openInteractiveSlash(modelCmd)
+                                    "agy", "claude", "hermes", "codex" -> {
+                                        effortMenuExpanded = true
+                                        if ((activeAgentKey == "agy" || activeAgentKey == "codex") &&
+                                            modelCatalog == null && !modelCatalogLoading
+                                        ) {
+                                            loadModelCatalog(force = false)
+                                        }
+                                    }
+                                    else -> openModelPicker()
                                 }
                             }
                             .padding(horizontal = 6.dp, vertical = 3.5.dp),
                     )
                     val isHermes = activeAgentKey == "hermes"
+                    val rawActiveModel = usageSummary?.model ?: snapshot?.model ?: ""
+                    val effortVariants: List<AgentModelEffortVariant> = remember(modelCatalog, activeAgentKey, rawActiveModel) {
+                        val cat = modelCatalog?.takeIf { it.agent == activeAgentKey }
+                        val matched = cat?.models?.firstOrNull {
+                            it.effortVariants.isNotEmpty() && androidModelMatchesActive(it, rawActiveModel)
+                        }
+                        when {
+                            matched != null -> matched.effortVariants
+                            !cat?.effortOptions.isNullOrEmpty() -> cat!!.effortOptions
+                            activeAgentKey == "hermes" -> listOf(
+                                AgentModelEffortVariant("Off", "none", null),
+                                AgentModelEffortVariant("Low", "low", null),
+                                AgentModelEffortVariant("Medium", "medium", null),
+                                AgentModelEffortVariant("High", "high", null),
+                                AgentModelEffortVariant("XHigh", "xhigh", null),
+                                AgentModelEffortVariant("Max", "max", null),
+                            )
+                            activeAgentKey == "agy" -> listOf(
+                                AgentModelEffortVariant("Low", "low", null),
+                                AgentModelEffortVariant("Medium", "medium", null),
+                                AgentModelEffortVariant("High", "high", null),
+                                AgentModelEffortVariant("XHigh", "xhigh", null),
+                            )
+                            activeAgentKey == "codex" -> listOf(
+                                AgentModelEffortVariant("Low", "low", null),
+                                AgentModelEffortVariant("Medium", "medium", null),
+                                AgentModelEffortVariant("High", "high", null),
+                                AgentModelEffortVariant("XHigh", "xhigh", null),
+                                AgentModelEffortVariant("Max", "max", null),
+                            )
+                            else -> listOf(
+                                AgentModelEffortVariant("Low", "low", null),
+                                AgentModelEffortVariant("Medium", "medium", null),
+                                AgentModelEffortVariant("High", "high", null),
+                                AgentModelEffortVariant("Max", "max", null),
+                            )
+                        }
+                    }
                     DropdownMenu(
                         expanded = effortMenuExpanded,
                         onDismissRequest = { effortMenuExpanded = false },
                         modifier = Modifier.background(rgbColor(theme.paneHeaderBg)),
                     ) {
-                        val effortOptions = if (isHermes) {
-                            listOf(
-                                "none" to if (isZh) "关闭 (Off)" else "Off",
-                                "low" to if (isZh) "低 (Low)" else "Low",
-                                "medium" to if (isZh) "中 (Medium)" else "Medium",
-                                "high" to if (isZh) "高 (High)" else "High",
-                                "xhigh" to if (isZh) "极高 (XHigh)" else "XHigh",
-                                "max" to if (isZh) "最高 (Max)" else "Max",
-                            )
-                        } else {
-                            listOf(
-                                "low" to if (isZh) "低 (Low)" else "Low",
-                                "medium" to if (isZh) "中 (Medium)" else "Medium",
-                                "high" to if (isZh) "高 (High)" else "High",
-                                "max" to if (isZh) "最高 (Max)" else "Max",
-                            )
-                        }
-                        effortOptions.forEach { (arg, lbl) ->
+                        effortVariants.forEach { ev ->
+                            val isCur = thinkingText != null && thinkingText.equals(ev.label, ignoreCase = true)
+                            val lbl = androidLocalizedEffortLabel(ev.effort, ev.label, isZh)
                             DropdownMenuItem(
-                                text = { Text(lbl, color = rgbColor(theme.text), fontSize = 13.sp) },
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            lbl,
+                                            color = if (isCur) rgbColor(theme.accent) else rgbColor(theme.text),
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isCur) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = rgbColor(theme.accent),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    }
+                                },
                                 onClick = {
                                     effortMenuExpanded = false
-                                    burstUntilMs = System.currentTimeMillis() + 5_000L
-                                    val effortCmd = if (isHermes) "/reasoning $arg" else "/effort $arg"
-                                    scope.launch {
-                                        RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, effortCmd)
+                                    if (ev.modelId != null) {
+                                        switchModelGraphically(ev.modelId, null, null)
+                                    } else {
+                                        switchModelGraphically(null, null, ev.effort)
                                     }
                                 },
                             )
                         }
                         HorizontalDivider(color = rgbColor(theme.borderSubtle))
-                        if (!isHermes) {
+                        if (activeAgentKey == "claude" || activeAgentKey == "agy") {
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -2659,18 +2768,24 @@ fun AgentChatView(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    if (isHermes) {
-                                        if (isZh) "打开 /reasoning…" else "Open /reasoning…"
-                                    } else {
-                                        if (isZh) "打开 /effort 选择器…" else "Open /effort picker…"
+                                    when {
+                                        isHermes -> if (isZh) "在终端中打开 /reasoning…" else "Open /reasoning in terminal…"
+                                        activeAgentKey == "codex" -> if (isZh) "在终端中打开 /model…" else "Open /model in terminal…"
+                                        else -> if (isZh) "在终端中打开 /effort…" else "Open /effort in terminal…"
                                     },
-                                    color = rgbColor(theme.textDim),
-                                    fontSize = 12.5.sp,
+                                    color = rgbColor(theme.textFaint),
+                                    fontSize = 12.sp,
                                 )
                             },
                             onClick = {
                                 effortMenuExpanded = false
-                                openInteractiveSlash(if (isHermes) "/reasoning" else "/effort")
+                                openInteractiveSlash(
+                                    when {
+                                        isHermes -> "/reasoning"
+                                        activeAgentKey == "codex" -> "/model"
+                                        else -> "/effort"
+                                    },
+                                )
                             },
                         )
                     }
@@ -2820,6 +2935,45 @@ fun AgentChatView(
                 lang = lang,
                 onCopy = { copyToClipboard(it) },
                 onClose = { inspectedGroup = null },
+            )
+        }
+    }
+
+    // Graphical Model Picker Bottom Sheet
+    if (modelPickerOpen) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val rawActiveModel = snapshot?.usage?.model
+            ?: snapshot?.model
+            ?: modelCatalog?.currentModel
+            ?: ""
+        val rawActiveEffort = snapshot?.usage?.thinkingLevel ?: ""
+        val sheetModelCmd = if (sheetAgentKey == "opencode") "/models" else "/model"
+        ModalBottomSheet(
+            onDismissRequest = { modelPickerOpen = false },
+            sheetState = sheetState,
+            containerColor = rgbColor(theme.paneBg),
+        ) {
+            ModelPickerBottomSheetContent(
+                catalog = modelCatalog,
+                isLoading = modelCatalogLoading,
+                errorMessage = modelCatalogError,
+                activeAgentKey = sheetAgentKey,
+                activeModelRaw = rawActiveModel,
+                activeEffortRaw = rawActiveEffort,
+                theme = theme,
+                lang = lang,
+                onSelect = { mid, mlbl, eff -> switchModelGraphically(mid, mlbl, eff) },
+                onRefresh = { loadModelCatalog(force = true) },
+                onOpenTerminalPicker = {
+                    modelPickerOpen = false
+                    inlineVtOpen = true
+                    inlineVtCmdLabel = sheetModelCmd
+                    burstUntilMs = System.currentTimeMillis() + 20_000L
+                    scope.launch {
+                        RettyNativeBridge.sendAgentChatPrompt(pane.hostId, pane.sessionId, pane.blockId, sheetModelCmd)
+                    }
+                },
+                onClose = { modelPickerOpen = false },
             )
         }
     }
@@ -5656,6 +5810,384 @@ fun TerminalAgentUsageHeaderPill(
                     fontSize = 9.5.sp,
                     maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+private fun androidLocalizedEffortLabel(effort: String, fallback: String, isZh: Boolean): String {
+    if (!isZh) return fallback
+    return when (effort.lowercase()) {
+        "none" -> "关闭 (Off)"
+        "minimal" -> "极低 (Minimal)"
+        "low" -> "低 (Low)"
+        "medium" -> "中 (Medium)"
+        "high" -> "高 (High)"
+        "xhigh" -> "极高 (XHigh)"
+        "max" -> "最高 (Max)"
+        "ultra" -> "极限 (Ultra)"
+        else -> fallback
+    }
+}
+
+private fun androidModelMatchesActive(opt: AgentModelOption, activeRaw: String): Boolean {
+    val active = activeRaw.trim()
+    if (active.isEmpty()) return false
+    val aLow = active.lowercase()
+    val idLow = opt.id.trim().lowercase()
+    val lblLow = opt.label.trim().lowercase()
+    if (aLow == idLow || aLow == lblLow) return true
+    if (opt.effortVariants.any { it.modelId?.equals(active, ignoreCase = true) == true }) {
+        return true
+    }
+    val aBase = aLow.substringBefore('(').trim()
+    if (aBase.isNotEmpty() && aBase == lblLow) return true
+    val aShort = formatShortModelNameKt(active).lowercase()
+    val lblShort = formatShortModelNameKt(opt.label).lowercase()
+    val idShort = formatShortModelNameKt(opt.id).lowercase()
+    return aShort.isNotEmpty() && (aShort == lblShort || aShort == idShort)
+}
+
+@Composable
+private fun ModelPickerBottomSheetContent(
+    catalog: AgentModelCatalog?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    activeAgentKey: String,
+    activeModelRaw: String,
+    activeEffortRaw: String,
+    theme: ThemePalette,
+    lang: AppLanguage,
+    onSelect: (String?, String?, String?) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenTerminalPicker: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val isZh = lang.resolvedCode == "zh-Hans"
+    var searchQuery by remember { mutableStateOf("") }
+    val allModels = catalog?.models.orEmpty()
+    val filteredModels = remember(allModels, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) allModels
+        else allModels.filter { opt ->
+            opt.label.lowercase().contains(q) ||
+                opt.id.lowercase().contains(q) ||
+                (opt.group?.lowercase()?.contains(q) == true) ||
+                (opt.description?.lowercase()?.contains(q) == true)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (isZh) "切换模型" else "Switch Model",
+                color = rgbColor(theme.text),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable(enabled = !isLoading) { onRefresh() }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.8.dp,
+                        color = rgbColor(theme.accent),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textDim),
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable { onClose() }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = if (isZh) "关闭" else "Done",
+                    color = rgbColor(theme.accent),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        // Optional Search Field for large catalogs
+        if (allModels.size > 8) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(rgbColor(theme.paneHeaderBg))
+                    .border(0.7.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = rgbColor(theme.textFaint),
+                    modifier = Modifier.size(16.dp),
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = if (isZh) "筛选模型…" else "Filter models…",
+                            color = rgbColor(theme.textFaint),
+                            fontSize = 13.5.sp,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = rgbColor(theme.text), fontSize = 13.5.sp),
+                        cursorBrush = SolidColor(rgbColor(theme.accent)),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textFaint),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { searchQuery = "" },
+                    )
+                }
+            }
+        }
+
+        // Model List
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (isLoading && filteredModels.isEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 26.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = rgbColor(theme.accent),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = if (isZh) "正在获取可用模型…" else "Fetching available models…",
+                            color = rgbColor(theme.textDim),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            } else if (filteredModels.isEmpty()) {
+                item {
+                    Text(
+                        text = errorMessage ?: if (isZh) "未发现可用模型" else "No available models found",
+                        color = rgbColor(theme.textFaint),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                var lastGroup: String? = null
+                filteredModels.forEachIndexed { idx, opt ->
+                    if (opt.group != lastGroup) {
+                        lastGroup = opt.group
+                        val grp = opt.group
+                        if (!grp.isNullOrBlank()) {
+                            item(key = "grp-$idx-$grp") {
+                                Text(
+                                    text = grp,
+                                    color = rgbColor(theme.textFaint),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(
+                                        start = 4.dp,
+                                        top = if (idx == 0) 2.dp else 6.dp,
+                                        bottom = 1.dp,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    item(key = "opt-$idx-${opt.id}") {
+                        val isCur = androidModelMatchesActive(opt, activeModelRaw)
+                        val defaultVariant = if (opt.effortVariants.isNotEmpty()) {
+                            opt.effortVariants.firstOrNull {
+                                activeEffortRaw.isNotEmpty() && it.label.equals(activeEffortRaw, ignoreCase = true)
+                            } ?: opt.defaultEffort?.let { de ->
+                                opt.effortVariants.firstOrNull { it.effort.equals(de, ignoreCase = true) }
+                            } ?: opt.effortVariants.first()
+                        } else {
+                            null
+                        }
+                        val cardShape = RoundedCornerShape(11.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(
+                                    if (isCur) {
+                                        rgbColor(theme.accent).copy(alpha = if (theme.dark) 0.16f else 0.10f)
+                                    } else {
+                                        rgbColor(theme.paneHeaderBg)
+                                    },
+                                )
+                                .border(
+                                    0.7.dp,
+                                    if (isCur) rgbColor(theme.accent).copy(alpha = 0.45f) else rgbColor(theme.borderSubtle),
+                                    cardShape,
+                                )
+                                .clickable {
+                                    val targetId = defaultVariant?.modelId ?: opt.id
+                                    val targetEffort = if (activeAgentKey == "codex") defaultVariant?.effort else null
+                                    onSelect(targetId, opt.label, targetEffort)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = opt.label,
+                                        color = if (isCur) rgbColor(theme.accent) else rgbColor(theme.text),
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!opt.description.isNullOrBlank()) {
+                                        Text(
+                                            text = opt.description,
+                                            color = rgbColor(theme.textFaint),
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (isCur) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = rgbColor(theme.accent),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+
+                            if (opt.effortVariants.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    opt.effortVariants.forEach { ev ->
+                                        val evActive = isCur &&
+                                            activeEffortRaw.isNotEmpty() &&
+                                            ev.label.equals(activeEffortRaw, ignoreCase = true)
+                                        Text(
+                                            text = ev.label,
+                                            color = if (evActive) Color.White else rgbColor(theme.textDim),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (evActive) FontWeight.SemiBold else FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (evActive) {
+                                                        rgbColor(theme.accent)
+                                                    } else if (theme.dark) {
+                                                        Color.White.copy(alpha = 0.09f)
+                                                    } else {
+                                                        Color.Black.copy(alpha = 0.06f)
+                                                    },
+                                                )
+                                                .clickable {
+                                                    val mid = ev.modelId ?: opt.id
+                                                    val eff = if (ev.modelId == null) ev.effort else null
+                                                    onSelect(mid, opt.label, eff)
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "open-terminal-fallback") {
+                HorizontalDivider(
+                    color = rgbColor(theme.borderSubtle),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenTerminalPicker() }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = null,
+                        tint = rgbColor(theme.textFaint),
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (activeAgentKey == "opencode") {
+                            if (isZh) "在终端中打开 /models…" else "Open /models in terminal…"
+                        } else {
+                            if (isZh) "在终端中打开 /model…" else "Open /model in terminal…"
+                        },
+                        color = rgbColor(theme.textFaint),
+                        fontSize = 13.sp,
+                    )
+                }
             }
         }
     }

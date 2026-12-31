@@ -298,6 +298,23 @@ pub enum MobileCommand {
         #[serde(default)]
         manual: bool,
     },
+    AgentChatListModels {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        agent_kind: Option<String>,
+        #[serde(default)]
+        force_refresh: bool,
+    },
+    AgentChatSwitchModel {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        agent_kind: Option<String>,
+        model_id: Option<String>,
+        model_label: Option<String>,
+        effort: Option<String>,
+    },
     AgentChatFetchThumb {
         host_id: String,
         block_id: String,
@@ -1751,6 +1768,77 @@ impl MobileEngine {
                     .block_on(async move { rx.recv().await })
                     .map_err(|_| anyhow::anyhow!("usage probe cancelled"))??;
                 return Ok(serde_json::to_string(&usage_opt)?);
+            }
+            MobileCommand::AgentChatListModels {
+                host_id,
+                session_id,
+                block_id,
+                agent_kind,
+                force_refresh,
+            } => {
+                let kind = agent_kind
+                    .as_deref()
+                    .map(AgentKind::parse_hint)
+                    .filter(|k| *k != AgentKind::Unknown)
+                    .unwrap_or_else(|| {
+                        let meta = self
+                            .backend
+                            .snapshots()
+                            .into_iter()
+                            .find(|h| h.config.id == host_id)
+                            .and_then(|h| h.blocks.get(&block_id).cloned());
+                        detect_pane_agent(meta.as_ref())
+                    });
+                let rx = self.backend.agent_chat_list_models(
+                    host_id,
+                    session_id,
+                    block_id,
+                    kind,
+                    force_refresh,
+                );
+                let catalog = self
+                    .backend
+                    .rt
+                    .block_on(async move { rx.recv().await })
+                    .map_err(|_| anyhow::anyhow!("model catalog request cancelled"))??;
+                return Ok(serde_json::to_string(&catalog)?);
+            }
+            MobileCommand::AgentChatSwitchModel {
+                host_id,
+                session_id,
+                block_id,
+                agent_kind,
+                model_id,
+                model_label,
+                effort,
+            } => {
+                let kind = agent_kind
+                    .as_deref()
+                    .map(AgentKind::parse_hint)
+                    .filter(|k| *k != AgentKind::Unknown)
+                    .unwrap_or_else(|| {
+                        let meta = self
+                            .backend
+                            .snapshots()
+                            .into_iter()
+                            .find(|h| h.config.id == host_id)
+                            .and_then(|h| h.blocks.get(&block_id).cloned());
+                        detect_pane_agent(meta.as_ref())
+                    });
+                let rx = self.backend.agent_chat_switch_model(
+                    host_id,
+                    session_id,
+                    block_id,
+                    kind,
+                    model_id,
+                    model_label,
+                    effort,
+                );
+                self.backend
+                    .rt
+                    .block_on(async move { rx.recv().await })
+                    .map_err(|_| anyhow::anyhow!("model switch cancelled"))??;
+                return Ok(String::new());
             }
             MobileCommand::AgentChatSendPrompt {
                 host_id,

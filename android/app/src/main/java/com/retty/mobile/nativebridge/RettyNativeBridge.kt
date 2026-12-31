@@ -363,6 +363,47 @@ object RettyNativeBridge {
         AgentUsageSummary.fromJson(JSONObject(valStr))
     }
 
+    suspend fun fetchAgentModels(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKind: String? = null,
+        forceRefresh: Boolean = false,
+    ): Result<com.retty.mobile.model.AgentModelCatalog> = runCatching {
+        val payload = JSONObject()
+            .put("type", "agent_chat_list_models")
+            .put("host_id", hostId)
+            .put("session_id", sessionId)
+            .put("block_id", blockId)
+            .put("force_refresh", forceRefresh)
+        if (!agentKind.isNullOrBlank()) payload.put("agent_kind", agentKind)
+        val valStr = dispatchIo(payload).trim()
+        if (valStr.isBlank()) error("Empty model catalog response")
+        com.retty.mobile.model.AgentModelCatalog.fromJsonString(valStr)
+    }
+
+    suspend fun switchAgentModel(
+        hostId: String,
+        sessionId: String,
+        blockId: String,
+        agentKind: String? = null,
+        modelId: String? = null,
+        modelLabel: String? = null,
+        effort: String? = null,
+    ): Result<Unit> = runCatching {
+        val payload = JSONObject()
+            .put("type", "agent_chat_switch_model")
+            .put("host_id", hostId)
+            .put("session_id", sessionId)
+            .put("block_id", blockId)
+        if (!agentKind.isNullOrBlank()) payload.put("agent_kind", agentKind)
+        if (!modelId.isNullOrBlank()) payload.put("model_id", modelId)
+        if (!modelLabel.isNullOrBlank()) payload.put("model_label", modelLabel)
+        if (!effort.isNullOrBlank()) payload.put("effort", effort)
+        dispatchIo(payload)
+        Unit
+    }
+
     suspend fun fetchAgentThumbnail(
         hostId: String,
         blockId: String,

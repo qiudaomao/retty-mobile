@@ -538,3 +538,58 @@ private inline fun <T> JSONArray?.toObjectList(mapper: (JSONObject) -> T): List<
     if (this == null) return emptyList()
     return (0 until length()).mapNotNull { i -> optJSONObject(i)?.let(mapper) }
 }
+
+data class AgentModelEffortVariant(
+    val label: String,
+    val effort: String,
+    val modelId: String?,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): AgentModelEffortVariant = AgentModelEffortVariant(
+            label = o.optString("label"),
+            effort = o.optString("effort"),
+            modelId = o.optStringOrNull("model_id"),
+        )
+    }
+}
+
+data class AgentModelOption(
+    val id: String,
+    val label: String,
+    val group: String?,
+    val description: String?,
+    val effortVariants: List<AgentModelEffortVariant>,
+    val defaultEffort: String?,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): AgentModelOption = AgentModelOption(
+            id = o.optString("id"),
+            label = o.optString("label"),
+            group = o.optStringOrNull("group"),
+            description = o.optStringOrNull("description"),
+            effortVariants = o.optJSONArray("effort_variants").toObjectList { AgentModelEffortVariant.fromJson(it) },
+            defaultEffort = o.optStringOrNull("default_effort"),
+        )
+    }
+}
+
+data class AgentModelCatalog(
+    val agent: String,
+    val supportsDirectSwitch: Boolean,
+    val currentModel: String?,
+    val models: List<AgentModelOption>,
+    val effortOptions: List<AgentModelEffortVariant>,
+) {
+    companion object {
+        fun fromJsonString(raw: String): AgentModelCatalog {
+            val o = JSONObject(raw)
+            return AgentModelCatalog(
+                agent = o.optString("agent", "unknown"),
+                supportsDirectSwitch = o.optBoolean("supports_direct_switch", true),
+                currentModel = o.optStringOrNull("current_model"),
+                models = o.optJSONArray("models").toObjectList { AgentModelOption.fromJson(it) },
+                effortOptions = o.optJSONArray("effort_options").toObjectList { AgentModelEffortVariant.fromJson(it) },
+            )
+        }
+    }
+}
