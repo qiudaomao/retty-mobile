@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.HapticFeedbackConstants
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -52,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -70,6 +72,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -130,8 +133,9 @@ fun PhonePanePagerScreen(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val localView = LocalView.current
     val scope = rememberCoroutineScope()
-    val activeSurfaceRef = remember { arrayOfNulls<TerminalSurfaceView>(1) }
+    val surfacesByPaneKey = remember { mutableMapOf<String, TerminalSurfaceView>() }
     val draftsByPane = remember { mutableStateMapOf<String, String>() }
     var inputFocusTick by remember { mutableIntStateOf(0) }
 
@@ -178,6 +182,87 @@ fun PhonePanePagerScreen(
     }
 
     val currentPane = panes.getOrNull(pagerState.currentPage)
+    val settledPane = panes.getOrNull(pagerState.settledPage)
+    val settledPaneKey = settledPane?.let { "${it.hostId}:${it.blockId}" } ?: ""
+    val settledChatActive = settledPane != null && state.isAgentChatActive(settledPane.hostId, settledPane.blockId)
+    val currentChatActive = currentPane != null && state.isAgentChatActive(currentPane.hostId, currentPane.blockId)
+    val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val currentSurface = currentPane?.let { surfacesByPaneKey["${it.hostId}:${it.blockId}"] }
+
+    var lastSettledPaneKey by remember { mutableStateOf("") }
+    var lastSettledWasChat by remember { mutableStateOf<Boolean?>(null) }
+    var suppressTerminalAccessoryUntilImeHidden by remember { mutableStateOf(false) }
+
+    LaunchedEffect(imeVisible) {
+        if (!imeVisible) {
+            suppressTerminalAccessoryUntilImeHidden = false
+        }
+    }
+
+    LaunchedEffect(settledPaneKey, settledChatActive) {
+        if (settledPaneKey.isEmpty()) return@LaunchedEffect
+        val prevKey = lastSettledPaneKey
+        val prevWasChat = lastSettledWasChat
+        lastSettledPaneKey = settledPaneKey
+        lastSettledWasChat = settledChatActive
+        if (prevWasChat == null || (prevKey == settledPaneKey && prevWasChat == settledChatActive)) {
+            return@LaunchedEffect
+        }
+
+        inputFocusTick = 0
+
+        fun hideAllIme() {
+            surfacesByPaneKey[prevKey]?.hideIme()
+            surfacesByPaneKey.values.forEach { s ->
+                if (s.hasFocus()) s.hideIme()
+            }
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(localView.windowToken, 0)
+        }
+
+        when {
+            !prevWasChat && !settledChatActive -> {
+                // Terminal -> Terminal
+                if (prevKey != settledPaneKey) {
+                    val oldSurface = surfacesByPaneKey[prevKey]
+                    if (state.terminalInputField) {
+                        oldSurface?.clearFocus()
+                    } else if (imeVisible || oldSurface?.hasFocus() == true) {
+                        var newSurface = surfacesByPaneKey[settledPaneKey]
+                        if (newSurface == null) {
+                            delay(16L)
+                            newSurface = surfacesByPaneKey[settledPaneKey]
+                        }
+                        if (newSurface != null) {
+                            newSurface.requestFocusAndShowIme()
+                        } else {
+                            hideAllIme()
+                        }
+                    } else {
+                        oldSurface?.clearFocus()
+                    }
+                }
+            }
+            !prevWasChat && settledChatActive -> {
+                // Terminal -> Chat (swipe or mode toggle)
+                hideAllIme()
+            }
+            prevWasChat && !settledChatActive -> {
+                // Chat -> Terminal (swipe or mode toggle)
+                if (imeVisible) {
+                    suppressTerminalAccessoryUntilImeHidden = true
+                }
+                hideAllIme()
+            }
+            else -> {
+                // Chat -> Chat
+                hideAllIme()
+            }
+        }
+    }
+
     val currentMeta = currentPane?.let { host?.blocks?.get(it.blockId) }
     val currentGlyph = currentMeta?.glyph ?: "terminal"
     val currentBadge = statusBadgeColor(currentPane?.statusState, currentPane?.unseen == true, theme)
@@ -454,6 +539,15 @@ fun PhonePanePagerScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
+                        val paneKey = "${pane.hostId}:${pane.blockId}"
+                        var pageSurface by remember(paneKey) { mutableStateOf<TerminalSurfaceView?>(null) }
+                        DisposableEffect(paneKey) {
+                            onDispose {
+                                if (pageSurface != null && surfacesByPaneKey[paneKey] === pageSurface) {
+                                    surfacesByPaneKey.remove(paneKey)
+                                }
+                            }
+                        }
                         val paneMeta = host?.blocks?.get(pane.blockId)
                         Column(modifier = Modifier.fillMaxSize()) {
                             LiveTerminalSurface(
@@ -466,7 +560,7 @@ fun PhonePanePagerScreen(
                                 smoothScrolling = state.smoothScrolling,
                                 copyOnSelect = state.copyOnSelect,
                                 selectionActive = state.selectionActive && active,
-                                keyboardVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+                                keyboardVisible = imeVisible,
                                 fitWidth = state.fitWidthOnPhone,
                                 fontSizeSp = state.workspace.fontSize,
                                 ctrlArmed = state.ctrlArmed,
@@ -486,11 +580,18 @@ fun PhonePanePagerScreen(
                                 onOpenKittyImage = { bmp, title ->
                                     viewModel.openKittyImage(bmp, title)
                                 },
+                                onFocusRequested = {
+                                    suppressTerminalAccessoryUntilImeHidden = false
+                                },
                                 onInterceptImeRequest = if (state.terminalInputField) {
-                                    { inputFocusTick++ }
+                                    {
+                                        suppressTerminalAccessoryUntilImeHidden = false
+                                        inputFocusTick++
+                                    }
                                 } else null,
                                 onViewReady = { v ->
-                                    if (active) activeSurfaceRef[0] = v
+                                    pageSurface = v
+                                    surfacesByPaneKey[paneKey] = v
                                 },
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
@@ -537,9 +638,6 @@ fun PhonePanePagerScreen(
             }
         }
 
-        val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        val currentChatActive = currentPane != null && state.isAgentChatActive(currentPane.hostId, currentPane.blockId)
-
         // Optional bottom terminal input field (buffered compose before committing to terminal)
         if (currentPane != null && state.terminalInputField && !currentChatActive) {
             val pKey = "${currentPane.hostId}:${currentPane.blockId}"
@@ -550,6 +648,8 @@ fun PhonePanePagerScreen(
                 theme = theme,
                 lang = lang,
                 focusRequestTick = inputFocusTick,
+                onFocusRequestConsumed = { inputFocusTick = 0 },
+                onInputFocused = { suppressTerminalAccessoryUntilImeHidden = false },
                 onCommit = { text, sendEnter ->
                     commitTerminalInput(
                         scope = scope,
@@ -558,7 +658,7 @@ fun PhonePanePagerScreen(
                         blockId = currentPane.blockId,
                         text = text,
                         sendEnter = sendEnter,
-                        surface = activeSurfaceRef[0],
+                        surface = currentSurface,
                     )
                 },
                 onCollapse = {
@@ -566,7 +666,7 @@ fun PhonePanePagerScreen(
                     viewModel.setTerminalInputField(false)
                     focusManager.clearFocus()
                     if (wasImeOpen) {
-                        activeSurfaceRef[0]?.requestFocusAndShowIme()
+                        currentSurface?.requestFocusAndShowIme()
                     }
                 },
             )
@@ -589,7 +689,12 @@ fun PhonePanePagerScreen(
         }
 
         // Modernized Symbol Keyboard Accessory Bar (terminal mode only; Agent Chat has its own composer + hide keyboard button)
-        if (currentPane != null && imeVisible && !currentChatActive) {
+        val showTerminalAccessory = currentPane != null &&
+            imeVisible &&
+            !currentChatActive &&
+            !settledChatActive &&
+            !suppressTerminalAccessoryUntilImeHidden
+        if (showTerminalAccessory && currentPane != null) {
             TerminalAccessoryBar(
                 hostId = currentPane.hostId,
                 sessionId = currentPane.sessionId,
@@ -604,17 +709,18 @@ fun PhonePanePagerScreen(
                     val next = !state.terminalInputField
                     viewModel.setTerminalInputField(next)
                     if (next) {
-                        activeSurfaceRef[0]?.clearFocus()
+                        currentSurface?.clearFocus()
+                        suppressTerminalAccessoryUntilImeHidden = false
                         inputFocusTick++
                     } else {
                         focusManager.clearFocus()
-                        activeSurfaceRef[0]?.requestFocusAndShowIme()
+                        currentSurface?.requestFocusAndShowIme()
                     }
                 },
                 onToggleCtrl = { viewModel.toggleCtrlArmed() },
                 onToggleAlt = { viewModel.toggleAltArmed() },
                 onSendKey = { keyName, mods ->
-                    activeSurfaceRef[0]?.ensureSizeOwnershipOnInput()
+                    currentSurface?.ensureSizeOwnershipOnInput()
                     val effectiveMods = mods or (if (state.ctrlArmed) 2 else 0) or (if (state.altArmed) 4 else 0)
                     RettyNativeBridge.nativeSendKey(
                         currentPane.hostId,
@@ -641,7 +747,7 @@ fun PhonePanePagerScreen(
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
                     if (!txt.isNullOrEmpty()) {
-                        activeSurfaceRef[0]?.ensureSizeOwnershipOnInput()
+                        currentSurface?.ensureSizeOwnershipOnInput()
                         RettyNativeBridge.nativeSendPaste(
                             currentPane.hostId,
                             currentPane.sessionId,
@@ -654,9 +760,11 @@ fun PhonePanePagerScreen(
                     viewModel.clearPane(currentPane.hostId, currentPane.sessionId, currentPane.blockId)
                 },
                 onHideKeyboard = {
-                    activeSurfaceRef[0]?.hideIme()
-                    focusManager.clearFocus()
+                    currentSurface?.hideIme()
+                    focusManager.clearFocus(force = true)
                     keyboardController?.hide()
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(localView.windowToken, 0)
                 },
             )
         }
@@ -1298,6 +1406,8 @@ internal fun TerminalInputFieldBar(
     theme: ThemePalette,
     lang: AppLanguage,
     focusRequestTick: Int,
+    onFocusRequestConsumed: () -> Unit = {},
+    onInputFocused: () -> Unit = {},
     onCommit: (text: String, sendEnter: Boolean) -> Unit,
     onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1313,6 +1423,7 @@ internal fun TerminalInputFieldBar(
             delay(20L)
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
+            onFocusRequestConsumed()
         }
     }
 
@@ -1364,7 +1475,8 @@ internal fun TerminalInputFieldBar(
                 maxLines = 4,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(focusRequester),
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { if (it.isFocused) onInputFocused() },
                 decorationBox = { inner ->
                     if (value.isEmpty()) {
                         Text(

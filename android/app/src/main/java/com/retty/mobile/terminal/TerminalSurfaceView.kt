@@ -786,6 +786,9 @@ class TerminalSurfaceView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(resizeRunnable)
         stopSelectionAutoScroll()
+        if (hasFocus()) {
+            hideIme()
+        }
         super.onDetachedFromWindow()
     }
 

@@ -2192,8 +2192,16 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         val lang = _ui.value.appLanguage
         when (link.kind) {
             DetectedLinkKind.URL -> {
+                val normalized = extractHttpUrl(target) ?: target
+                if ((normalized.startsWith("http://", ignoreCase = true) ||
+                        normalized.startsWith("https://", ignoreCase = true)) &&
+                    !isValidHttpUrl(normalized)
+                ) {
+                    _ui.update { it.copy(toastMessage = L10n.tr("preview.invalid_url", lang)) }
+                    return
+                }
                 val ok = runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     getApplication<Application>().startActivity(intent)
@@ -2203,16 +2211,39 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             DetectedLinkKind.IMAGE_URL -> {
+                val validUrl = extractHttpUrl(target)
+                if (validUrl == null) {
+                    _ui.update { it.copy(toastMessage = L10n.tr("preview.invalid_url", lang)) }
+                    return
+                }
                 val req = ImagePreviewState(
-                    source = ImagePreviewSource.RemoteUrl(target),
-                    title = extractDisplayFilename(target),
-                    subtitle = target,
+                    source = ImagePreviewSource.RemoteUrl(validUrl),
+                    title = extractDisplayFilename(validUrl),
+                    subtitle = validUrl,
                     isLoading = true,
                 )
                 _ui.update { it.copy(imagePreview = req) }
-                loadRemoteUrlImage(req.requestId, target)
+                loadRemoteUrlImage(req.requestId, validUrl)
             }
             DetectedLinkKind.IMAGE_PATH -> {
+                val unwrappedUrl = extractHttpUrl(target)
+                if (unwrappedUrl != null) {
+                    val req = ImagePreviewState(
+                        source = ImagePreviewSource.RemoteUrl(unwrappedUrl),
+                        title = extractDisplayFilename(unwrappedUrl),
+                        subtitle = unwrappedUrl,
+                        isLoading = true,
+                    )
+                    _ui.update { it.copy(imagePreview = req) }
+                    loadRemoteUrlImage(req.requestId, unwrappedUrl)
+                    return
+                }
+                if (target.startsWith("http://", ignoreCase = true) ||
+                    target.startsWith("https://", ignoreCase = true)
+                ) {
+                    _ui.update { it.copy(toastMessage = L10n.tr("preview.invalid_url", lang)) }
+                    return
+                }
                 val req = ImagePreviewState(
                     source = ImagePreviewSource.RemoteFile(hostId, blockId, target),
                     title = extractDisplayFilename(target),
@@ -2342,19 +2373,27 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         val data = out.toByteArray()
-                        val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
-                        if (bmp != null) {
-                            decoded = bmp
-                            bytes = data
+                        if (data.isEmpty()) {
+                            errMsg = "Image file is empty"
                         } else {
-                            errMsg = "Unsupported or corrupted image data"
+                            val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
+                            if (bmp != null) {
+                                decoded = bmp
+                                bytes = data
+                            } else {
+                                errMsg = "Unsupported or corrupted image data"
+                            }
                         }
                     }
                 } finally {
                     conn.disconnect()
                 }
             } catch (e: Throwable) {
-                errMsg = e.message ?: "Failed to load image"
+                errMsg = if (e is java.net.SocketTimeoutException) {
+                    "Timed out while loading image"
+                } else {
+                    e.message ?: "Failed to load image"
+                }
             }
             _ui.update { cur ->
                 if (cur.imagePreview?.requestId == requestId) {
@@ -2363,7 +2402,7 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                             isLoading = false,
                             bitmap = decoded,
                             rawBytes = bytes,
-                            errorMessage = errMsg,
+                            errorMessage = errMsg?.let { localizeImagePreviewError(it, cur.appLanguage) },
                         )
                     )
                 } else {
@@ -2385,12 +2424,16 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
             res.onSuccess { imgRes ->
                 title = imgRes.filename.ifBlank { extractDisplayFilename(imgRes.resolvedPath) }
                 subtitle = imgRes.resolvedPath
-                val bmp = BitmapFactory.decodeByteArray(imgRes.bytes, 0, imgRes.bytes.size)
-                if (bmp != null) {
-                    decoded = bmp
-                    bytes = imgRes.bytes
+                if (imgRes.bytes.isEmpty()) {
+                    errMsg = "Image file is empty"
                 } else {
-                    errMsg = "Unsupported or corrupted image file"
+                    val bmp = BitmapFactory.decodeByteArray(imgRes.bytes, 0, imgRes.bytes.size)
+                    if (bmp != null) {
+                        decoded = bmp
+                        bytes = imgRes.bytes
+                    } else {
+                        errMsg = "Unsupported or corrupted image file"
+                    }
                 }
             }.onFailure { err ->
                 errMsg = err.message ?: "Failed to load remote image"
@@ -2406,13 +2449,36 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
                             isLoading = false,
                             bitmap = decoded,
                             rawBytes = bytes,
-                            errorMessage = errMsg,
+                            errorMessage = errMsg?.let { localizeImagePreviewError(it, cur.appLanguage) },
                         )
                     )
                 } else {
                     cur
                 }
             }
+        }
+    }
+
+    private fun localizeImagePreviewError(raw: String, lang: AppLanguage): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.contains("Local file not found") -> L10n.tr("preview.err.not_found_local", lang)
+            trimmed.contains("Remote file not found") -> L10n.tr("preview.err.not_found_remote", lang)
+            trimmed.contains("Permission denied") -> L10n.tr("preview.err.permission_denied", lang)
+            trimmed.contains("Path is a directory") || trimmed.contains("not a regular file") ->
+                L10n.tr("preview.err.not_regular_file", lang)
+            trimmed.contains("exceeds 25 MB preview limit") -> L10n.tr("preview.err.too_large", lang)
+            trimmed.contains("Image file is empty") || trimmed.contains("Empty image response") ->
+                L10n.tr("preview.err.empty", lang)
+            trimmed.contains("Unsupported or corrupted image") -> L10n.tr("preview.err.unsupported", lang)
+            trimmed.contains("Host not found") || trimmed.contains("host is offline") ->
+                L10n.tr("preview.err.host_offline", lang)
+            trimmed.contains("Timed out") || trimmed.contains("timed out") ->
+                L10n.tr("preview.err.timeout", lang)
+            trimmed.contains("HTTP 404") -> L10n.tr("preview.err.http_404", lang)
+            trimmed.contains("HTTP 403") -> L10n.tr("preview.err.http_403", lang)
+            trimmed.contains("HTTP 401") -> L10n.tr("preview.err.http_401", lang)
+            else -> trimmed
         }
     }
 
@@ -2509,4 +2575,71 @@ class RettyViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_AGENT_CHAT_PANES = "agent_chat_pane_keys_v1"
         private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
     }
+}
+
+internal fun hasEllipsisPathSegment(raw: String): Boolean {
+    val noQuery = raw.trim().substringBefore('#').substringBefore('?')
+    for (seg in noQuery.split('/', '\\')) {
+        val decoded = runCatching { Uri.decode(seg) }.getOrDefault(seg).trim()
+        if (decoded.isEmpty()) continue
+        if (decoded.all { it == '…' } || (decoded.length >= 3 && decoded.all { it == '.' || it == '…' })) {
+            return true
+        }
+    }
+    return false
+}
+
+internal fun isValidHttpUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    val low = trimmed.lowercase()
+    if (!low.startsWith("https://") && !low.startsWith("http://")) return false
+    if (hasEllipsisPathSegment(trimmed)) return false
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+    val host = uri.host ?: return false
+    if (host.isEmpty() ||
+        host.startsWith('.') ||
+        host.endsWith('.') ||
+        host.contains("..") ||
+        host.contains('…')
+    ) {
+        return false
+    }
+    return host.all { c ->
+        c in 'a'..'z' ||
+            c in 'A'..'Z' ||
+            c in '0'..'9' ||
+            c == '-' ||
+            c == '.' ||
+            c == ':' ||
+            c == '[' ||
+            c == ']'
+    }
+}
+
+internal fun extractHttpUrl(raw: String): String? {
+    var trimmed = raw.trim()
+    if (trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2) {
+        trimmed = trimmed.substring(1, trimmed.length - 1).trim()
+    }
+    if (isValidHttpUrl(trimmed)) return trimmed
+    val candidate = if (trimmed.startsWith("file://", ignoreCase = true)) {
+        var rest = trimmed.substring(7)
+        if (rest.startsWith("localhost/", ignoreCase = true)) {
+            rest = rest.substring(9)
+        }
+        runCatching { Uri.decode(rest) }.getOrDefault(rest)
+    } else {
+        trimmed
+    }
+    val lower = candidate.lowercase()
+    for (needle in listOf("/https://", "/http://", "\\https://", "\\http://")) {
+        val idx = lower.indexOf(needle)
+        if (idx >= 0) {
+            val part = candidate.substring(idx + 1)
+            if (isValidHttpUrl(part)) {
+                return part
+            }
+        }
+    }
+    return null
 }

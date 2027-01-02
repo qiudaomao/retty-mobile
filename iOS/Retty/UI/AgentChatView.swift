@@ -45,6 +45,12 @@ private final class ChatComposerController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: verifyAndReClear)
     }
 
+    func resignFocus() {
+        if let tv = textView, tv.isFirstResponder {
+            tv.resignFirstResponder()
+        }
+    }
+
     private func applyClearNow() {
         guard let tv = textView else { return }
         isProgrammaticChange = true
@@ -1063,6 +1069,34 @@ final class AgentChatStore: ObservableObject {
         }
         guard !inFlightThumbs.contains(image.path) else { return }
         inFlightThumbs.insert(image.path)
+        if let httpUrl = RettyViewModel.extractHttpUrl(from: image.path) {
+            let parsedUrl = URL(string: httpUrl)
+                ?? httpUrl.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
+            Task { [weak self] in
+                var loaded: UIImage? = nil
+                if let url = parsedUrl {
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 20
+                    if let (data, resp) = try? await URLSession.shared.data(for: req),
+                       (resp as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true,
+                       data.count <= 25 * 1024 * 1024 {
+                        loaded = UIImage(data: data)
+                    }
+                }
+                guard let self else { return }
+                self.inFlightThumbs.remove(image.path)
+                if let loaded {
+                    AgentChatMemoryCache.shared.saveThumbnail(loaded, hostId: hostId, path: image.path)
+                    self.thumbImages[image.path] = loaded
+                }
+            }
+            return
+        }
+        let low = image.path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasPrefix("http://") || low.hasPrefix("https://") {
+            inFlightThumbs.remove(image.path)
+            return
+        }
         Task { [weak self] in
             let img = await RettyBridge.shared.fetchAgentThumbnail(
                 hostId: hostId,
@@ -1376,6 +1410,8 @@ struct AgentChatView: View {
         .onDisappear {
             store.stopPolling()
             store.cancelPostTurnUsageProbe()
+            composerFocused = false
+            composerController.resignFocus()
         }
         .onChange(of: isWorking) { working in
             if !working {
@@ -1502,6 +1538,7 @@ struct AgentChatView: View {
                 store.stopPolling()
                 store.cancelPostTurnUsageProbe()
                 composerFocused = false
+                composerController.resignFocus()
             }
         }
         .sheet(item: $store.inspectedStepGroup) { group in
@@ -4823,14 +4860,23 @@ private let rasterImageExtensions: Set<String> = [
 private func isRasterImagePath(_ raw: String) -> Bool {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         .trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
-    guard !trimmed.isEmpty else { return false }
+    guard !trimmed.isEmpty, !RettyViewModel.hasEllipsisPathSegment(trimmed) else { return false }
     let noFrag = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
     let noQuery = noFrag.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? noFrag
-    let ext = (noQuery as NSString).pathExtension.lowercased()
+    let filename = (noQuery as NSString).lastPathComponent
+    guard let dotIdx = filename.lastIndex(of: ".") else { return false }
+    let stem = String(filename[..<dotIdx])
+    if stem.isEmpty || stem.allSatisfy({ $0 == "." || $0 == "…" }) {
+        return false
+    }
+    let ext = String(filename[filename.index(after: dotIdx)...]).lowercased()
     return rasterImageExtensions.contains(ext)
 }
 
 private func decodeFileURLPath(_ raw: String) -> String {
+    if let httpUrl = RettyViewModel.extractHttpUrl(from: raw) {
+        return httpUrl
+    }
     var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if s.hasPrefix("<") && s.hasSuffix(">") && s.count >= 2 {
         s = String(s.dropFirst().dropLast())
@@ -5094,7 +5140,27 @@ struct AgentMarkdownView: View {
             let raw = url.absoluteString
             let scheme = url.scheme?.lowercased()
             if scheme == "http" || scheme == "https" {
+                if let validUrl = RettyViewModel.extractHttpUrl(from: raw),
+                   isRasterImagePath(validUrl),
+                   let openImg = onOpenImagePath {
+                    openImg(validUrl)
+                    return .handled
+                }
+                if !RettyViewModel.isValidHttpUrl(raw) {
+                    onCopy(raw)
+                    return .handled
+                }
                 return .systemAction
+            }
+            if let unwrapped = RettyViewModel.extractHttpUrl(from: raw) {
+                if isRasterImagePath(unwrapped), let openImg = onOpenImagePath {
+                    openImg(unwrapped)
+                    return .handled
+                }
+                if let openable = URL(string: unwrapped) {
+                    UIApplication.shared.open(openable)
+                    return .handled
+                }
             }
             let decoded = url.isFileURL ? decodeFileURLPath(url.absoluteString) : decodeFileURLPath(raw)
             if isRasterImagePath(decoded), let openImg = onOpenImagePath {
@@ -5112,17 +5178,17 @@ struct AgentMarkdownView: View {
     @ViewBuilder
     private func markdownImageCard(alt: String, target: String) -> some View {
         let decodedPath = decodeFileURLPath(target)
-        let isRemoteHttp = decodedPath.lowercased().hasPrefix("http://") || decodedPath.lowercased().hasPrefix("https://")
+        let isRemoteHttp = RettyViewModel.extractHttpUrl(from: decodedPath) != nil
         let fn = (decodedPath as NSString).lastPathComponent
         let filename = fn.isEmpty ? (alt.isEmpty ? "image" : alt) : fn
         let caption = alt.isEmpty ? filename : alt
         let ref = AgentImageRef(path: decodedPath, filename: filename, mimeType: nil)
 
         Button {
-            if isRemoteHttp, let url = URL(string: decodedPath) {
+            if let openImg = onOpenImagePath {
+                openImg(decodedPath)
+            } else if isRemoteHttp, let url = URL(string: decodedPath) {
                 UIApplication.shared.open(url)
-            } else {
-                onOpenImagePath?(decodedPath)
             }
         } label: {
             VStack(alignment: .leading, spacing: 0) {

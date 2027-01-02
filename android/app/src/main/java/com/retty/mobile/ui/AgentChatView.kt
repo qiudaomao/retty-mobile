@@ -160,6 +160,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 
 private data class CachedPaneChat(
@@ -645,8 +648,44 @@ fun AgentChatView(
         }
         if (inFlightThumbs[img.path] == true) return
         inFlightThumbs[img.path] = true
+        val httpUrl = extractHttpUrl(img.path)
+        val rawLower = img.path.trim().lowercase()
+        if (httpUrl == null && (rawLower.startsWith("http://") || rawLower.startsWith("https://"))) {
+            inFlightThumbs.remove(img.path)
+            return
+        }
         scope.launch {
-            val bmp = RettyNativeBridge.fetchAgentThumbnail(pane.hostId, pane.blockId, img.path, 640)
+            val bmp = if (httpUrl != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val maxBytes = 25 * 1024 * 1024
+                        val conn = (URL(httpUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 15_000
+                            instanceFollowRedirects = true
+                        }
+                        try {
+                            val code = conn.responseCode
+                            if (code !in 200..299) return@runCatching null
+                            val out = ByteArrayOutputStream()
+                            conn.inputStream.use { input ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    if (out.size() + n > maxBytes) return@runCatching null
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                            decodeSampledThumbnail(out.toByteArray(), maxDim = 640)
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }.getOrNull()
+                }
+            } else {
+                RettyNativeBridge.fetchAgentThumbnail(pane.hostId, pane.blockId, img.path, 640)
+            }
             inFlightThumbs.remove(img.path)
             if (bmp != null) {
                 AgentChatMemoryCache.putThumb(pane.hostId, img.path, bmp)
@@ -788,6 +827,14 @@ fun AgentChatView(
         } finally {
             dirtyCollector.cancel()
             pendingDirtyJob?.cancel()
+        }
+    }
+
+    // Dismiss Chat composer focus & keyboard immediately if the user swipes away or switches to terminal
+    LaunchedEffect(isActive) {
+        if (!isActive && composerFocused) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
         }
     }
 
@@ -2127,7 +2174,7 @@ fun AgentChatView(
         // 4. Taller 2-Row Composer Card (Centered max 720.dp on Tablet; full width on Phone)
         val trimmedDraft = draftText.trim()
         val canSend = (trimmedDraft.isNotEmpty() || pendingAttachments.isNotEmpty()) && !anySending
-        val imeOpen = composerFocused || WindowInsets.ime.getBottom(density) > 0
+        val imeOpen = isActive && (composerFocused || (inlineVtOpen && WindowInsets.ime.getBottom(density) > 0))
         val composerShape = RoundedCornerShape(18.dp)
         val usageSummary = snapshot?.usage
         val isZh = lang.resolvedCode == "zh-Hans"
@@ -2798,7 +2845,7 @@ fun AgentChatView(
                             .clip(CircleShape)
                             .background(if (theme.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
                             .clickable {
-                                focusManager.clearFocus()
+                                focusManager.clearFocus(force = true)
                                 keyboardController?.hide()
                             },
                         contentAlignment = Alignment.Center,
@@ -3618,13 +3665,19 @@ private val RASTER_IMAGE_EXTS = setOf(
 
 private fun isRasterImagePath(raw: String): Boolean {
     val trimmed = raw.trim().removePrefix("<").removeSuffix(">")
-    if (trimmed.isEmpty()) return false
+    if (trimmed.isEmpty() || hasEllipsisPathSegment(trimmed)) return false
     val clean = trimmed.substringBefore('#').substringBefore('?')
-    val ext = clean.substringAfterLast('.', "").lowercase()
+    val filename = clean.substringAfterLast('/').substringAfterLast('\\')
+    val dotIdx = filename.lastIndexOf('.')
+    if (dotIdx <= 0) return false
+    val stem = filename.substring(0, dotIdx)
+    if (stem.all { it == '.' || it == '…' }) return false
+    val ext = filename.substring(dotIdx + 1).lowercase()
     return ext in RASTER_IMAGE_EXTS
 }
 
 private fun decodeFileUriPath(raw: String): String {
+    extractHttpUrl(raw)?.let { return it }
     var s = raw.trim()
     if (s.startsWith("<") && s.endsWith(">") && s.length >= 2) {
         s = s.substring(1, s.length - 1)
@@ -3878,8 +3931,15 @@ internal fun AgentMarkdownView(
     val handleLink: (String) -> Unit = remember(uriHandler, onOpenImagePath, onCopy) {
         { rawUrl ->
             val trimmed = rawUrl.trim().removePrefix("<").removeSuffix(">")
-            if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-                runCatching { uriHandler.openUri(trimmed) }.onFailure { onCopy(trimmed) }
+            val validHttp = extractHttpUrl(trimmed)
+            if (validHttp != null) {
+                if (isRasterImagePath(validHttp) && onOpenImagePath != null) {
+                    onOpenImagePath(validHttp)
+                } else {
+                    runCatching { uriHandler.openUri(validHttp) }.onFailure { onCopy(validHttp) }
+                }
+            } else if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                onCopy(trimmed)
             } else {
                 val decoded = decodeFileUriPath(trimmed)
                 if (isRasterImagePath(decoded) && onOpenImagePath != null) {
@@ -3988,8 +4048,7 @@ internal fun AgentMarkdownView(
                     }
                     is MdBlock.Image -> {
                         val decodedPath = decodeFileUriPath(block.target)
-                        val isRemoteHttp = decodedPath.startsWith("http://", ignoreCase = true) ||
-                            decodedPath.startsWith("https://", ignoreCase = true)
+                        val isRemoteHttp = extractHttpUrl(decodedPath) != null
                         val filename = decodedPath.substringAfterLast('/').substringAfterLast('\\')
                             .ifBlank { block.alt.ifBlank { "image" } }
                         val caption = block.alt.ifBlank { filename }
@@ -3997,9 +4056,7 @@ internal fun AgentMarkdownView(
                             AgentImageRef(path = decodedPath, filename = filename, mimeType = null)
                         }
                         LaunchedEffect(decodedPath) {
-                            if (!isRemoteHttp) {
-                                onNeedThumb?.invoke(imgRef)
-                            }
+                            onNeedThumb?.invoke(imgRef)
                         }
                         val bmp = thumbBitmaps[decodedPath]
                         Column(
@@ -4009,10 +4066,10 @@ internal fun AgentMarkdownView(
                                 .background(rgbColor(theme.paneHeaderBg))
                                 .border(0.8.dp, rgbColor(theme.borderSubtle), RoundedCornerShape(12.dp))
                                 .clickable {
-                                    if (isRemoteHttp) {
-                                        handleLink(decodedPath)
+                                    if (onOpenImagePath != null) {
+                                        onOpenImagePath.invoke(decodedPath)
                                     } else {
-                                        onOpenImagePath?.invoke(decodedPath)
+                                        handleLink(decodedPath)
                                     }
                                 },
                         ) {

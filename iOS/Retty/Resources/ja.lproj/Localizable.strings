@@ -200,6 +200,18 @@
 "preview.open_browser" = "開く";
 "preview.invalid_url" = "無効なリンク URL です";
 "preview.open_failed" = "リンクを開けませんでした";
+"preview.err.not_found_local" = "このマシンにファイルが見つかりません（削除されたか別のホストにあります）";
+"preview.err.not_found_remote" = "リモートホストにファイルが見つかりません（削除または移動された可能性があります）";
+"preview.err.permission_denied" = "このファイルを読み取る権限がありません";
+"preview.err.not_regular_file" = "パスはディレクトリか通常の画像ファイルではありません";
+"preview.err.too_large" = "画像が 25 MB のプレビュー上限を超えています";
+"preview.err.empty" = "画像ファイルが空です（0 バイト）";
+"preview.err.unsupported" = "未対応の画像形式またはファイルが破損しています";
+"preview.err.host_offline" = "ホストがオフラインまたは利用できません";
+"preview.err.timeout" = "画像の読み込みがタイムアウトしました";
+"preview.err.http_404" = "画像 URL が見つかりません（HTTP 404）";
+"preview.err.http_403" = "画像 URL へのアクセスが拒否されました（HTTP 403）";
+"preview.err.http_401" = "画像 URL の閲覧には認証が必要です（HTTP 401）";
 "pane.uploading_image" = "画像をアップロード中…";
 
 /* Agent Chat UI */

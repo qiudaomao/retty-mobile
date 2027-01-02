@@ -2257,12 +2257,98 @@ final class RettyViewModel: ObservableObject {
     }
 
     // MARK: - Terminal Link & Image Preview (Desktop Parity)
+    nonisolated static func hasEllipsisPathSegment(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noFrag = trimmed
+            .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? trimmed
+        let noQuery = noFrag
+            .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? noFrag
+        for seg in noQuery.split(whereSeparator: { $0 == "/" || $0 == "\\" }) {
+            let decoded = (String(seg).removingPercentEncoding ?? String(seg))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !decoded.isEmpty else { continue }
+            if decoded.allSatisfy({ $0 == "…" })
+                || (decoded.count >= 3 && decoded.allSatisfy({ $0 == "." || $0 == "…" }))
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    nonisolated static func isValidHttpUrl(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = trimmed.lowercased()
+        guard low.hasPrefix("https://") || low.hasPrefix("http://") else { return false }
+        if hasEllipsisPathSegment(trimmed) {
+            return false
+        }
+        guard let url = URL(string: trimmed), let host = url.host, !host.isEmpty else {
+            return false
+        }
+        if host.hasPrefix(".") || host.hasSuffix(".") || host.contains("..") || host.contains("…") {
+            return false
+        }
+        return host.unicodeScalars.allSatisfy { s in
+            s.isASCII && (
+                (s.value >= 0x30 && s.value <= 0x39) || // 0-9
+                (s.value >= 0x41 && s.value <= 0x5A) || // A-Z
+                (s.value >= 0x61 && s.value <= 0x7A) || // a-z
+                s.value == 0x2D || // '-'
+                s.value == 0x2E || // '.'
+                s.value == 0x3A    // ':' (IPv6)
+            )
+        }
+    }
+
+    nonisolated static func extractHttpUrl(from raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<") && trimmed.hasSuffix(">") && trimmed.count >= 2 {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if isValidHttpUrl(trimmed) {
+            return trimmed
+        }
+        let candidate: String = {
+            if trimmed.lowercased().hasPrefix("file://") {
+                if let url = URL(string: trimmed), url.isFileURL {
+                    return url.path
+                }
+                var rest = String(trimmed.dropFirst("file://".count))
+                if rest.lowercased().hasPrefix("localhost/") {
+                    rest = String(rest.dropFirst("localhost".count))
+                }
+                return rest.removingPercentEncoding ?? rest
+            }
+            return trimmed
+        }()
+        let lower = candidate.lowercased()
+        for needle in ["/https://", "/http://", "\\https://", "\\http://"] {
+            if let range = lower.range(of: needle) {
+                let start = candidate.index(after: range.lowerBound)
+                let part = String(candidate[start...])
+                if isValidHttpUrl(part) {
+                    return part
+                }
+            }
+        }
+        return nil
+    }
+
     func openTerminalLink(hostId: String, blockId: String, link: DetectedTerminalLink) {
         switch link.kind {
         case .url:
-            let trimmed = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
-            let url = URL(string: trimmed)
-                ?? trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
+            let raw = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = Self.extractHttpUrl(from: raw) ?? raw
+            let low = normalized.lowercased()
+            if (low.hasPrefix("http://") || low.hasPrefix("https://")) && !Self.isValidHttpUrl(normalized) {
+                showToast(L10n.tr("preview.invalid_url", lang: appLanguage))
+                return
+            }
+            let url = URL(string: normalized)
+                ?? normalized.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
             guard let url else {
                 showToast(L10n.tr("preview.invalid_url", lang: appLanguage))
                 return
@@ -2277,7 +2363,11 @@ final class RettyViewModel: ObservableObject {
             }
 
         case .imageUrl:
-            let urlStr = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawStr = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let urlStr = Self.extractHttpUrl(from: rawStr) else {
+                showToast(L10n.tr("preview.invalid_url", lang: appLanguage))
+                return
+            }
             let title = Self.extractDisplayFilename(from: urlStr)
             let req = ImagePreviewState(
                 source: .remoteUrl(urlString: urlStr),
@@ -2293,6 +2383,26 @@ final class RettyViewModel: ObservableObject {
 
         case .imagePath:
             let rawPath = link.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let unwrappedUrl = Self.extractHttpUrl(from: rawPath) {
+                let title = Self.extractDisplayFilename(from: unwrappedUrl)
+                let req = ImagePreviewState(
+                    source: .remoteUrl(urlString: unwrappedUrl),
+                    title: title,
+                    subtitle: unwrappedUrl,
+                    isLoading: true,
+                    image: nil,
+                    rawData: nil,
+                    errorMessage: nil
+                )
+                imagePreview = req
+                loadRemoteUrlImage(requestId: req.id, urlString: unwrappedUrl)
+                return
+            }
+            let low = rawPath.lowercased()
+            if low.hasPrefix("http://") || low.hasPrefix("https://") {
+                showToast(L10n.tr("preview.invalid_url", lang: appLanguage))
+                return
+            }
             let title = Self.extractDisplayFilename(from: rawPath)
             let req = ImagePreviewState(
                 source: .remoteFile(hostId: hostId, blockId: blockId, rawPath: rawPath),
@@ -2354,12 +2464,18 @@ final class RettyViewModel: ObservableObject {
             var decoded: UIImage? = nil
             var errMsg: String? = nil
             if let error {
-                errMsg = error.localizedDescription
+                if let urlErr = error as? URLError, urlErr.code == .timedOut {
+                    errMsg = "Timed out while loading image"
+                } else {
+                    errMsg = error.localizedDescription
+                }
             } else if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 errMsg = "HTTP \(http.statusCode)"
             } else if let data {
                 if data.count > maxBytes {
                     errMsg = "Image exceeds 25 MB preview limit"
+                } else if data.isEmpty {
+                    errMsg = "Empty image response"
                 } else if let img = UIImage(data: data) {
                     decoded = img
                 } else {
@@ -2373,7 +2489,7 @@ final class RettyViewModel: ObservableObject {
                 self.imagePreview?.isLoading = false
                 self.imagePreview?.image = decoded
                 self.imagePreview?.rawData = decoded != nil ? data : nil
-                self.imagePreview?.errorMessage = errMsg
+                self.imagePreview?.errorMessage = errMsg.map { self.localizedImagePreviewError($0) }
             }
         }.resume()
     }
@@ -2386,7 +2502,10 @@ final class RettyViewModel: ObservableObject {
                 self.imagePreview?.isLoading = false
                 switch result {
                 case .success(let res):
-                    if let img = UIImage(data: res.data) {
+                    if res.data.isEmpty {
+                        self.imagePreview?.subtitle = res.resolvedPath
+                        self.imagePreview?.errorMessage = self.localizedImagePreviewError("Image file is empty")
+                    } else if let img = UIImage(data: res.data) {
                         self.imagePreview?.title = res.filename.isEmpty ? Self.extractDisplayFilename(from: res.resolvedPath) : res.filename
                         self.imagePreview?.subtitle = res.resolvedPath
                         self.imagePreview?.image = img
@@ -2394,13 +2513,54 @@ final class RettyViewModel: ObservableObject {
                         self.imagePreview?.errorMessage = nil
                     } else {
                         self.imagePreview?.subtitle = res.resolvedPath
-                        self.imagePreview?.errorMessage = "Unsupported or corrupted image file"
+                        self.imagePreview?.errorMessage = self.localizedImagePreviewError("Unsupported or corrupted image file")
                     }
                 case .failure(let err):
-                    self.imagePreview?.errorMessage = err.localizedDescription
+                    self.imagePreview?.errorMessage = self.localizedImagePreviewError(err.localizedDescription)
                 }
             }
         }
+    }
+
+    private func localizedImagePreviewError(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("Local file not found") {
+            return L10n.tr("preview.err.not_found_local", lang: appLanguage)
+        }
+        if trimmed.contains("Remote file not found") {
+            return L10n.tr("preview.err.not_found_remote", lang: appLanguage)
+        }
+        if trimmed.contains("Permission denied") {
+            return L10n.tr("preview.err.permission_denied", lang: appLanguage)
+        }
+        if trimmed.contains("Path is a directory") || trimmed.contains("not a regular file") {
+            return L10n.tr("preview.err.not_regular_file", lang: appLanguage)
+        }
+        if trimmed.contains("exceeds 25 MB preview limit") {
+            return L10n.tr("preview.err.too_large", lang: appLanguage)
+        }
+        if trimmed.contains("Image file is empty") || trimmed.contains("Empty image response") {
+            return L10n.tr("preview.err.empty", lang: appLanguage)
+        }
+        if trimmed.contains("Unsupported or corrupted image") {
+            return L10n.tr("preview.err.unsupported", lang: appLanguage)
+        }
+        if trimmed.contains("Host not found") || trimmed.contains("host is offline") {
+            return L10n.tr("preview.err.host_offline", lang: appLanguage)
+        }
+        if trimmed.contains("Timed out") || trimmed.contains("timed out") {
+            return L10n.tr("preview.err.timeout", lang: appLanguage)
+        }
+        if trimmed.contains("HTTP 404") {
+            return L10n.tr("preview.err.http_404", lang: appLanguage)
+        }
+        if trimmed.contains("HTTP 403") {
+            return L10n.tr("preview.err.http_403", lang: appLanguage)
+        }
+        if trimmed.contains("HTTP 401") {
+            return L10n.tr("preview.err.http_401", lang: appLanguage)
+        }
+        return trimmed
     }
 
     private static func extractDisplayFilename(from pathOrUrl: String) -> String {

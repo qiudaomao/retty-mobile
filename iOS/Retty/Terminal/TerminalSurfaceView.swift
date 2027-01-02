@@ -27,6 +27,7 @@ final class RettyAccessoryInputView: UIInputView {
         } else if Self.active === self {
             Self.active = nil
             lastReportedScreenMinY = -1
+            NotificationCenter.default.post(name: .rettyKeyboardAccessoryFrameChanged, object: self)
         }
     }
 
@@ -54,7 +55,11 @@ final class RettyAccessoryInputView: UIInputView {
 final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegate, PHPickerViewControllerDelegate {
     /// Returns the highest (smallest Y) docked keyboard/accessory edge in `keyWindow` coordinates.
     static func effectiveKeyboardTopInWindow(_ keyWindow: UIWindow, fallbackMinY: CGFloat) -> CGFloat {
-        guard let bar = RettyAccessoryInputView.active,
+        guard let owner = Self.activeKeyboardOwner,
+              owner.isFirstResponder,
+              owner.isActivePane,
+              let bar = RettyAccessoryInputView.active,
+              bar === owner.customAccessoryView,
               bar.window != nil,
               !bar.isHidden,
               bar.bounds.height > 1
@@ -191,6 +196,26 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
     /// Tracks whichever terminal view currently owns the software keyboard so swiping panes
     /// seamlessly transfers keyboard input to the newly visible pane.
     private static weak var activeKeyboardOwner: RettyTerminalUIView?
+    private static weak var pendingKeyboardTransferTarget: RettyTerminalUIView?
+
+    static var hasActiveKeyboardOwner: Bool {
+        guard let owner = activeKeyboardOwner else { return false }
+        return owner.isFirstResponder && owner.window != nil
+    }
+
+    static func resignActiveKeyboardOwner() {
+        pendingKeyboardTransferTarget = nil
+        if let owner = activeKeyboardOwner {
+            activeKeyboardOwner = nil
+            if owner.isFirstResponder {
+                _ = owner.resignFirstResponder()
+            }
+        }
+    }
+
+    static func clearPendingKeyboardTransfer() {
+        pendingKeyboardTransferTarget = nil
+    }
 
     // Accessory bar modifier buttons
     private weak var ctrlButton: UIButton?
@@ -260,6 +285,9 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
         let ok = super.becomeFirstResponder()
         if ok {
             Self.activeKeyboardOwner = self
+            if Self.pendingKeyboardTransferTarget === self {
+                Self.pendingKeyboardTransferTarget = nil
+            }
             reclaimWidthIfNeeded()
         }
         return ok
@@ -272,6 +300,20 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             Self.activeKeyboardOwner = nil
         }
         return ok
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil {
+            if Self.pendingKeyboardTransferTarget === self {
+                Self.pendingKeyboardTransferTarget = nil
+            }
+            if isFirstResponder {
+                _ = resignFirstResponder()
+            } else if Self.activeKeyboardOwner === self {
+                Self.activeKeyboardOwner = nil
+            }
+        }
+        super.willMove(toWindow: newWindow)
     }
 
     private lazy var customAccessoryView: UIView = buildAccessoryBar()
@@ -385,7 +427,9 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
 
     func bind(hostId: String, sessionId: String, blockId: String, active: Bool) {
         let changed = self.hostId != hostId || self.blockId != blockId
-        let becameActive = !self.isActivePane && active
+        let wasActive = self.isActivePane
+        let becameActive = !wasActive && active
+        let becameInactive = wasActive && !active
         self.hostId = hostId
         self.sessionId = sessionId
         self.blockId = blockId
@@ -413,13 +457,48 @@ final class RettyTerminalUIView: UIView, UITextInput, UIGestureRecognizerDelegat
             refreshFrame(force: true)
         }
 
-        // If keyboard is already open on another pane, transfer focus seamlessly to the newly active pane
+        // If keyboard is already open on another pane, transfer focus seamlessly to the newly active pane.
+        // If this terminal became inactive and no other terminal claims keyboard focus on the next runloop
+        // (e.g., user swiped to a Chat pane or toggled Chat mode), resign first responder so the terminal
+        // keyboard helper bar and hidden terminal input do not linger.
         if (becameActive || (changed && active)),
            let owner = Self.activeKeyboardOwner,
-           owner !== self {
+           owner !== self,
+           owner.isFirstResponder {
+            Self.pendingKeyboardTransferTarget = self
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.isActivePane, self.window != nil else { return }
-                _ = self.becomeFirstResponder()
+                guard let self else { return }
+                if Self.pendingKeyboardTransferTarget === self {
+                    Self.pendingKeyboardTransferTarget = nil
+                }
+                guard self.isActivePane, self.window != nil else { return }
+                if !self.isFirstResponder {
+                    _ = self.becomeFirstResponder()
+                }
+            }
+        } else if becameInactive {
+            if Self.pendingKeyboardTransferTarget === self {
+                Self.pendingKeyboardTransferTarget = nil
+            }
+            if isFirstResponder || Self.activeKeyboardOwner === self {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isActivePane else { return }
+                    if let target = Self.pendingKeyboardTransferTarget,
+                       target !== self,
+                       target.isActivePane,
+                       target.window != nil {
+                        _ = target.becomeFirstResponder()
+                        if Self.pendingKeyboardTransferTarget === target {
+                            Self.pendingKeyboardTransferTarget = nil
+                        }
+                        return
+                    }
+                    if self.isFirstResponder {
+                        _ = self.resignFirstResponder()
+                    } else if Self.activeKeyboardOwner === self {
+                        Self.activeKeyboardOwner = nil
+                    }
+                }
             }
         }
     }

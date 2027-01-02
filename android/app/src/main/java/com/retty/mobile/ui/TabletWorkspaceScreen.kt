@@ -396,6 +396,12 @@ fun TabletWorkspaceScreen(
     val imeVisible = state.imeVisible || WindowInsets.ime.getBottom(density) > 0
     val showAccessoryBar = activePane != null && imeVisible && !activePaneChatActive
 
+    LaunchedEffect(activePaneChatActive) {
+        if (activePaneChatActive) {
+            inputFocusTick = 0
+        }
+    }
+
     // Clear stale bounds when switching session or tab
     LaunchedEffect(session?.sessionId, activeWindow?.windowId) {
         dragController.paneBounds.clear()
@@ -641,6 +647,7 @@ fun TabletWorkspaceScreen(
                 theme = theme,
                 lang = lang,
                 focusRequestTick = inputFocusTick,
+                onFocusRequestConsumed = { inputFocusTick = 0 },
                 onCommit = { text, sendEnter ->
                     commitTerminalInput(
                         scope = scope,

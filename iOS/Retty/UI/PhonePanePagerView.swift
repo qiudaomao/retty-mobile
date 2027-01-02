@@ -12,6 +12,8 @@ struct PhonePanePagerView: View {
 
     @State private var currentBlockId: String = ""
     @State private var keyboardBottomInset: CGFloat = 0
+    @State private var lastSystemKeyboardMinY: CGFloat? = nil
+    @State private var lastActivePaneWasChat: Bool? = nil
     @State private var draftsByPane: [String: String] = [:]
     @State private var inputFocusTick: Int = 0
 
@@ -33,6 +35,12 @@ struct PhonePanePagerView: View {
         let currentIndex = panes.firstIndex { $0.blockId == currentBlockId } ?? 0
         let currentPane = panes.indices.contains(currentIndex) ? panes[currentIndex] : panes.first
         let blockMeta = currentPane.flatMap { host?.blocks[$0.blockId] }
+        let currentPaneChatActive = currentPane.map {
+            vm.isAgentChatActive(hostId: $0.hostId, blockId: $0.blockId)
+        } ?? false
+        let activePaneModeKey = currentPane.map {
+            "\($0.hostId):\($0.blockId):\(currentPaneChatActive ? "chat" : "term")"
+        } ?? ""
 
         VStack(spacing: 0) {
             // Optional inline scrollback search bar
@@ -302,6 +310,7 @@ struct PhonePanePagerView: View {
                     ctrlArmed: vm.ctrlArmed,
                     altArmed: vm.altArmed,
                     focusRequestTick: inputFocusTick,
+                    onConsumeFocusRequest: { inputFocusTick = 0 },
                     onToggleCtrl: { vm.ctrlArmed.toggle() },
                     onToggleAlt: { vm.altArmed.toggle() },
                     onConsumeStickyMods: {
@@ -360,12 +369,14 @@ struct PhonePanePagerView: View {
             reconcileAccessoryInset()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            lastSystemKeyboardMinY = nil
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
             withAnimation(.easeOut(duration: dur)) {
                 keyboardBottomInset = 0
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            lastSystemKeyboardMinY = nil
             if keyboardBottomInset != 0 {
                 keyboardBottomInset = 0
             }
@@ -527,6 +538,9 @@ struct PhonePanePagerView: View {
             } else if let first = panes.first {
                 currentBlockId = first.blockId
             }
+            if let initialPane = panes.first(where: { $0.blockId == currentBlockId }) ?? panes.first {
+                lastActivePaneWasChat = vm.isAgentChatActive(hostId: initialPane.hostId, blockId: initialPane.blockId)
+            }
         }
         .onDisappear {
             vm.searchOpen = false
@@ -563,6 +577,27 @@ struct PhonePanePagerView: View {
                 }
             }
         }
+        .onChange(of: activePaneModeKey) { newKey in
+            guard !currentBlockId.isEmpty, !newKey.isEmpty else { return }
+            let nowChat = currentPaneChatActive
+            if let prevWasChat = lastActivePaneWasChat {
+                inputFocusTick = 0
+                if prevWasChat != nowChat || nowChat {
+                    dismissActiveKeyboard()
+                }
+            }
+            lastActivePaneWasChat = nowChat
+        }
+    }
+
+    private func dismissActiveKeyboard() {
+        RettyTerminalUIView.resignActiveKeyboardOwner()
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
     }
 
     @ViewBuilder
@@ -636,12 +671,14 @@ struct PhonePanePagerView: View {
             .first { $0.isKeyWindow }
         let winH = keyWindow?.bounds.height ?? UIScreen.main.bounds.height
         let safeBottom = keyWindow?.safeAreaInsets.bottom ?? 0
-        var localEndMinY: CGFloat = {
+        let rawEndMinY: CGFloat = {
             if let win = keyWindow {
                 return win.convert(endFrame, from: nil).minY
             }
             return endFrame.minY
         }()
+        lastSystemKeyboardMinY = rawEndMinY < winH - 1 ? rawEndMinY : nil
+        var localEndMinY = rawEndMinY
         if let win = keyWindow, localEndMinY < winH - 1 {
             localEndMinY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: localEndMinY)
         }
@@ -655,6 +692,9 @@ struct PhonePanePagerView: View {
     }
 
     private func reconcileAccessoryInset() {
+        if RettyAccessoryInputView.active == nil && RettyTerminalUIView.hasActiveKeyboardOwner {
+            return
+        }
         guard let win = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows)
@@ -662,10 +702,10 @@ struct PhonePanePagerView: View {
         else { return }
         let winH = win.bounds.height
         let safeBottom = win.safeAreaInsets.bottom
-        let topY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: winH)
-        guard topY < winH - 1 else { return }
-        let needed = max(0, (winH - safeBottom) - topY)
-        if needed > keyboardBottomInset + 0.5 {
+        let fallback = lastSystemKeyboardMinY ?? winH
+        let topY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: fallback)
+        let needed: CGFloat = topY < winH - 1 ? max(0, (winH - safeBottom) - topY) : 0
+        if abs(needed - keyboardBottomInset) > 0.5 {
             withAnimation(.easeOut(duration: 0.12)) {
                 keyboardBottomInset = needed
             }
@@ -1187,6 +1227,7 @@ struct TerminalInputFieldBar: View {
     let ctrlArmed: Bool
     let altArmed: Bool
     let focusRequestTick: Int
+    var onConsumeFocusRequest: (() -> Void)? = nil
     let onToggleCtrl: () -> Void
     let onToggleAlt: () -> Void
     let onConsumeStickyMods: () -> Void
@@ -1426,6 +1467,7 @@ struct TerminalInputFieldBar: View {
         }
         .onChange(of: focusRequestTick) { tick in
             if tick > 0 {
+                onConsumeFocusRequest?()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                     inputFocused = true
                 }
@@ -1433,6 +1475,7 @@ struct TerminalInputFieldBar: View {
         }
         .onAppear {
             if focusRequestTick > 0 {
+                onConsumeFocusRequest?()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                     inputFocused = true
                 }

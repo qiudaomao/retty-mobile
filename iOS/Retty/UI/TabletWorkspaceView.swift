@@ -283,6 +283,7 @@ struct TabletWorkspaceView: View {
     @ObservedObject var vm: RettyViewModel
     @StateObject private var dragState = TabletDragState()
     @State private var keyboardBottomInset: CGFloat = 0
+    @State private var lastSystemKeyboardMinY: CGFloat? = nil
     @State private var trailingSafeArea: CGFloat = 0
     @State private var duoFilterExpanded: Bool = false
     @State private var draftsByPane: [String: String] = [:]
@@ -529,6 +530,7 @@ struct TabletWorkspaceView: View {
                         ctrlArmed: vm.ctrlArmed,
                         altArmed: vm.altArmed,
                         focusRequestTick: inputFocusTick,
+                        onConsumeFocusRequest: { inputFocusTick = 0 },
                         onToggleCtrl: { vm.ctrlArmed.toggle() },
                         onToggleAlt: { vm.altArmed.toggle() },
                         onConsumeStickyMods: {
@@ -714,12 +716,14 @@ struct TabletWorkspaceView: View {
             reconcileAccessoryInset()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            lastSystemKeyboardMinY = nil
             let dur = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
             withAnimation(.easeOut(duration: dur)) {
                 keyboardBottomInset = 0
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            lastSystemKeyboardMinY = nil
             if keyboardBottomInset != 0 {
                 keyboardBottomInset = 0
             }
@@ -737,6 +741,7 @@ struct TabletWorkspaceView: View {
         let localEnd: CGRect = keyWindow?.convert(endFrame, from: nil) ?? endFrame
         // Ignore floating mini iPad keyboards that do not dock along the bottom edge
         let isFloatingKeyboard = localEnd.width > 0 && localEnd.width < winBounds.width * 0.85
+        lastSystemKeyboardMinY = (!isFloatingKeyboard && localEnd.minY < winBounds.height - 1) ? localEnd.minY : nil
         var effectiveMinY = localEnd.minY
         if !isFloatingKeyboard, let win = keyWindow, effectiveMinY < winBounds.height - 1 {
             effectiveMinY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: effectiveMinY)
@@ -749,16 +754,19 @@ struct TabletWorkspaceView: View {
     }
 
     private func reconcileAccessoryInset() {
+        if RettyAccessoryInputView.active == nil && RettyTerminalUIView.hasActiveKeyboardOwner {
+            return
+        }
         guard let win = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows)
             .first(where: { $0.isKeyWindow })
         else { return }
         let winH = win.bounds.height
-        let topY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: winH)
-        guard topY < winH - 1 else { return }
-        let needed = max(0, winH - topY)
-        if needed > keyboardBottomInset + 0.5 {
+        let fallback = lastSystemKeyboardMinY ?? winH
+        let topY = RettyTerminalUIView.effectiveKeyboardTopInWindow(win, fallbackMinY: fallback)
+        let needed: CGFloat = topY < winH - 1 ? max(0, winH - topY) : 0
+        if abs(needed - keyboardBottomInset) > 0.5 {
             withAnimation(.easeOut(duration: 0.12)) {
                 keyboardBottomInset = needed
             }

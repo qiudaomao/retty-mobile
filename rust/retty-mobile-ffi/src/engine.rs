@@ -11,7 +11,8 @@ use retty_core::agent_chat::{
 };
 use retty_core::config::{normalize_jump_hops, AppConfig, HostBackend, HostConfig, JumpHopConfig};
 use retty_core::image_preview::{
-    decode_file_url_to_path, is_image_extension, is_image_url, ImagePreviewSource,
+    decode_file_url_to_path, extract_http_url, is_http_url, is_image_extension,
+    ImagePreviewSource,
 };
 use retty_core::ssh::HostSshKey;
 use retty_core::state::host::{encode_bracketed_paste, Backend, FileAttachment, HostCommand};
@@ -1115,7 +1116,7 @@ impl MobileEngine {
                     .and_then(|h| h.blocks.get(&block_id).and_then(|b| b.pwd.clone()));
                 let rx = self.backend.fetch_image_preview(
                     host_id,
-                    ImagePreviewSource::FilePath { raw_path, cwd },
+                    ImagePreviewSource::from_raw(raw_path, cwd),
                     None,
                     false,
                 );
@@ -1967,7 +1968,7 @@ impl MobileEngine {
                     .and_then(|h| h.blocks.get(&block_id).and_then(|b| b.pwd.clone()));
                 let rx = self.backend.fetch_image_preview(
                     host_id,
-                    ImagePreviewSource::FilePath { raw_path, cwd },
+                    ImagePreviewSource::from_raw(raw_path, cwd),
                     None,
                     false,
                 );
@@ -2346,9 +2347,13 @@ impl DetectedLinkKind {
 }
 
 fn classify_uri(uri: &str) -> (DetectedLinkKind, String) {
-    if is_image_url(uri) {
-        (DetectedLinkKind::ImageUrl, uri.to_string())
-    } else if uri.starts_with("file://") && is_image_extension(uri) {
+    if let Some(url) = extract_http_url(uri) {
+        if is_image_extension(&url) {
+            return (DetectedLinkKind::ImageUrl, url);
+        }
+        return (DetectedLinkKind::Url, url);
+    }
+    if uri.starts_with("file://") && is_image_extension(uri) {
         let path = decode_file_url_to_path(uri).unwrap_or_else(|| uri.to_string());
         (DetectedLinkKind::ImagePath, path)
     } else {
@@ -2540,10 +2545,18 @@ fn detect_url_at_col_with_map(
             }
         }
         if end > start + scheme.len() {
-            let sc = *byte_to_col.get(start)?;
-            let ec = *byte_to_col.get(end.saturating_sub(1))?;
-            if target_col >= sc && target_col <= ec {
-                return Some((sc, ec, text[start..end].to_string()));
+            let candidate = &text[start..end];
+            let valid_scheme = if scheme == "http://" || scheme == "https://" {
+                is_http_url(candidate)
+            } else {
+                true
+            };
+            if valid_scheme {
+                let sc = *byte_to_col.get(start)?;
+                let ec = *byte_to_col.get(end.saturating_sub(1))?;
+                if target_col >= sc && target_col <= ec {
+                    return Some((sc, ec, candidate.to_string()));
+                }
             }
         }
         search_from = end.max(start + 1);

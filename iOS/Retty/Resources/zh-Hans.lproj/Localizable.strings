@@ -200,6 +200,18 @@
 "preview.open_browser" = "在浏览器打开";
 "preview.invalid_url" = "无效的链接地址";
 "preview.open_failed" = "无法打开链接";
+"preview.err.not_found_local" = "本机未找到该文件（可能已被删除，或该文件位于其他主机）";
+"preview.err.not_found_remote" = "远端主机未找到该文件（可能已被删除或移动）";
+"preview.err.permission_denied" = "没有读取该文件的权限";
+"preview.err.not_regular_file" = "该路径是目录或不是普通图片文件";
+"preview.err.too_large" = "图片超过 25 MB 预览大小限制";
+"preview.err.empty" = "图片文件为空（0 字节）";
+"preview.err.unsupported" = "不支持的图片格式或文件已损坏";
+"preview.err.host_offline" = "主机已离线或不可用";
+"preview.err.timeout" = "加载图片超时";
+"preview.err.http_404" = "图片链接不存在（HTTP 404）";
+"preview.err.http_403" = "无权访问该图片链接（HTTP 403）";
+"preview.err.http_401" = "该图片链接需要登录认证（HTTP 401）";
 "pane.uploading_image" = "正在上传图片…";
 
 /* Agent Chat UI */

@@ -200,6 +200,18 @@
 "preview.open_browser" = "Open";
 "preview.invalid_url" = "Invalid link URL";
 "preview.open_failed" = "Could not open link";
+"preview.err.not_found_local" = "File not found on this machine (it may have been deleted or created on another host)";
+"preview.err.not_found_remote" = "File not found on remote host (it may have been deleted or moved)";
+"preview.err.permission_denied" = "Permission denied when reading this file";
+"preview.err.not_regular_file" = "Path is a directory or not a regular image file";
+"preview.err.too_large" = "Image exceeds 25 MB preview limit";
+"preview.err.empty" = "Image file is empty (0 bytes)";
+"preview.err.unsupported" = "Unsupported or corrupted image format";
+"preview.err.host_offline" = "Host is offline or unavailable";
+"preview.err.timeout" = "Timed out while loading image";
+"preview.err.http_404" = "Image URL not found (HTTP 404)";
+"preview.err.http_403" = "Access forbidden for image URL (HTTP 403)";
+"preview.err.http_401" = "Authentication required for image URL (HTTP 401)";
 "pane.uploading_image" = "Uploading image…";
 
 /* Agent Chat UI */
